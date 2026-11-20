@@ -1,0 +1,272 @@
+package devicekey_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/hpke"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"falar.dev/falar/protocol/devicekey"
+)
+
+const idAlphabet = "abcdefghijklmnopqrstuvwxyz234567"
+
+func newSeed(t *testing.T) devicekey.Seed {
+	t.Helper()
+	s, err := devicekey.NewSeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func newEncKey(t *testing.T) *devicekey.EncKey {
+	t.Helper()
+	k, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestSignerDeterministic(t *testing.T) {
+	seed := newSeed(t)
+	a, b := devicekey.NewSigner(seed), devicekey.NewSigner(seed)
+	if a.ID() != b.ID() {
+		t.Fatal("same seed gave different IDs")
+	}
+	if !bytes.Equal(a.PublicKey(), b.PublicKey()) {
+		t.Fatal("same seed gave different keys")
+	}
+	if a.ID() != devicekey.IDFromSignKey(a.PublicKey()) {
+		t.Fatal("ID() does not match IDFromSignKey(PublicKey())")
+	}
+	if bytes.Equal(a.PublicKey(), seed[:]) {
+		t.Fatal("public key equals the seed")
+	}
+	c := devicekey.NewSigner(newSeed(t))
+	if a.ID() == c.ID() {
+		t.Fatal("different seeds gave the same ID")
+	}
+}
+
+func TestIDTextRoundTrip(t *testing.T) {
+	for range 50 {
+		id := devicekey.NewSigner(newSeed(t)).ID()
+		s := id.String()
+		if len(s) != 26 {
+			t.Fatalf("ID text %q has %d chars, want 26", s, len(s))
+		}
+		got, err := devicekey.ParseID(s)
+		if err != nil || got != id {
+			t.Fatalf("ParseID(%q) = %v, %v", s, got, err)
+		}
+
+		bad := []string{s[:25], s + "a", strings.ToUpper(s), s[:10] + "1" + s[11:], s[:10] + "=" + s[11:], ""}
+		last := strings.IndexByte(idAlphabet, s[25])
+		for _, bit := range []int{1, 2} {
+			bad = append(bad, s[:25]+string(idAlphabet[last^bit]))
+		}
+		for _, b := range bad {
+			if _, err := devicekey.ParseID(b); err == nil {
+				t.Errorf("ParseID(%q) accepted non-canonical text of %q", b, s)
+			}
+		}
+	}
+}
+
+func TestVerifyDomainSeparation(t *testing.T) {
+	s := devicekey.NewSigner(newSeed(t))
+	pub := s.PublicKey()
+	msg := []byte("hello")
+	sig := s.Sign("a", msg)
+	if !devicekey.Verify(pub, "a", msg, sig) {
+		t.Fatal("valid signature rejected")
+	}
+	if devicekey.Verify(pub, "b", msg, sig) {
+		t.Fatal("signature verified under another domain")
+	}
+	flipped := bytes.Clone(msg)
+	flipped[0] ^= 1
+	if devicekey.Verify(pub, "a", flipped, sig) {
+		t.Fatal("signature verified over a modified message")
+	}
+	if devicekey.Verify(pub, "ab", []byte("c"), s.Sign("a", []byte("bc"))) {
+		t.Fatal("domain and message boundary is ambiguous")
+	}
+	if ed25519.Verify(pub, msg, sig) {
+		t.Fatal("signature verified without the domain")
+	}
+}
+
+func TestVerifyShortKeyNoPanic(t *testing.T) {
+	s := devicekey.NewSigner(newSeed(t))
+	msg := []byte("m")
+	sig := s.Sign("d", msg)
+	for _, n := range []int{0, 31, 33} {
+		if devicekey.Verify(make([]byte, n), "d", msg, sig) {
+			t.Errorf("%d-byte key verified", n)
+		}
+	}
+	for _, n := range []int{0, 63, 65} {
+		if devicekey.Verify(s.PublicKey(), "d", msg, make([]byte, n)) {
+			t.Errorf("%d-byte signature verified", n)
+		}
+	}
+	if devicekey.Verify(s.PublicKey(), "d", msg, sig[:63]) {
+		t.Error("truncated signature verified")
+	}
+	if devicekey.Verify(nil, "d", msg, nil) {
+		t.Error("nil key and signature verified")
+	}
+}
+
+func TestValidSignKey(t *testing.T) {
+	if !devicekey.ValidSignKey(devicekey.NewSigner(newSeed(t)).PublicKey()) {
+		t.Fatal("generated key rejected")
+	}
+	if devicekey.ValidSignKey(make([]byte, 31)) || devicekey.ValidSignKey(make([]byte, 33)) || devicekey.ValidSignKey(nil) {
+		t.Fatal("wrong-length key accepted")
+	}
+	smallOrder := []string{
+		"0000000000000000000000000000000000000000000000000000000000000000",
+		"0100000000000000000000000000000000000000000000000000000000000000",
+		"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+		"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+		"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	}
+	for _, h := range smallOrder {
+		k, _ := hex.DecodeString(h)
+		if devicekey.ValidSignKey(k) {
+			t.Errorf("small-order key %s accepted", h)
+		}
+		k[31] |= 0x80
+		if devicekey.ValidSignKey(k) {
+			t.Errorf("small-order key %s with top bit set accepted", h)
+		}
+	}
+}
+
+func TestEncKeyRoundTrip(t *testing.T) {
+	k := newEncKey(t)
+	b, err := k.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := devicekey.ParseEncKey(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(k.Public(), k2.Public()) {
+		t.Fatal("parsed key has a different public key")
+	}
+	b[0] ^= 1
+	if b2, _ := k.Bytes(); b2[0] == b[0] {
+		t.Fatal("Bytes returns the key's internal storage")
+	}
+
+	other := newEncKey(t)
+	if k.Public().Hash() == other.Public().Hash() || k.Public().KeyID() == other.Public().KeyID() {
+		t.Fatal("two keys share a Hash or KeyID")
+	}
+	h, id := k.Public().Hash(), k.Public().KeyID()
+	if !bytes.Equal(id[:], h[:8]) {
+		t.Fatal("KeyID is not Hash()[:8]")
+	}
+
+	pub, err := k.Public().HPKE()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, err := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), []byte("info"), []byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt, err := hpke.Open(k.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), []byte("info"), ct)
+	if err != nil || string(pt) != "secret" {
+		t.Fatalf("Open = %q, %v", pt, err)
+	}
+
+	if _, err := (devicekey.EncPublic{1, 2, 3}).HPKE(); err == nil {
+		t.Fatal("3-byte public key parsed")
+	}
+	if _, err := devicekey.ParseEncKey(make([]byte, 31)); err == nil {
+		t.Fatal("31-byte private key parsed")
+	}
+}
+
+// unmarshalString decodes s as a JSON string into v.
+func unmarshalString(s string, v any) error {
+	q, _ := json.Marshal(s)
+	return json.Unmarshal(q, v)
+}
+
+func TestTextEncodings(t *testing.T) {
+	seed := newSeed(t)
+	id := devicekey.NewSigner(seed).ID()
+	pub := newEncKey(t).Public()
+	hash, keyID := pub.Hash(), pub.KeyID()
+
+	roundTrip := func(name string, v, out any, want string) {
+		t.Helper()
+		j, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if string(j) != `"`+want+`"` {
+			t.Fatalf("%s: JSON %s, want %q", name, j, want)
+		}
+		if err := json.Unmarshal(j, out); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+
+	var seed2 devicekey.Seed
+	seedText := base64.StdEncoding.EncodeToString(seed[:])
+	roundTrip("Seed", seed, &seed2, seedText)
+	var id2 devicekey.ID
+	roundTrip("ID", id, &id2, id.String())
+	var hash2 devicekey.EncHash
+	roundTrip("EncHash", hash, &hash2, hex.EncodeToString(hash[:]))
+	var keyID2 devicekey.KeyID
+	roundTrip("KeyID", keyID, &keyID2, hex.EncodeToString(keyID[:]))
+	if seed2 != seed || id2 != id || hash2 != hash || keyID2 != keyID {
+		t.Fatal("round trip changed a value")
+	}
+
+	// Seed text is 44 chars ending in one '='; the char before it carries 2 pad bits.
+	b64 := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	padAlias := seedText[:42] + string(b64[strings.IndexByte(b64, seedText[42])^1]) + "="
+	hashHex, keyIDHex := hex.EncodeToString(hash[:]), hex.EncodeToString(keyID[:])
+	cases := []struct {
+		name string
+		v    any
+		bad  []string
+	}{
+		{"Seed", new(devicekey.Seed), []string{
+			base64.StdEncoding.EncodeToString(make([]byte, 31)),
+			base64.StdEncoding.EncodeToString(make([]byte, 33)),
+			seedText[:43],
+			padAlias,
+			seedText[:20] + "\n" + seedText[20:],
+			base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{0xff}, 32)),
+			"",
+		}},
+		{"ID", new(devicekey.ID), []string{id.String()[:25], strings.ToUpper(id.String()), ""}},
+		{"EncHash", new(devicekey.EncHash), []string{hashHex[:62], hashHex + "00", strings.Repeat("AB", 32), strings.Repeat("g0", 32), ""}},
+		{"KeyID", new(devicekey.KeyID), []string{keyIDHex[:14], keyIDHex + "00", "ABCDEF0123456789", "g000000000000000", ""}},
+	}
+	for _, c := range cases {
+		for _, b := range c.bad {
+			if err := unmarshalString(b, c.v); err == nil {
+				t.Errorf("%s accepted %q", c.name, b)
+			}
+		}
+	}
+}
