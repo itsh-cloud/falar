@@ -165,7 +165,7 @@ func Open(e Envelope, now time.Time, self devicekey.ID, account string,
 		return Header{}, Message{}, ErrBadSignature
 	}
 	key, ok := keys(h.ToKey)
-	if !ok || key.Public().KeyID() != h.ToKey {
+	if !ok || key == nil || key.Public().KeyID() != h.ToKey {
 		return Header{}, Message{}, fmt.Errorf("%w: %x", ErrUnknownKey, h.ToKey[:])
 	}
 	plain, err := hpke.Open(key.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wire.Domain(infoDomain, e.Header), e.Sealed)

@@ -18,11 +18,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 	"unicode/utf8"
 
-	"falar.dev/falar/internal/canonjson"
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/internal/wire"
@@ -193,16 +193,47 @@ func sealGrant(signer *devicekey.Signer, to devicekey.EncPublic, tr [32]byte, pl
 // decodeGrant parses the grant plaintext, which must be exactly the bytes
 // json.Marshal produces for it. chain.Link has no canonical decoder of its
 // own, and its byte fields go through encoding/json's lenient base64, so
-// only the re-encoding comparison rejects aliases.
+// only the re-encoding comparison rejects aliases. The links are decoded one
+// at a time and counted, so a plaintext of many tiny elements is refused at
+// chain.MaxLinks instead of being decoded whole.
 func decodeGrant(plain []byte) ([]chain.Link, error) {
 	if len(plain) > MaxGrant {
 		return nil, fmt.Errorf("plaintext is %d bytes", len(plain))
 	}
-	var g grantPlain
-	if err := canonjson.Decode(plain, &g); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	dec.DisallowUnknownFields()
+	for _, want := range []json.Token{json.Delim('{'), "links", json.Delim('[')} {
+		if tok, err := dec.Token(); err != nil || tok != want {
+			return nil, errors.New("not a links object")
+		}
+	}
+	var links []chain.Link
+	for dec.More() {
+		if len(links) == chain.MaxLinks {
+			return nil, fmt.Errorf("%w: more than %d", chain.ErrTooManyLinks, chain.MaxLinks)
+		}
+		var l chain.Link
+		if err := dec.Decode(&l); err != nil {
+			return nil, err
+		}
+		links = append(links, l)
+	}
+	for _, want := range []json.Token{json.Delim(']'), json.Delim('}')} {
+		if tok, err := dec.Token(); err != nil || tok != want {
+			return nil, errors.New("not a links object")
+		}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("trailing data")
+	}
+	re, err := json.Marshal(grantPlain{Links: links})
+	if err != nil {
 		return nil, err
 	}
-	return g.Links, nil
+	if !bytes.Equal(re, plain) {
+		return nil, errors.New("not in canonical form")
+	}
+	return links, nil
 }
 
 // fsm runs each step of a pairing side once and in order. Any error,

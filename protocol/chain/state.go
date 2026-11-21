@@ -446,10 +446,17 @@ func (s *State) checkEnroll(b *Body) error {
 
 // commit applies a link that check accepted.
 func (s *State) commit(l Link, b *Body) {
+	// Each map on its own: a Clone of the zero State has some of them.
 	if s.entries == nil {
 		s.entries = make(map[devicekey.ID]*Entry)
+	}
+	if s.enrollments == nil {
 		s.enrollments = make(map[devicekey.ID]*enrollment)
+	}
+	if s.seenIDs == nil {
 		s.seenIDs = make(map[devicekey.ID]struct{})
+	}
+	if s.seenEnc == nil {
 		s.seenEnc = make(map[devicekey.EncHash]struct{})
 	}
 	switch b.Type {

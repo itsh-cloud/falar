@@ -262,6 +262,15 @@ func TestOpenDeletedKey(t *testing.T) {
 	}
 }
 
+func TestOpenNilKeyFromLookup(t *testing.T) {
+	a, b := newParty(t), newParty(t)
+	e := seal(t, a, b, newHeader(t), envelope.Message{Text: "hi"})
+	nilKey := func(devicekey.KeyID) (*devicekey.EncKey, bool) { return nil, true }
+	if _, _, err := envelope.Open(e, now, b.id(), account, senders(a), nilKey); !errors.Is(err, envelope.ErrUnknownKey) {
+		t.Fatalf("err = %v, want ErrUnknownKey", err)
+	}
+}
+
 func TestOpenStale(t *testing.T) {
 	a, b := newParty(t), newParty(t)
 	for _, c := range []struct {

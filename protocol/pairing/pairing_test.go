@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -768,6 +769,35 @@ func TestGrantTooLarge(t *testing.T) {
 		s := start(t, acct)
 		s.expectBadGrant(t, s.forge(t, acct.approver.signer, make([]byte, MaxGrant+1)))
 	})
+}
+
+// emptyLinks returns a grant plaintext listing n empty link objects.
+func emptyLinks(n int) []byte {
+	return []byte(`{"links":[` + strings.TrimSuffix(strings.Repeat("{},", n), ",") + `]}`)
+}
+
+func TestGrantManyEmptyLinksRejectedEarly(t *testing.T) {
+	acct := newAccount(t, 0)
+	plain := emptyLinks(chain.MaxLinks + 1)
+	s := start(t, acct)
+	s.expectBadGrant(t, s.forge(t, acct.approver.signer, plain))
+	// The count, not the canonical comparison after a full decode, refuses it.
+	if _, err := decodeGrant(plain); !errors.Is(err, chain.ErrTooManyLinks) {
+		t.Fatalf("decodeGrant: got %v, want ErrTooManyLinks", err)
+	}
+	// Ten times as many elements cost about what MaxLinks of them do; a full
+	// decode of them allocates over 500 MiB.
+	many := emptyLinks(10 * chain.MaxLinks)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := decodeGrant(many)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, chain.ErrTooManyLinks) {
+		t.Fatalf("decodeGrant: got %v, want ErrTooManyLinks", err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 128<<20 {
+		t.Fatalf("decodeGrant allocated %d bytes", n)
+	}
 }
 
 func TestAcceptWrongEncKey(t *testing.T) {

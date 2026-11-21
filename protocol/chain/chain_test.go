@@ -1145,6 +1145,21 @@ func TestCloneIsIndependent(t *testing.T) {
 	}
 }
 
+func TestCloneOfEmptyStateAppliesGenesis(t *testing.T) {
+	first, rec := newSigner(t), newSigner(t)
+	g, err := chain.NewGenesis(account, first, newEnc(t), "laptop", rec, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := new(chain.State).Clone()
+	if err := s.Apply(g, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Device(first.ID()); !ok {
+		t.Fatal("genesis device not active")
+	}
+}
+
 // Pinning
 
 func TestEmptyChainRejected(t *testing.T) {
