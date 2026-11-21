@@ -13,7 +13,6 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"falar.dev/falar/protocol/internal/wire"
@@ -137,7 +136,8 @@ func newAEAD(key Key) cipher.AEAD {
 }
 
 // SafeName reduces a sender-supplied name to a single path element that is
-// safe to create in the recipient's inbox, or returns ErrBadName.
+// safe to create in the recipient's inbox, or returns ErrBadName. It excludes
+// the same frozen character set as device names (names.Excluded).
 func SafeName(name string) (string, error) {
 	name = filepath.Base(name)
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) ||
@@ -145,7 +145,7 @@ func SafeName(name string) (string, error) {
 		return "", ErrBadName
 	}
 	for _, r := range name {
-		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+		if names.Excluded(r) {
 			return "", ErrBadName
 		}
 	}

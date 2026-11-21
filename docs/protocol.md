@@ -80,7 +80,7 @@ Signing keys, signatures, encryption public keys and the byte fields of links, e
 
 ### 3.3 Names and tokens
 
-A name is 1 to 64 bytes of valid UTF-8 with no character of Unicode category Cc (control), Cf (format, such as U+202E or U+200B), Zl, Zp (U+2028, U+2029), Co (private use) or Cs (surrogate), and none of `"`, `\`, `<`, `>` and `&`. Device names and recovery names (sections 5.2 and 8.1) are names. A name is shown to users, for example next to the SAS, so it cannot carry terminal escapes or invisible reordering characters; letters, digits, punctuation, symbols and spaces of any script are allowed.
+A name is 1 to 64 bytes of valid UTF-8 with no excluded code point and none of `"`, `\`, `<`, `>` and `&`. The excluded code points are those whose General_Category in Unicode 17.0.0 (UnicodeData.txt) is Cc (control), Cf (format, such as U+202E or U+200B), Zl, Zp (U+2028, U+2029), Co (private use) or Cs (surrogate). The set is fixed: it does not follow later Unicode versions, so a code point unassigned in 17.0.0 stays allowed even if a later version assigns it to one of these categories, and the validity of a name never changes. Device names and recovery names (sections 5.2 and 8.1) are names. A name is shown to users, for example next to the SAS, so it cannot carry terminal escapes or invisible reordering characters; letters, digits, punctuation, symbols and spaces of any script are allowed.
 
 A token is 1 to 64 bytes of `A` to `Z`, `a` to `z`, `0` to `9`, `_` and `-`. The account, the envelope's `from_session` and `to_session`, a `reset_id` and a file reference's `blob_id` are tokens.
 
@@ -329,7 +329,7 @@ The file reference travels inside the encrypted message. Fields in order:
 
 A reference is valid if its name is already safe, `0 <= size <= 25 MiB`, and its `blob_id`, when present, is a token. A recipient decrypts after checking, in order: the reference is valid; `len(ciphertext) = size + 29`; `SHA-256(ciphertext) = sha256` (both `ErrHashMismatch`); the first byte is 0x01; GCM opens (both `ErrDecrypt`).
 
-A sender reduces a file name to its last path element. A name is safe if it is not empty, `.` or `..`, contains no `/` or `\`, is at most 255 bytes of valid UTF-8, and contains no character of Unicode category Cc, Cf, Zl or Zp.
+A sender reduces a file name to its last path element. A name is safe if it is not empty, `.` or `..`, contains no `/` or `\`, is at most 255 bytes of valid UTF-8, and contains no excluded code point (section 3.3).
 
 ## 8. Pairing
 
