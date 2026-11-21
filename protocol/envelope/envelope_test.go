@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/envelope"
 	"falar.dev/falar/protocol/filecrypt"
+	"falar.dev/falar/protocol/names"
 )
 
 const account = "acct-1"
@@ -355,19 +357,29 @@ func TestOpenBadSessionTokenRejected(t *testing.T) {
 	}
 }
 
+// TestSealEscapedTextFits seals the largest envelope the limits allow: text
+// of control characters that each escape to six bytes, file names of '<'
+// that do too, and every token at its maximum length.
 func TestSealEscapedTextFits(t *testing.T) {
 	a, b := newParty(t), newParty(t)
 	refs := make([]filecrypt.Ref, envelope.MaxFiles)
 	for i := range refs {
-		refs[i] = fileRef(t, strings.Repeat(string(rune('a'+i)), 255))
+		refs[i] = fileRef(t, strings.Repeat("<", 255))
+		refs[i].BlobID = strings.Repeat(string(rune('a'+i)), names.MaxLen)
 	}
-	m := envelope.Message{Text: strings.Repeat("<", envelope.MaxText), Files: refs}
-	e := seal(t, a, b, newHeader(t), m)
-	_, got, err := open(e, a, b)
+	m := envelope.Message{Text: strings.Repeat("\x01", envelope.MaxText), Files: refs}
+	h := newHeader(t)
+	h.Account = strings.Repeat("A", names.MaxLen)
+	h.FromSession = strings.Repeat("f", names.MaxLen)
+	h.ToSession = strings.Repeat("t", names.MaxLen)
+	h.Counter, h.ChainSeq = math.MaxUint64, math.MaxUint64
+	e := seal(t, a, b, h, m)
+	t.Logf("header %d bytes, envelope %d of %d bytes", len(e.Header), len(e.Header)+len(e.Sealed)+len(e.Sig), envelope.MaxEnvelope)
+	_, got, err := envelope.Open(e, now, b.id(), h.Account, senders(a), keyring(b.enc))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if got.Text != m.Text || len(got.Files) != envelope.MaxFiles {
+	if got.Text != m.Text || len(got.Files) != envelope.MaxFiles || got.Files[0] != refs[0] {
 		t.Fatal("message changed in transit")
 	}
 }
