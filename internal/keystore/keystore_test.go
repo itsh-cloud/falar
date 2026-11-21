@@ -407,3 +407,35 @@ func TestSaveRemovesStaleTemp(t *testing.T) {
 		t.Fatalf("unrelated file removed: %v", err)
 	}
 }
+
+func TestSaveKeepsSiblingStoreTemp(t *testing.T) {
+	s := store(t)
+	dir := filepath.Dir(s.Path)
+	// A store at keys.json.v2.json names its temporary files like this.
+	sibling := filepath.Join(dir, ".keys.json.v2.json.123456.tmp")
+	notDigits := filepath.Join(dir, ".keys.json.12x4.tmp")
+	empty := filepath.Join(dir, ".keys.json..tmp")
+	own := filepath.Join(dir, ".keys.json.987654.tmp")
+	for _, p := range []string{sibling, notDigits, empty, own} {
+		writeFile(t, p, []byte("keys"), 0o600)
+	}
+	// A name os.CreateTemp itself picks for the store's pattern.
+	f, err := os.CreateTemp(dir, ".keys.json.*.tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if err := s.Save(newKeys(t)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{sibling, notDigits, empty} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s removed: %v", filepath.Base(p), err)
+		}
+	}
+	for _, p := range []string{own, f.Name()} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("own stale temporary file %s kept: %v", filepath.Base(p), err)
+		}
+	}
+}
