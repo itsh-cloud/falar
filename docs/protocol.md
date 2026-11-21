@@ -84,7 +84,7 @@ A name is 1 to 64 bytes of valid UTF-8 with no character of Unicode category Cc 
 
 A token is 1 to 64 bytes of `A` to `Z`, `a` to `z`, `0` to `9`, `_` and `-`. The account, the envelope's `from_session` and `to_session`, a `reset_id` and a file reference's `blob_id` are tokens.
 
-The excluded characters are exactly those the canonical encoding escapes (section 3.1), so a name or a token is always written as its raw characters between quotes.
+The excluded characters include every character the canonical encoding escapes (section 3.1), so a name or a token is always written as its raw characters between quotes.
 
 ## 4. Keys and identities
 
@@ -325,7 +325,7 @@ The file reference travels inside the encrypted message. Fields in order:
 | `key` | file key | |
 | `blob_id` | token | the relay's blob ID, omitted when empty; set after upload |
 
-`sha256` is a plain SHA-256 of the ciphertext with no domain prefix, the one hash with no domain. It is a content digest of the blob, never signed on its own: it is bound by the signed and encrypted message that carries it.
+`sha256` is a plain SHA-256 of the ciphertext, the only hash in this specification with no domain prefix. It is a content digest of the blob, never signed on its own: it is bound by the signed and encrypted message that carries it.
 
 A reference is valid if its name is already safe, `0 <= size <= 25 MiB`, and its `blob_id`, when present, is a token. A recipient decrypts after checking, in order: the reference is valid; `len(ciphertext) = size + 29`; `SHA-256(ciphertext) = sha256` (both `ErrHashMismatch`); the first byte is 0x01; GCM opens (both `ErrDecrypt`).
 
@@ -394,7 +394,7 @@ sig    = approver's signature over T || sealed in domain falar-pair-grant-sig-v1
 3. After the user confirms on the approver that the joiner accepted the SAS: build the add link for the revealed identity and upload it.
 4. After the relay accepted the link: build the grant from the chain as accepted. It must verify against the approver's pin from step 1 and end with exactly the link from step 3. Send the grant.
 
-Each side runs each step once and in order. A step called out of order, a second call, or any call after an error fails with `ErrState`; every error ends the attempt for good. A new attempt starts from step 1 with new nonces, and only from a new user action: once the joiner has sent its Reveal it never starts another attempt on its own. Every failure, including the relay refusing the approver's add link, ends the attempt visibly on the device where it happened.
+Each side runs each step once and in order. A step called out of order, a second call, or any call after an error fails with `ErrState`; every error ends the attempt for good. A new attempt starts from step 1 with new nonces, and only from a new user action (section 10.8).
 
 ### 8.5 Flow
 
@@ -477,7 +477,7 @@ After its append is accepted, a device sends an empty message (section 6.2) to e
 ### 10.8 Pairing
 
 - Each approval attempt starts from one user action; a device allows at most 3 failed approvals per hour.
-- The joiner never restarts on its own after it sent its Reveal. Every failure, including the relay refusing the add link, ends the attempt visibly, and the user starts the next one (section 8.4).
+- The joiner never restarts on its own after it sent its Reveal. Every failure, including the relay refusing the approver's add link, ends the attempt visibly on the device where it happened, and the user starts the next one.
 - The typed SAS is checked to be exactly 6 digits before it is submitted (section 8.3).
 
 ### 10.9 Enrollment keys
@@ -485,12 +485,12 @@ After its append is accepted, a device sends an empty message (section 6.2) to e
 A v1 client never creates `enroll` links, and the rules below bound what one that appears in the chain can do.
 
 - A v1 client raises an alarm on every `enroll` link it applies, naming the signer.
-- The device list a client shows (`falar devices`) includes every active enrollment key with its expiry, its device limit, the devices it added and the entry that created it.
+- The device list a client shows includes every active enrollment key with its expiry, its device limit, the devices it added and the entry that created it.
 - The relay refuses an `add` signed by an enrollment key whose `expires_at` has passed by the relay's clock.
 - A device that finds an active enrollment key past its `expires_at` appends a revoke of it.
 - An `add` signed by an enrollment key that a device first sees more than 5 minutes after the key's `expires_at` is applied like any other link, but the device holds the added device's messages and alerts the user.
 
-Enrollment semantics beyond these rules, including fork proofs that involve expired enrollment keys, are settled by a later revision of this specification before clients issue enrollment keys for unattended joins.
+Enrollment semantics beyond these rules, including fork proofs that involve expired enrollment keys, are left to a later revision of this specification, which must come before clients issue enrollment keys for unattended joins.
 
 ### 10.10 Acknowledgements
 
@@ -568,7 +568,7 @@ Byte strings in the file are standard base64 and hashes lowercase hex, as on the
 - `enc_keys`: for each encryption key, the private seed, the public key, its hash and its key ID.
 - `chain`: the genesis link (device A, co-signed by the recovery key), A adding B, A rotating to its new key, and A adding C under the name `Küchen-Tablet`, all at the fixed time. Each entry gives the body as text, the link and its hash.
 - `pairing`: B's identity, `nJ`, A's offer at the genesis head with `nA`, and the resulting `C`, `T` (hex) and SAS.
-- `ed25519`: signature verdicts, each a public key, a domain, a message, a signature over `D(domain, msg)` and whether it is valid by section 4.1. `valid` is device A's signature. `small_order_r` uses the identity point as key and as `R` with `S = 0`, which verifies under the cofactorless equation alone and is invalid by the `R` check. `non_canonical_r` writes that `R` non-canonically, as `eeff...ff7f`. `s_not_reduced` is device A's signature with the group order added to `S`. `non_canonical_a` uses the non-canonical identity encoding `eeff...ff7f` as key, with `R` the public key of the listed seed and `S` its clamped scalar reduced modulo the group order; it is valid, because non-canonical key encodings are accepted.
+- `ed25519`: signature verdicts, each a public key, a domain, a message, a signature over `D(domain, msg)` and whether it is valid by the verification rule of section 4.1. The key check is a separate step, and the keys of `small_order_r`, `non_canonical_r` and `non_canonical_a` fail it. `valid` is device A's signature. `small_order_r` uses the identity point as key and as `R` with `S = 0`, which verifies under the cofactorless equation alone and is invalid by the `R` check. `non_canonical_r` writes that `R` non-canonically, as `eeff...ff7f`. `s_not_reduced` is device A's signature with the group order added to `S`. `non_canonical_a` uses the non-canonical identity encoding `eeff...ff7f` as key, with `R` the public key of the listed seed and `S` its clamped scalar reduced modulo the group order; it is valid, because non-canonical key encodings are accepted.
 - `file`: a plaintext, its ciphertext and its reference.
 - `envelope`: an envelope from A to B, sealed to B's key, at chain position 3, carrying the file's reference with a `blob_id` and a text that holds every character class the encoder escapes (control characters, `"`, `\`, `<`, `>`, `&`, U+2028, U+2029) as well as U+007F and other non-ASCII characters, which it writes raw. It gives the header as text, the message plaintext, B's private key (`open_key`) and the envelope.
 
