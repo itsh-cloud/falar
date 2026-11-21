@@ -7,6 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -346,4 +349,39 @@ func TestTextEncodings(t *testing.T) {
 			}
 		}
 	}
+}
+
+const fipsHelperEnv = "FALAR_DEVICEKEY_FIPS_HELPER"
+
+// TestPackageLoadsUnderFIPSOnly runs TestFIPSOnlyHelper in a child process
+// with GODEBUG=fips140=only, where X25519 is not available: loading the
+// package and checking a key must fail with errors, not a panic.
+func TestPackageLoadsUnderFIPSOnly(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" || runtime.GOOS == "ios" {
+		t.Skipf("cannot start a child process on %s", runtime.GOOS)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFIPSOnlyHelper$", "-test.v", "-test.count=1")
+	cmd.Env = append(os.Environ(), "GODEBUG=fips140=only", fipsHelperEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if bytes.Contains(out, []byte("panic")) || err != nil {
+		t.Fatalf("child under fips140=only: %v\n%s", err, out)
+	}
+	if !bytes.Contains(out, []byte("--- PASS: TestFIPSOnlyHelper")) {
+		t.Fatalf("helper did not run:\n%s", out)
+	}
+	t.Logf("%s", out)
+}
+
+func TestFIPSOnlyHelper(t *testing.T) {
+	if os.Getenv(fipsHelperEnv) != "1" {
+		t.Skip("run by TestPackageLoadsUnderFIPSOnly")
+	}
+	k, err := devicekey.GenerateEncKey()
+	t.Logf("GenerateEncKey: %v", err)
+	pub := devicekey.EncPublic(make([]byte, 1216))
+	if err == nil {
+		pub = k.Public()
+	}
+	_, err = pub.HPKE()
+	t.Logf("HPKE: %v", err)
 }
