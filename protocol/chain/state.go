@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/names"
 )
 
 // Entry is an active device or recovery key.
@@ -253,7 +254,7 @@ func (s *State) check(l Link, now time.Time) (Body, error) {
 	case TypeVetoReset:
 		if e := s.entries[b.Signer]; e == nil || e.Restricted {
 			err = ErrSignerNotAllowed
-		} else if !validResetID(b.ResetID) {
+		} else if names.ValidToken(b.ResetID) != nil {
 			err = fmt.Errorf("%w: %q", ErrResetID, b.ResetID)
 		}
 	}
@@ -277,7 +278,7 @@ func (s *State) checkPosition(b *Body, now time.Time) error {
 	if b.Prev != s.Head() {
 		return ErrPrev
 	}
-	if empty && b.Account == "" || !empty && b.Account != s.account {
+	if empty && names.ValidToken(b.Account) != nil || !empty && b.Account != s.account {
 		return fmt.Errorf("%w: %q", ErrAccount, b.Account)
 	}
 	if !empty && b.Time.Before(s.last) {
@@ -306,7 +307,7 @@ func checkGenesisSigs(b *Body, l Link) error {
 	if devicekey.IDFromSignKey(d.Sign) == devicekey.IDFromSignKey(r.Sign) {
 		return fmt.Errorf("%w: device and recovery key are the same", ErrIDReused)
 	}
-	if len(d.Name) > MaxName || len(r.Name) > MaxName {
+	if names.ValidName(d.Name) != nil || names.ValidName(r.Name) != nil {
 		return ErrName
 	}
 	return nil
@@ -406,7 +407,7 @@ func (s *State) checkAdd(b *Body) error {
 	switch d.Kind {
 	case KindDevice:
 		// The encryption key passed rule 4, which requires one for a device.
-		if len(d.Name) > MaxName {
+		if names.ValidName(d.Name) != nil {
 			return ErrName
 		}
 		if enr != nil {
@@ -424,7 +425,7 @@ func (s *State) checkAdd(b *Body) error {
 		if enr != nil || s.entries[b.Signer].Restricted {
 			return fmt.Errorf("%w: recovery add", ErrSignerNotAllowed)
 		}
-		if len(d.Name) > MaxName {
+		if names.ValidName(d.Name) != nil {
 			return ErrName
 		}
 	default:

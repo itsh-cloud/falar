@@ -312,19 +312,46 @@ func TestSealTooLarge(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrTooLarge", name, err)
 		}
 	}
-	h.FromSession = strings.Repeat("s", envelope.MaxHeader)
-	if _, err := envelope.Seal(a.signer, b.id(), b.enc.Public(), h, envelope.Message{}); !errors.Is(err, envelope.ErrTooLarge) {
-		t.Errorf("header: err = %v, want ErrTooLarge", err)
+}
+
+func TestSealBadSessionTokenRejected(t *testing.T) {
+	a, b := newParty(t), newParty(t)
+	for name, mod := range map[string]func(*envelope.Header){
+		"escape in from_session": func(h *envelope.Header) { h.FromSession = "s\x1b[2J" },
+		"space in to_session":    func(h *envelope.Header) { h.ToSession = "session b" },
+		"long to_session":        func(h *envelope.Header) { h.ToSession = strings.Repeat("s", 65) },
+		"empty from_session":     func(h *envelope.Header) { h.FromSession = "" },
+		"non-ASCII account":      func(h *envelope.Header) { h.Account = "äcct" },
+	} {
+		h := newHeader(t)
+		mod(&h)
+		if _, err := envelope.Seal(a.signer, b.id(), b.enc.Public(), h, envelope.Message{}); !errors.Is(err, envelope.ErrMalformed) {
+			t.Errorf("%s: err = %v, want ErrMalformed", name, err)
+		}
 	}
-	// Within every per-field limit, but past MaxEnvelope once escaped.
-	h = newHeader(t)
-	big := refs[:envelope.MaxFiles]
-	for i := range big {
-		big[i].BlobID = strings.Repeat("<", 10<<10)
-	}
-	m := envelope.Message{Text: strings.Repeat("<", envelope.MaxText), Files: big}
-	if _, err := envelope.Seal(a.signer, b.id(), b.enc.Public(), h, m); !errors.Is(err, envelope.ErrTooLarge) {
-		t.Errorf("total: err = %v, want ErrTooLarge", err)
+}
+
+func TestOpenBadSessionTokenRejected(t *testing.T) {
+	a, b := newParty(t), newParty(t)
+	for name, mod := range map[string]func(*envelope.Header){
+		"escape in from_session": func(h *envelope.Header) { h.FromSession = "s\x1b[2J" },
+		"quote in to_session":    func(h *envelope.Header) { h.ToSession = `s"b` },
+		"empty to_session":       func(h *envelope.Header) { h.ToSession = "" },
+	} {
+		h := newHeader(t)
+		h.V, h.FromDevice, h.ToDevice, h.ToKey = envelope.Version, a.id(), b.id(), b.enc.Public().KeyID()
+		mod(&h)
+		hdr, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := craft(t, a, b, hdr, []byte(`{"text":"hi"}`))
+		if _, _, err := open(e, a, b); !errors.Is(err, envelope.ErrMalformed) {
+			t.Errorf("%s: Open err = %v, want ErrMalformed", name, err)
+		}
+		if _, err := envelope.VerifySender(e, a.signer.PublicKey()); !errors.Is(err, envelope.ErrMalformed) {
+			t.Errorf("%s: VerifySender err = %v, want ErrMalformed", name, err)
+		}
 	}
 }
 
@@ -530,7 +557,7 @@ func TestNonCanonicalHeaderRejected(t *testing.T) {
 	blob := fileRef(t, "a.txt")
 	blob.BlobID = "a\xffb"
 	if _, err := envelope.Seal(a.signer, b.id(), b.enc.Public(), newHeader(t), envelope.Message{Files: []filecrypt.Ref{blob}}); !errors.Is(err, envelope.ErrBadMessage) {
-		t.Errorf("Seal invalid UTF-8 blob ID: err = %v, want ErrBadMessage", err)
+		t.Errorf("Seal invalid blob ID: err = %v, want ErrBadMessage", err)
 	}
 	bad := fileRef(t, "a.txt")
 	bad.Name = "../a.txt"

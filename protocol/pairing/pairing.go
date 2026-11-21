@@ -21,11 +21,11 @@ import (
 	"io"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/internal/wire"
+	"falar.dev/falar/protocol/names"
 )
 
 // MaxGrant caps the grant plaintext: a chain at chain.MaxChainBytes in
@@ -84,8 +84,8 @@ type Identity struct {
 }
 
 // Validate checks the signing key, the encryption key when present or
-// required, and the name. A name must also be valid UTF-8, since the chain
-// link stores it as JSON and json.Marshal would replace invalid bytes.
+// required, and the name, which follows the chain's rule for device names
+// (names.ValidName).
 func (i Identity) Validate(requireEnc bool) error {
 	if !devicekey.ValidSignKey(i.Sign) {
 		return fmt.Errorf("%w: signing key", ErrBadIdentity)
@@ -95,7 +95,7 @@ func (i Identity) Validate(requireEnc bool) error {
 			return fmt.Errorf("%w: encryption key", ErrBadIdentity)
 		}
 	}
-	if len(i.Name) > chain.MaxName || !utf8.ValidString(i.Name) {
+	if names.ValidName(i.Name) != nil {
 		return fmt.Errorf("%w: name", ErrBadIdentity)
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"falar.dev/falar/protocol/internal/wire"
+	"falar.dev/falar/protocol/names"
 )
 
 const (
@@ -17,7 +18,7 @@ const (
 	MaxChainBytes = 16 << 20
 	MaxSkew       = 5 * time.Minute
 	MaxEnrollment = 30 * 24 * time.Hour
-	MaxName       = 64
+	MaxName       = names.MaxLen
 	// MaxKeyAge bounds how long a withheld rotate link keeps senders on an
 	// old key: senders do not seal to a key whose KeySince is older.
 	MaxKeyAge = 8 * 24 * time.Hour

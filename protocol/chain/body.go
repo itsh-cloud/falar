@@ -125,20 +125,3 @@ func canonicalTime(t time.Time) bool {
 	_, offset := t.Zone()
 	return offset == 0 && t.Nanosecond() == 0
 }
-
-// validResetID reports whether id is 1 to 64 characters of [A-Za-z0-9_-].
-func validResetID(id string) bool {
-	if len(id) < 1 || len(id) > 64 {
-		return false
-	}
-	for i := range len(id) {
-		if !resetIDChar(id[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func resetIDChar(c byte) bool {
-	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || c == '-'
-}

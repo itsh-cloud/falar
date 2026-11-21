@@ -30,9 +30,6 @@ func (m Message) validate() error {
 		if err := f.Validate(); err != nil {
 			return fmt.Errorf("%w: %w", ErrBadMessage, err)
 		}
-		if !utf8.ValidString(f.BlobID) {
-			return fmt.Errorf("%w: blob ID is not valid UTF-8", ErrBadMessage)
-		}
 	}
 	return nil
 }
