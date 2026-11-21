@@ -494,17 +494,17 @@ func TestAddSmallOrderKeyRejected(t *testing.T) {
 		c.rejectBody(first, enrollBody(key, c.now.Add(time.Hour), 1), chain.ErrBadKey)
 	}
 
-	// The identity key verifies a fixed signature over any message, so a
-	// recovery add with it passes the co-signature check and must fail on
-	// the key itself.
+	// crypto/ed25519 accepts a fixed signature with an identity R over any
+	// message under the identity key; Verify refuses that R, so a recovery
+	// add with the key fails at its co-signature.
 	b := chain.Body{Type: chain.TypeAdd, Device: &chain.Device{Sign: identity, Name: "r", Kind: chain.KindRecovery}}
 	l := c.sign(first, b)
 	forged := append(bytes.Clone(identity), make([]byte, 32)...)
-	if !devicekey.Verify(identity, coSigDomain, l.Payload, forged) {
-		t.Fatal("forged signature for the identity key does not verify")
+	if !ed25519.Verify(identity, append([]byte(coSigDomain+"\x00"), l.Payload...), forged) {
+		t.Fatal("forged signature for the identity key does not verify under crypto/ed25519")
 	}
 	l.CoSig = forged
-	c.reject(l, chain.ErrBadKey)
+	c.reject(l, chain.ErrCoSignature)
 }
 
 func TestAddBadEncRejected(t *testing.T) {

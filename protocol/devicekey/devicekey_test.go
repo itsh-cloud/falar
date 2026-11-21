@@ -153,6 +153,83 @@ func TestValidSignKey(t *testing.T) {
 	}
 }
 
+func TestVerifyRejectsSmallOrderR(t *testing.T) {
+	identity := make([]byte, 32)
+	identity[0] = 1
+	msg := []byte("any message")
+	sig := append(bytes.Clone(identity), make([]byte, 32)...) // R = identity, S = 0
+	if !ed25519.Verify(identity, append([]byte("d\x00"), msg...), sig) {
+		t.Fatal("crypto/ed25519 rejects the identity signature; the test premise is gone")
+	}
+	if devicekey.Verify(identity, "d", msg, sig) {
+		t.Fatal("signature with an identity R verified")
+	}
+	sig[31] |= 0x80
+	if devicekey.Verify(identity, "d", msg, sig) {
+		t.Fatal("signature with a sign-flipped identity R verified")
+	}
+}
+
+// withX25519 returns pub with its X25519 half replaced by u, given as
+// little-endian hex.
+func withX25519(t *testing.T, pub devicekey.EncPublic, u string) devicekey.EncPublic {
+	t.Helper()
+	b, err := hex.DecodeString(u)
+	if err != nil || len(b) != 32 {
+		t.Fatalf("bad u %s", u)
+	}
+	out := bytes.Clone(pub)
+	copy(out[len(out)-32:], b)
+	return out
+}
+
+func TestEncPublicRejectsLowOrderX25519(t *testing.T) {
+	pub := newEncKey(t).Public()
+	for _, u := range []string{
+		"0000000000000000000000000000000000000000000000000000000000000000", // u = 0
+		"0100000000000000000000000000000000000000000000000000000000000000", // u = 1
+		"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800", // order 8
+		"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157", // order 8
+		"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // u = p - 1
+	} {
+		bad := withX25519(t, pub, u)
+		if _, err := hpke.MLKEM768X25519().NewPublicKey(bad); err != nil {
+			t.Fatalf("u %s: the KEM itself refuses it: %v", u, err)
+		}
+		if _, err := bad.HPKE(); err == nil {
+			t.Errorf("low-order u %s accepted", u)
+		}
+	}
+}
+
+func TestEncPublicRejectsNonCanonicalX25519(t *testing.T) {
+	pub := newEncKey(t).Public()
+	if _, err := pub.HPKE(); err != nil {
+		t.Fatalf("generated key: %v", err)
+	}
+	topBit := bytes.Clone(pub)
+	topBit[len(topBit)-1] |= 0x80
+	for name, bad := range map[string]devicekey.EncPublic{
+		"top bit set": topBit,
+		"u = p":       withX25519(t, pub, "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+		"u = p + 9":   withX25519(t, pub, "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+		"u = 2^255-1": withX25519(t, pub, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+	} {
+		if _, err := bad.HPKE(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// u = 9, the base point, and u = p - 2 are canonical and of large order.
+	for _, u := range []string{
+		"0900000000000000000000000000000000000000000000000000000000000000",
+		"ebffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	} {
+		if _, err := withX25519(t, pub, u).HPKE(); err != nil {
+			t.Errorf("u %s: %v", u, err)
+		}
+	}
+}
+
 func TestEncKeyRoundTrip(t *testing.T) {
 	k := newEncKey(t)
 	b, err := k.Bytes()

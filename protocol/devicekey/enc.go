@@ -2,8 +2,10 @@ package devicekey
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/hpke"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 
 	"falar.dev/falar/protocol/internal/wire"
@@ -32,9 +34,48 @@ func (p EncPublic) KeyID() KeyID {
 	return KeyID(h[:8])
 }
 
-// HPKE parses p as an MLKEM768X25519 public key.
+var errX25519 = errors.New("devicekey: X25519 half is non-canonical or of low order")
+
+// x25519Probe is a fixed scalar for the low-order check; clamping makes
+// every scalar a multiple of 8, so any one of them maps a low-order point to
+// zero.
+var x25519Probe = func() *ecdh.PrivateKey {
+	k, err := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{0x42}, 32))
+	if err != nil {
+		panic("devicekey: " + err.Error())
+	}
+	return k
+}()
+
+// HPKE parses p as an MLKEM768X25519 public key. The KEM checks the ML-KEM
+// half only, so the X25519 half (the last 32 bytes) must also be a
+// canonical u-coordinate, below 2^255 - 19 with the top bit clear, and not
+// of low order.
 func (p EncPublic) HPKE() (hpke.PublicKey, error) {
-	return hpke.MLKEM768X25519().NewPublicKey(p)
+	pub, err := hpke.MLKEM768X25519().NewPublicKey(p)
+	if err != nil {
+		return nil, err
+	}
+	if !validX25519(p[len(p)-32:]) {
+		return nil, errX25519
+	}
+	return pub, nil
+}
+
+func validX25519(u []byte) bool {
+	if u[31]&0x80 != 0 {
+		return false
+	}
+	// With the top bit clear, u >= p only for 2^255 - 19 to 2^255 - 1.
+	if u[31] == 0x7f && u[0] >= 0xed && bytes.Count(u[1:31], []byte{0xff}) == 30 {
+		return false
+	}
+	pub, err := ecdh.X25519().NewPublicKey(u)
+	if err != nil {
+		return false
+	}
+	_, err = x25519Probe.ECDH(pub)
+	return err == nil
 }
 
 // EncKey is a device encryption key pair. It is random and replaced on

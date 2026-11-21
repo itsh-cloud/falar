@@ -80,7 +80,7 @@ Signing keys, signatures, encryption public keys and the byte fields of links, e
 
 Each device holds a random 32-byte seed. Its Ed25519 private key seed is `HKDF(IKM = seed, salt = empty, info = "falar-device-sign-v1", L = 32)`; the public key follows from it as in RFC 8032. An empty HKDF salt is the same as 32 zero bytes.
 
-A signature by a device over `msg` in domain `d` is the Ed25519 signature of `D(d, msg)`. Verification requires a 32-byte key and a 64-byte signature, requires the scalar `S` to be below the group order, accepts non-canonical encodings of the public key point, compares the recomputed `R` with the signature's `R` bytes, and uses the cofactorless equation. These are the rules of Go's `crypto/ed25519`.
+A signature by a device over `msg` in domain `d` is the Ed25519 signature of `D(d, msg)`. Verification requires a 32-byte key and a 64-byte signature, rejects a signature whose `R` (its first 32 bytes) is of small order by the same test as the key check below, requires the scalar `S` to be below the group order, accepts non-canonical encodings of the public key point, compares the recomputed `R` with the signature's `R` bytes, and uses the cofactorless equation. These are the rules of Go's `crypto/ed25519` plus the check on `R`, which that package alone does not make: it accepts an identity `R` with `S = 0` under a small-order key. Cofactored verifiers (ZIP-215) and libsodium's strict verifier decide some signatures differently and do not conform; the `ed25519` test vectors (section 13) show the cases where they differ.
 
 Every Ed25519 public key that arrives from another party must pass the key check before use: it is exactly 32 bytes and, with the top bit of byte 31 cleared, it is none of these seven encodings of points of order 1, 2, 4 or 8:
 
@@ -100,7 +100,7 @@ A device ID is the first 16 bytes of `SHA-256(D("falar-device-id-v1", sign))`, w
 
 ### 4.3 Encryption keys
 
-A device encryption key is an MLKEM768-X25519 key pair. The private key is its 32-byte seed form; the public key is 1,216 bytes (the 1,184-byte ML-KEM-768 encapsulation key followed by the 32-byte X25519 key). A public key is valid if the KEM accepts it: the ML-KEM half must be a valid FIPS 203 encapsulation key and the X25519 half must be 32 bytes. A low-order X25519 half passes this check and fails only when a sender encapsulates to it. Encryption keys are random and replaced on rotation, never derived from the seed.
+A device encryption key is an MLKEM768-X25519 key pair. The private key is its 32-byte seed form; the public key is 1,216 bytes (the 1,184-byte ML-KEM-768 encapsulation key followed by the 32-byte X25519 key). A public key is valid if the ML-KEM half is a valid FIPS 203 encapsulation key and the X25519 half is a canonical point of large order: the top bit of its last byte is clear, its little-endian value is below 2^255 - 19, and X25519 of it with a fixed scalar does not give all zeros (which rejects every point of order 1, 2, 4 or 8, since X25519 clamps every scalar to a multiple of 8). The KEM alone checks only the ML-KEM half. Encryption keys are random and replaced on rotation, never derived from the seed.
 
 - Encryption key hash: `SHA-256(D("falar-enc-key-hash-v1", pub))`, over the public key bytes exactly as received.
 - Key ID: the first 8 bytes of the encryption key hash. Envelopes name the recipient key by its key ID.
@@ -545,6 +545,7 @@ The file reference digest `sha256` (section 7) uses no domain string.
 | Device C encryption key | 32 bytes of 0x14 |
 | Pairing nonce `nJ` (joiner B) | 32 bytes of 0x21 |
 | Pairing nonce `nA` (approver A) | 32 bytes of 0x22 |
+| Ed25519 private key seed for `R` in the `non_canonical_a` case | 32 bytes of 0x31 |
 
 Byte strings in the file are standard base64 and hashes lowercase hex, as on the wire.
 
@@ -552,6 +553,7 @@ Byte strings in the file are standard base64 and hashes lowercase hex, as on the
 - `enc_keys`: for each encryption key, the private seed, the public key, its hash and its key ID.
 - `chain`: the genesis link (device A, co-signed by the recovery key), A adding B, A rotating to its new key, and A adding C under the name `Küchen-Tablet`, all at the fixed time. Each entry gives the body as text, the link and its hash.
 - `pairing`: B's identity, `nJ`, A's offer at the genesis head with `nA`, and the resulting `C`, `T` (hex) and SAS.
+- `ed25519`: signature verdicts, each a public key, a domain, a message, a signature over `D(domain, msg)` and whether it is valid by section 4.1. `valid` is device A's signature. `small_order_r` uses the identity point as key and as `R` with `S = 0`, which verifies under the cofactorless equation alone and is invalid by the `R` check. `non_canonical_r` writes that `R` non-canonically, as `eeff...ff7f`. `s_not_reduced` is device A's signature with the group order added to `S`. `non_canonical_a` uses the non-canonical identity encoding `eeff...ff7f` as key, with `R` the public key of the listed seed and `S` its clamped scalar reduced modulo the group order; it is valid, because non-canonical key encodings are accepted.
 - `file`: a plaintext, its ciphertext and its reference.
 - `envelope`: an envelope from A to B, sealed to B's key, at chain position 3, carrying the file's reference with a `blob_id` and a text that holds every character class the encoder escapes (control characters, `"`, `\`, `<`, `>`, `&`, U+2028, U+2029) as well as U+007F and other non-ASCII characters, which it writes raw. It gives the header as text, the message plaintext, B's private key (`open_key`) and the envelope.
 
