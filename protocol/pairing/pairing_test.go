@@ -198,7 +198,7 @@ func TestPairingHappyPath(t *testing.T) {
 			s.confirm(t)
 			add, g := s.approve(t)
 
-			// The grant layout, rebuilt independently of the package.
+			// The grant layout, rebuilt from docs/protocol.md section 8.2.
 			sigMsg := append(s.j.tr[:], g.Sealed...)
 			if !devicekey.Verify(acct.approver.id.Sign, "falar-pair-grant-sig-v1", sigMsg, g.Sig) {
 				t.Fatal("grant signature is not Sign(grant-sig domain, T || sealed)")

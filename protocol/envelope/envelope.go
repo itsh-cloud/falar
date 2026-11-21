@@ -3,8 +3,8 @@
 // to the recipient's current encryption key.
 //
 // Replay suppression, counter gaps and acting on a header's chain position
-// are the receiving daemon's job; this package checks only what a single
-// envelope can prove on its own.
+// are client rules (docs/protocol.md section 10); this package checks only
+// what a single envelope can prove on its own.
 package envelope
 
 import (
