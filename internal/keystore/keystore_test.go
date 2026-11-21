@@ -360,3 +360,50 @@ func TestSaveLeavesNoTempFiles(t *testing.T) {
 		t.Fatalf("directory holds %v after a failed Save", entries)
 	}
 }
+
+func TestSaveRejectsWritableDir(t *testing.T) {
+	s := store(t)
+	if err := s.Save(newKeys(t)); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(s.Path)
+	for _, mode := range []os.FileMode{0o770, 0o720, 0o702, 0o777} {
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Save(newKeys(t)); !errors.Is(err, keystore.ErrInsecurePerms) {
+			t.Errorf("Save in a %v directory: err = %v, want ErrInsecurePerms", mode, err)
+		}
+		if _, err := s.Load(); !errors.Is(err, keystore.ErrInsecurePerms) {
+			t.Errorf("Load from a %v directory: err = %v, want ErrInsecurePerms", mode, err)
+		}
+	}
+	// Readable by others is fine; the file itself is private.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(newKeys(t)); err != nil {
+		t.Fatalf("Save in a 0755 directory: %v", err)
+	}
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load from a 0755 directory: %v", err)
+	}
+}
+
+func TestSaveRemovesStaleTemp(t *testing.T) {
+	s := store(t)
+	dir := filepath.Dir(s.Path)
+	stale := filepath.Join(dir, ".keys.json.123456.tmp")
+	other := filepath.Join(dir, ".other.json.123456.tmp")
+	writeFile(t, stale, []byte("old keys"), 0o600)
+	writeFile(t, other, []byte("not ours"), 0o600)
+	if err := s.Save(newKeys(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale temporary file still there: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("unrelated file removed: %v", err)
+	}
+}
