@@ -5,6 +5,8 @@
 // that follows docs/protocol.md section 3.1.
 package names
 
+//go:generate go run gen.go
+
 import (
 	"errors"
 	"strings"
@@ -20,15 +22,22 @@ var (
 	ErrBadToken = errors.New("names: invalid token")
 )
 
+// Excluded reports whether r has General_Category Cc, Cf, Zl, Zp, Co or Cs
+// in Unicode 17.0.0. The set is frozen in tables.go, so validity does not
+// change with the toolchain's Unicode version; code points unassigned in
+// 17.0.0 are never excluded.
+func Excluded(r rune) bool {
+	return unicode.Is(excluded, r)
+}
+
 // ValidName checks a device or recovery name: 1 to MaxLen bytes of valid
-// UTF-8 with no character of Unicode category Cc, Cf, Zl, Zp, Co or Cs and
-// none of '"', '\\', '<', '>' and '&'.
+// UTF-8 with no Excluded character and none of '"', '\\', '<', '>' and '&'.
 func ValidName(s string) error {
 	if len(s) < 1 || len(s) > MaxLen || !utf8.ValidString(s) {
 		return ErrBadName
 	}
 	for _, r := range s {
-		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Co, unicode.Cs) || strings.ContainsRune(`"\<>&`, r) {
+		if Excluded(r) || strings.ContainsRune(`"\<>&`, r) {
 			return ErrBadName
 		}
 	}

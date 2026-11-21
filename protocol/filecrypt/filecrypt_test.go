@@ -233,6 +233,19 @@ func TestRefBadBlobIDRejected(t *testing.T) {
 	}
 }
 
+// TestSafeNameFrozenTable checks that file names use the frozen character
+// set of device names, private use and surrogate code points included.
+func TestSafeNameFrozenTable(t *testing.T) {
+	for _, in := range []string{"a\ue000.txt", "a\U000F0000.txt", "a\u0890.txt"} {
+		if got, err := filecrypt.SafeName(in); !errors.Is(err, filecrypt.ErrBadName) {
+			t.Errorf("SafeName(%+q) = %q, %v; want ErrBadName", in, got, err)
+		}
+	}
+	if _, err := filecrypt.SafeName("a\u2065.txt"); err != nil {
+		t.Errorf("unassigned code point: %v", err)
+	}
+}
+
 func TestSafeName(t *testing.T) {
 	ok := []struct{ in, want string }{
 		{"../../etc/passwd", "passwd"},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -83,5 +84,42 @@ func TestCanonicalCharsetStable(t *testing.T) {
 		if s := string(rune(c)); c < utf8.RuneSelf && ValidToken(s) == nil {
 			check(s)
 		}
+	}
+}
+
+// TestValidNameFrozenTable checks code points whose category differs
+// between Unicode versions against the frozen 17.0.0 set: U+0890 became Cf
+// in 14.0, and U+2065 and U+E0080 are unassigned in 17.0.0.
+func TestValidNameFrozenTable(t *testing.T) {
+	if err := ValidName("a\u0890b"); !errors.Is(err, ErrBadName) {
+		t.Errorf("U+0890: got %v, want ErrBadName", err)
+	}
+	for _, s := range []string{"a\u2065b", "a\U000E0080b"} {
+		if err := ValidName(s); err != nil {
+			t.Errorf("%+q: %v", s, err)
+		}
+	}
+}
+
+// TestFrozenTableMatchesUnicode compares tables.go with the toolchain's
+// tables. They must match exactly under Unicode 17.0.0; under another
+// version the differences are only logged, since the frozen set is the rule.
+func TestFrozenTableMatchesUnicode(t *testing.T) {
+	report := t.Logf
+	if unicode.Version == "17.0.0" {
+		report = t.Errorf
+	}
+	diffs := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		live := unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Co, unicode.Cs)
+		if frozen := Excluded(r); frozen != live {
+			diffs++
+			if diffs <= 20 {
+				report("%U: frozen %v, unicode %s %v", r, frozen, unicode.Version, live)
+			}
+		}
+	}
+	if diffs > 0 {
+		report("%d code points differ from unicode %s", diffs, unicode.Version)
 	}
 }
