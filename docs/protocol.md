@@ -47,7 +47,11 @@ Known limits:
 
 ### 3.1 Canonical JSON
 
-Every structure that is signed, hashed or received from another party is JSON in exactly one canonical form: the bytes Go's `encoding/json` `Marshal` produces for it. A receiver decodes after a size cap, rejects unknown fields and trailing data, re-encodes the decoded value, and accepts the input only if the re-encoding equals it byte for byte. This rejects duplicate keys, keys in another case, whitespace, missing fields, escapes the encoder would not write, and alternative number or base64 spellings.
+Every structure is JSON written in one canonical form: the bytes Go's `encoding/json` `Marshal` produces for it. A receiver decodes strictly: after a size cap, it rejects unknown fields and trailing data.
+
+Structures whose bytes are signed or hashed, or that carry such bytes, are also byte-compared: the receiver re-encodes the decoded value and accepts the input only if the re-encoding equals it byte for byte. These are the chain link body (section 5.2), the link (section 5.1) and every list of links, the envelope header (section 6.1) and the envelope (section 6.3), the grant plaintext (section 8.2) and the pairing messages (section 8.1). The comparison rejects duplicate keys, keys in another case, whitespace, missing fields, escapes the encoder would not write, and alternative number or base64 spellings. Every string in them is a name or a token (section 3.3), a keyword such as a link `type`, base64, hex or a time, none of which contains a character the encoder escapes, so the comparison does not depend on how an encoder escapes text.
+
+The message (section 6.2) is decoded strictly but not byte-compared: its bytes are covered by the sender's signature over `sealed`, and its text and file names may hold any character, including ones whose escaping differs between encoders. A sender still writes it in the canonical form.
 
 To produce identical bytes, an implementation writes:
 
@@ -73,6 +77,14 @@ Parsers accept only the canonical text: they decode, re-encode and compare, so w
 | Message ID | 16 | 32 characters of lowercase hex (a JSON string) |
 
 Signing keys, signatures, encryption public keys and the byte fields of links, envelopes and grants are byte strings (section 3.1).
+
+### 3.3 Names and tokens
+
+A name is 1 to 64 bytes of valid UTF-8 with no character of Unicode category Cc (control), Cf (format, such as U+202E or U+200B), Zl, Zp (U+2028, U+2029), Co (private use) or Cs (surrogate), and none of `"`, `\`, `<`, `>` and `&`. Device names and recovery names (sections 5.2 and 8.1) are names. A name is shown to users, for example next to the SAS, so it cannot carry terminal escapes or invisible reordering characters; letters, digits, punctuation, symbols and spaces of any script are allowed.
+
+A token is 1 to 64 bytes of `A` to `Z`, `a` to `z`, `0` to `9`, `_` and `-`. The account, the envelope's `from_session` and `to_session`, a `reset_id` and a file reference's `blob_id` are tokens.
+
+The excluded characters are exactly those the canonical encoding escapes (section 3.1), so a name or a token is always written as its raw characters between quotes.
 
 ## 4. Keys and identities
 
@@ -145,7 +157,7 @@ Fields in order:
 | `type` | string | `genesis`, `add`, `revoke`, `rotate`, `enroll` or `veto_reset` |
 | `seq` | integer | 0 for genesis, then previous + 1 |
 | `prev` | hash | hash of the previous link; 64 zeros for genesis |
-| `account` | string | non-empty, the same in every link |
+| `account` | token | the same in every link |
 | `signer` | device ID | ID of the signing key |
 | `time` | time | UTC, whole seconds |
 | `device` | device object | omitted when empty |
@@ -153,9 +165,9 @@ Fields in order:
 | `target` | device ID | omitted when empty |
 | `enc_hash` | encryption key hash | omitted when empty |
 | `enroll` | enrollment object | omitted when empty |
-| `reset_id` | string | omitted when empty |
+| `reset_id` | token | omitted when empty |
 
-Device object: `sign` (byte string, Ed25519 public key), `enc` (byte string, encryption public key, omitted when empty), `name` (string, at most 64 bytes), `kind` (`device` or `recovery`). A recovery entry has no encryption key, since it never receives messages.
+Device object: `sign` (byte string, Ed25519 public key), `enc` (byte string, encryption public key, omitted when empty), `name` (a name, section 3.3), `kind` (`device` or `recovery`). A recovery entry has no encryption key, since it never receives messages.
 
 Enrollment object: `key` (byte string, Ed25519 public key), `expires_at` (time, UTC, whole seconds), `max_devices` (integer).
 
@@ -196,16 +208,16 @@ A link is checked against the state in this order and rejected at the first fail
 Before rule 1, the caps: a state that already has 100,000 links accepts no more (`ErrTooManyLinks`), and a link that would take the chain size above 16 MiB is rejected (`ErrChainTooLarge`).
 
 1. Shape. `payload` is at most 4 KiB (`ErrPayloadTooLarge`); it is canonical JSON of a body with `time` and `expires_at` in UTC whole seconds (`ErrNonCanonical`); `v` is 1 (`ErrVersion`); `type` is known (`ErrUnknownType`); the optional fields match the type (`ErrFieldsForType`).
-2. Position. The first link is a genesis link and no later one is (`ErrNotGenesis`, `ErrUnexpectedGenesis`); `seq` is the next one (`ErrSeq`); `prev` is the previous link's hash (`ErrPrev`); `account` is non-empty and, after genesis, equals the genesis account (`ErrAccount`); `time` is not before the previous link's time (`ErrTimeNotMonotonic`) and not more than 5 minutes after the verifier's clock (`ErrFutureLink`).
+2. Position. The first link is a genesis link and no later one is (`ErrNotGenesis`, `ErrUnexpectedGenesis`); `seq` is the next one (`ErrSeq`); `prev` is the previous link's hash (`ErrPrev`); `account` is a token and, after genesis, equals the genesis account (`ErrAccount`); `time` is not before the previous link's time (`ErrTimeNotMonotonic`) and not more than 5 minutes after the verifier's clock (`ErrFutureLink`).
 3. Signatures and permission.
-   - Genesis: `signer` is the ID of `device.sign` and `sig` verifies under it (`ErrSignature`); `cosig` verifies under `recovery.sign` (`ErrCoSignature`); `device` has kind `device`, `recovery` has kind `recovery` and no `enc` (`ErrFieldsForType`); the two keys have different IDs (`ErrIDReused`); both names are at most 64 bytes (`ErrName`).
+   - Genesis: `signer` is the ID of `device.sign` and `sig` verifies under it (`ErrSignature`); `cosig` verifies under `recovery.sign` (`ErrCoSignature`); `device` has kind `device`, `recovery` has kind `recovery` and no `enc` (`ErrFieldsForType`); the two keys have different IDs (`ErrIDReused`); both names are valid names (`ErrName`).
    - Other links: `signer` is an active entry or an active enrollment key (`ErrSignerNotActive`); `sig` verifies under its key (`ErrSignature`); the signer may sign this type (section 5.4, `ErrSignerNotAllowed`). The signature is checked before the permission, so a permission error always concerns an authentic link. An add of a recovery key needs a `cosig` that verifies under the new key; every other link has no `cosig` (`ErrCoSignature`).
 4. Keys. Every Ed25519 key the link introduces (genesis device and recovery key, added device, enrollment key) passes the key check of section 4.1 (`ErrBadKey`). Every device of kind `device`, and any device object that carries `enc`, has a valid encryption public key (`ErrBadEnc`). No encryption key hash introduced (from a full key or from `enc_hash`) is reserved (`ErrEncReused`). No ID introduced is reserved (`ErrIDReused`); devices, recovery keys and enrollment keys share one ID space.
-5. `add`. Of kind `device`: name at most 64 bytes (`ErrName`). When signed by an enrollment key: `time` is at or before its `expires_at` (`ErrEnrollmentExpired`); the key has added fewer than `max_devices` devices (`ErrEnrollmentExhausted`); and the new entry is restricted. Of kind `recovery`: no `enc` (`ErrFieldsForType`), not signed by an enrollment key or a restricted device (`ErrSignerNotAllowed`), name at most 64 bytes (`ErrName`); the new recovery entry replaces the active one, and the enrollment keys the replaced entry created become inactive. Any other kind is rejected (`ErrFieldsForType`).
+5. `add`. Of kind `device`: a valid name (`ErrName`). When signed by an enrollment key: `time` is at or before its `expires_at` (`ErrEnrollmentExpired`); the key has added fewer than `max_devices` devices (`ErrEnrollmentExhausted`); and the new entry is restricted. Of kind `recovery`: no `enc` (`ErrFieldsForType`), not signed by an enrollment key or a restricted device (`ErrSignerNotAllowed`), a valid name (`ErrName`); the new recovery entry replaces the active one, and the enrollment keys the replaced entry created become inactive. Any other kind is rejected (`ErrFieldsForType`).
 6. `revoke`. `target` is an active entry (device or recovery) or an active enrollment key (`ErrTargetNotActive`). The target is removed, together with every enrollment key the target created.
 7. `rotate`. The signer is an active entry of kind `device` (`ErrSignerNotAllowed`). Its current encryption key hash becomes `enc_hash` and its `KeySince` becomes the link's `time`. The body names no device, so a rotation only ever changes its signer's key.
 8. `enroll`. The signer is an unrestricted device or the recovery entry (`ErrSignerNotAllowed`); `0 < expires_at - time <= 30 days` and `1 <= max_devices <= 1000` (`ErrEnrollmentBounds`). The enrollment key stays active until it is revoked or its creator is removed (rules 5 and 6), also past `expires_at`; expiry and the device limit are checked at each add, against the add link's `time` only.
-9. `veto_reset`. The signer is an unrestricted device or the recovery entry (`ErrSignerNotAllowed`); `reset_id` is 1 to 64 characters of `A` to `Z`, `a` to `z`, `0` to `9`, `_` and `-` (`ErrResetID`). A device appends it to veto a pending chain reset named by that ID.
+9. `veto_reset`. The signer is an unrestricted device or the recovery entry (`ErrSignerNotAllowed`); `reset_id` is a token (`ErrResetID`). A device appends it to veto a pending chain reset named by that ID.
 
 A device creating a link sets `time` to the current UTC time truncated to the second, or to the previous link's time if that is later.
 
@@ -247,9 +259,9 @@ The header is signed by the sender and readable by the relay. Fields in order:
 |---|---|---|
 | `v` | integer | 1 |
 | `id` | message ID | 16 random bytes as 32 lowercase hex characters |
-| `account` | string | |
-| `from_session` | string | |
-| `to_session` | string | |
+| `account` | token | |
+| `from_session` | token | |
+| `to_session` | token | |
 | `from_device` | device ID | |
 | `to_device` | device ID | |
 | `to_key` | key ID | the recipient encryption key this envelope is sealed to |
@@ -260,7 +272,7 @@ The header is signed by the sender and readable by the relay. Fields in order:
 
 ### 6.2 Message
 
-The encrypted payload. Fields in order: `text` (string, omitted when empty) and `files` (list of file references, section 7, omitted when empty). `text` is valid UTF-8 of at most 64 KiB; a message carries at most 5 files; each reference must be valid (section 7) and its `blob_id` valid UTF-8. A message with no text and no files (`{}`) is a control message that announces the sender's chain position; it is never shown to an agent.
+The encrypted payload. Fields in order: `text` (string, omitted when empty) and `files` (list of file references, section 7, omitted when empty). `text` is valid UTF-8 of at most 64 KiB; a message carries at most 5 files; each reference must be valid (section 7). Receivers decode the message strictly but do not byte-compare it (section 3.1). A message with no text and no files (`{}`) is a control message that announces the sender's chain position; it is never shown to an agent.
 
 ### 6.3 Envelope
 
@@ -272,14 +284,14 @@ The envelope is the JSON object `header`, `sealed`, `sig` (all byte strings), wh
 
 `len(header) + len(sealed) + len(sig)` is at most 448 KiB. That holds 64 KiB of text in which every character needs a 6-byte JSON escape, plus 5 file references with 255-byte names. The cap applies to the decoded byte fields; the envelope's JSON text is about 4/3 of that.
 
-A sender fails rather than emit an envelope the recipient would refuse: it applies the message limits, rejects invalid UTF-8 in the header strings, and checks its own header and message bytes with the receiver's decoders.
+A sender fails rather than emit an envelope the recipient would refuse: it applies the message limits, checks the header tokens, and checks its own header and message bytes with the receiver's decoders.
 
 ### 6.4 Opening
 
 A receiving device checks in this order and stops at the first failure:
 
 1. The envelope is at most 448 KiB (`ErrTooLarge`).
-2. The header is at most 4 KiB and canonical, `v` is 1, `id` is 32 lowercase hex characters, `counter` is at least 1, and `sent_at` is UTC with whole seconds (`ErrMalformed`).
+2. The header is at most 4 KiB and canonical, `v` is 1, `id` is 32 lowercase hex characters, `counter` is at least 1, `sent_at` is UTC with whole seconds, and `account`, `from_session` and `to_session` are tokens (`ErrMalformed`).
 3. `account` is the device's account (`ErrWrongAccount`).
 4. `to_device` is the device itself (`ErrNotForMe`).
 5. `now - (7 days + 1 hour) <= sent_at <= now + 5 minutes`, both bounds inclusive (`ErrStale`).
@@ -287,7 +299,7 @@ A receiving device checks in this order and stops at the first failure:
 7. `sig` verifies under that device's signing key (`ErrBadSignature`).
 8. The receiver holds the private key whose key ID is `to_key`: its current key or a retired one it still keeps (`ErrUnknownKey`).
 9. HPKE opens `sealed` with that key and the same `info` (`ErrDecrypt`).
-10. The plaintext is a canonical message within the limits of section 6.2 (`ErrBadMessage`).
+10. The plaintext decodes strictly to a message within the limits of section 6.2 (`ErrBadMessage`).
 
 Replay suppression, counter gaps and acting on the chain position are client rules (section 10).
 
@@ -311,11 +323,11 @@ The file reference travels inside the encrypted message. Fields in order:
 | `size` | integer | plaintext bytes, 0 to 25 MiB |
 | `sha256` | hash | `SHA-256(ciphertext)` |
 | `key` | file key | |
-| `blob_id` | string | the relay's blob ID, omitted when empty; set after upload |
+| `blob_id` | token | the relay's blob ID, omitted when empty; set after upload |
 
-`sha256` is a plain SHA-256 of the ciphertext with no domain prefix, the one exception to the domain rule. It is a content digest of the blob, never signed on its own: it is bound by the signed and encrypted message that carries it.
+`sha256` is a plain SHA-256 of the ciphertext with no domain prefix, the one hash with no domain. It is a content digest of the blob, never signed on its own: it is bound by the signed and encrypted message that carries it.
 
-A reference is valid if its name is already safe and `0 <= size <= 25 MiB`. A recipient decrypts after checking, in order: the reference is valid; `len(ciphertext) = size + 29`; `SHA-256(ciphertext) = sha256` (both `ErrHashMismatch`); the first byte is 0x01; GCM opens (both `ErrDecrypt`).
+A reference is valid if its name is already safe, `0 <= size <= 25 MiB`, and its `blob_id`, when present, is a token. A recipient decrypts after checking, in order: the reference is valid; `len(ciphertext) = size + 29`; `SHA-256(ciphertext) = sha256` (both `ErrHashMismatch`); the first byte is 0x01; GCM opens (both `ErrDecrypt`).
 
 A sender reduces a file name to its last path element. A name is safe if it is not empty, `.` or `..`, contains no `/` or `\`, is at most 255 bytes of valid UTF-8, and contains no character of Unicode category Cc, Cf, Zl or Zp.
 
@@ -325,7 +337,7 @@ Pairing adds a new device (the joiner) to the chain with the approval of an acti
 
 ### 8.1 Messages
 
-Identity: `sign` (byte string, Ed25519 public key), `enc` (byte string, encryption public key, omitted when empty), `name` (string). A valid identity has a signing key that passes the key check, an `enc` that is a valid encryption public key whenever it is present (the joiner's is required; the recovery key has none), and a name of at most 64 bytes of valid UTF-8.
+Identity: `sign` (byte string, Ed25519 public key), `enc` (byte string, encryption public key, omitted when empty), `name` (string). A valid identity has a signing key that passes the key check, an `enc` that is a valid encryption public key whenever it is present (the joiner's is required; the recovery key has none), and a valid name (section 3.3).
 
 | Message | Direction | Fields in order |
 |---|---|---|
@@ -382,7 +394,7 @@ sig    = approver's signature over T || sealed in domain falar-pair-grant-sig-v1
 3. After the user confirms on the approver that the joiner accepted the SAS: build the add link for the revealed identity and upload it.
 4. After the relay accepted the link: build the grant from the chain as accepted. It must verify against the approver's pin from step 1 and end with exactly the link from step 3. Send the grant.
 
-Each side runs each step once and in order. A step called out of order, a second call, or any call after an error fails with `ErrState`; every error ends the attempt for good. A new attempt starts from step 1 with new nonces.
+Each side runs each step once and in order. A step called out of order, a second call, or any call after an error fails with `ErrState`; every error ends the attempt for good. A new attempt starts from step 1 with new nonces, and only from a new user action: once the joiner has sent its Reveal it never starts another attempt on its own. Every failure, including the relay refusing the approver's add link, ends the attempt visibly on the device where it happened.
 
 ### 8.5 Flow
 
@@ -431,6 +443,7 @@ The reference packages take envelopes, chain links and pairing messages as decod
 
 - A device applies its own link to its pinned state, and advertises the new head, only after the relay accepted the append.
 - An approver uploads the add link and sends the grant only after the relay accepted the link (section 8.4).
+- A device never signs two different links at the same seq. When an upload fails or its answer is lost, the device retries by resending the identical link from its record (section 10.3); if the relay holds another link at that seq, the device builds its next link on top of that one.
 
 ### 10.3 Self-check
 
@@ -451,7 +464,7 @@ After its append is accepted, a device sends an empty message (section 6.2) to e
 
 ### 10.6 Messages
 
-- Receivers deduplicate on `(from_device, id)` for the freshness window (7 days + 1 hour) and report gaps in `counter` as possible drops.
+- Receivers deduplicate on `(from_device, id)`. They keep each accepted envelope's ID on durable storage until `now > sent_at + 7 days + 1 hour`, when the freshness check (section 6.4) refuses the envelope anyway, so a restart does not reopen the window. They report gaps in `counter` as possible drops.
 - A sender seals to the recipient's current key from the chain: the key whose hash is the entry's current encryption key hash. The full key is the one in the link that added the device, or after a rotation the key fetched from the relay, accepted only if its hash matches.
 - A sender holds messages for a recipient whose `KeySince` is more than 8 days old.
 
@@ -459,10 +472,12 @@ After its append is accepted, a device sends an empty message (section 6.2) to e
 
 - A device rotates its encryption key every 7 days, in this order: generate the new key, save the key store, upload the full public key to the relay, then append the rotate link. The chain therefore never names a key whose private half is lost or that senders cannot fetch.
 - A device deletes retired private keys 7 days after their retirement.
+- The key store has a single writer: one process on the device saves it, so no two saves interleave and a save never removes another's temporary file.
 
 ### 10.8 Pairing
 
 - Each approval attempt starts from one user action; a device allows at most 3 failed approvals per hour.
+- The joiner never restarts on its own after it sent its Reveal. Every failure, including the relay refusing the add link, ends the attempt visibly, and the user starts the next one (section 8.4).
 - The typed SAS is checked to be exactly 6 digits before it is submitted (section 8.3).
 
 ### 10.9 Enrollment keys
@@ -488,11 +503,11 @@ Signed acknowledgements and the rules built on them (peer confirmation of a devi
 | Chain link payload | 4 KiB (4,096 bytes) | `chain.MaxPayload` |
 | Links per chain | 100,000 | `chain.MaxLinks` |
 | Chain size (payload, signature and co-signature bytes of all links) | 16 MiB (16,777,216 bytes) | `chain.MaxChainBytes` |
-| Device and recovery name | 64 bytes | `chain.MaxName` |
+| Device and recovery name | 1 to 64 bytes | `chain.MaxName`, `names.MaxLen` |
+| Token (account, session, reset ID, blob ID) | 1 to 64 bytes | `names.MaxLen` |
 | Clock skew for link times and `sent_at` | 5 minutes | `chain.MaxSkew`, `envelope.MaxSkew` |
 | Enrollment key lifetime | 30 days | `chain.MaxEnrollment` |
 | Devices per enrollment key | 1 to 1,000 | |
-| Reset ID | 1 to 64 characters | |
 | Age of a recipient's current key for senders | 8 days | `chain.MaxKeyAge` |
 | Active devices per account | 100 | enforced by the relay |
 | Envelope header | 4 KiB (4,096 bytes) | `envelope.MaxHeader` |
