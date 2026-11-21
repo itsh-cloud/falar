@@ -146,7 +146,8 @@ func kindOrder(k Kind) int {
 }
 
 // Enrollments returns the active enrollment keys ordered by CreatedSeq.
-// Expiry is not applied: a key past ExpiresAt stays listed until revoked.
+// Expiry is not applied: a key past ExpiresAt stays listed until it is
+// revoked or its creator is removed.
 func (s *State) Enrollments() []EnrollmentEntry {
 	out := make([]EnrollmentEntry, 0, len(s.enrollments))
 	for id, e := range s.enrollments {
