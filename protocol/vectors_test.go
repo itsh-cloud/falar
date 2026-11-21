@@ -276,9 +276,15 @@ func (f *fixture) sigCases(t *testing.T) []sigVector {
 		{Case: "non_canonical_r", Pub: identity, Sig: slices.Concat(nonCanonicalIdentity, zero)},
 		{Case: "s_not_reduced", Pub: f.a.PublicKey(), Sig: slices.Concat(good[:32], sPlusL)},
 		{Case: "non_canonical_a", Pub: nonCanonicalIdentity, Sig: slices.Concat(r, s)},
+		// Fixed output of TestVerifyRejectsSmallOrderRMixedKey in
+		// protocol/devicekey; docs/protocol.md section 13 gives the construction.
+		{Case: "small_order_r_mixed_key", Pub: mustHex(t, "d924e9f666bbc830cac07e64dfac733fb1030a4d468cecda4ee222cb3a83feaa"), Domain: "d", Msg: "mixed x",
+			Sig: mustHex(t, "01000000000000000000000000000000000000000000000000000000000000000206e63bbba656e3c832e149485c619d11ae8ef62271c627b0b1ca0d6ca67005")},
 	}
 	for i := range cases {
-		cases[i].Domain, cases[i].Msg = sigDomain, sigMsg
+		if cases[i].Domain == "" {
+			cases[i].Domain, cases[i].Msg = sigDomain, sigMsg
+		}
 	}
 	return cases
 }
@@ -479,8 +485,9 @@ func checkLayouts(t *testing.T, f *fixture, v *vectors) {
 }
 
 // checkSigs checks each Ed25519 verdict against devicekey.Verify, and that
-// crypto/ed25519 alone accepts the two cases section 4.1 rejects on top of
-// it: a small-order R and a small-order key.
+// crypto/ed25519 alone accepts the cases section 4.1 rejects on top of it:
+// a small-order R, a small-order key, and a small-order R under a key that
+// passes the key check.
 func checkSigs(t *testing.T, v *vectors) {
 	t.Helper()
 	if len(v.Ed25519) == 0 {
@@ -490,8 +497,16 @@ func checkSigs(t *testing.T, v *vectors) {
 		if got := devicekey.Verify(c.Pub, c.Domain, []byte(c.Msg), c.Sig); got != c.Valid {
 			t.Errorf("%s: Verify = %v, vector %v", c.Case, got, c.Valid)
 		}
-		if (c.Case == "small_order_r" || c.Case == "non_canonical_a") && !ed25519.Verify(c.Pub, withDomain(c.Domain, []byte(c.Msg)), c.Sig) {
-			t.Errorf("%s: crypto/ed25519 rejects it", c.Case)
+		goAccepts := ed25519.Verify(c.Pub, withDomain(c.Domain, []byte(c.Msg)), c.Sig)
+		switch c.Case {
+		case "small_order_r", "non_canonical_a":
+			if !goAccepts {
+				t.Errorf("%s: crypto/ed25519 rejects it", c.Case)
+			}
+		case "small_order_r_mixed_key":
+			if !goAccepts {
+				t.Logf("%s: crypto/ed25519 now rejects it, so the case no longer isolates the R check; premise check skipped", c.Case)
+			}
 		}
 	}
 }
@@ -629,4 +644,13 @@ func checkEnvelope(t *testing.T, f *fixture, v *vectors) {
 	if err != nil || string(plain) != ev.Plaintext || len(e.Sealed) != 1120+len(plain)+16 {
 		t.Errorf("envelope HPKE layout: %v", err)
 	}
+}
+
+func mustHex(t *testing.T, h string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

@@ -162,6 +162,14 @@
       "msg": "falar Ed25519 test vector",
       "sig": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd36iHyqR3ne20C9QPGrsQLoy4k/4Wra5prgFVat4/uoBA==",
       "valid": false
+    },
+    {
+      "case": "small_order_r_mixed_key",
+      "pub": "2STp9ma7yDDKwH5k36xzP7EDCk1GjOzaTuIiyzqD/qo=",
+      "domain": "d",
+      "msg": "mixed x",
+      "sig": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACBuY7u6ZW48gy4UlIXGGdEa6O9iJxxiewscoNbKZwBQ==",
+      "valid": false
     }
   ],
   "file": {
