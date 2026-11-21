@@ -31,7 +31,7 @@ Visible to the relay:
 - the whole device chain: account name, device IDs, signing keys, encryption keys and their hashes, device names, link times, enrollment keys and their limits;
 - every envelope header field: message ID, account, sending and receiving session, sending and receiving device, recipient key ID, counter, the sender's chain position and the send time;
 - envelope and file ciphertext sizes and upload times, and file blob IDs;
-- pairing commitments, offers and reveals (identities and nonces), so the relay can compute the SAS once the reveal is sent; the SAS is not secret, the commitment is what limits a relay in the middle to one guess per attempt;
+- pairing commitments, offers and reveals (identities and nonces), so the relay can compute the SAS once the reveal is sent; the SAS is not secret, and the commitment is what limits a relay in the middle to one guess per attempt;
 - what the client reports to the relay's session registry, such as session names, harness, hostname and status.
 
 Known limits:
@@ -201,7 +201,7 @@ Before rule 1, the caps: a state that already has 100,000 links accepts no more 
    - Genesis: `signer` is the ID of `device.sign` and `sig` verifies under it (`ErrSignature`); `cosig` verifies under `recovery.sign` (`ErrCoSignature`); `device` has kind `device`, `recovery` has kind `recovery` and no `enc` (`ErrFieldsForType`); the two keys have different IDs (`ErrIDReused`); both names are at most 64 bytes (`ErrName`).
    - Other links: `signer` is an active entry or an active enrollment key (`ErrSignerNotActive`); `sig` verifies under its key (`ErrSignature`); the signer may sign this type (section 5.4, `ErrSignerNotAllowed`). The signature is checked before the permission, so a permission error always concerns an authentic link. An add of a recovery key needs a `cosig` that verifies under the new key; every other link has no `cosig` (`ErrCoSignature`).
 4. Keys. Every Ed25519 key the link introduces (genesis device and recovery key, added device, enrollment key) passes the key check of section 4.1 (`ErrBadKey`). Every device of kind `device`, and any device object that carries `enc`, has a valid encryption public key (`ErrBadEnc`). No encryption key hash introduced (from a full key or from `enc_hash`) is reserved (`ErrEncReused`). No ID introduced is reserved (`ErrIDReused`); devices, recovery keys and enrollment keys share one ID space.
-5. `add`. Of kind `device`: name at most 64 bytes (`ErrName`); when signed by an enrollment key, `time` is at or before its `expires_at` (`ErrEnrollmentExpired`) and the key has added fewer than `max_devices` devices (`ErrEnrollmentExhausted`), and the new entry is restricted. Of kind `recovery`: no `enc` (`ErrFieldsForType`), not signed by an enrollment key or a restricted device (`ErrSignerNotAllowed`), name at most 64 bytes (`ErrName`); the new recovery entry replaces the active one. Any other kind is rejected (`ErrFieldsForType`).
+5. `add`. Of kind `device`: name at most 64 bytes (`ErrName`). When signed by an enrollment key: `time` is at or before its `expires_at` (`ErrEnrollmentExpired`); the key has added fewer than `max_devices` devices (`ErrEnrollmentExhausted`); and the new entry is restricted. Of kind `recovery`: no `enc` (`ErrFieldsForType`), not signed by an enrollment key or a restricted device (`ErrSignerNotAllowed`), name at most 64 bytes (`ErrName`); the new recovery entry replaces the active one. Any other kind is rejected (`ErrFieldsForType`).
 6. `revoke`. `target` is an active entry (device or recovery) or an active enrollment key (`ErrTargetNotActive`). The target is removed.
 7. `rotate`. The signer is an active entry of kind `device` (`ErrSignerNotAllowed`). Its current encryption key hash becomes `enc_hash` and its `KeySince` becomes the link's `time`. The body names no device, so a rotation only ever changes its signer's key.
 8. `enroll`. The signer is an unrestricted device or the recovery entry (`ErrSignerNotAllowed`); `0 < expires_at - time <= 30 days` and `1 <= max_devices <= 1000` (`ErrEnrollmentBounds`). The enrollment key stays active until revoked; expiry and the device limit are checked at each add.
@@ -235,7 +235,7 @@ A fork proof shows two validly signed, conflicting links at the same position of
 3. `local[0..k-1]` followed by `branch` verifies against the genesis of `local` (section 5.6).
 4. The hash of the first branch link differs from the hash of `local[k]`.
 
-If all hold, the fork is proven at `k`. Otherwise there is no proof (`ErrNoFork`); a failed proof never reports a genesis mismatch or a verified fork. A conflict at seq 0 is a genesis mismatch, never a fork. A proven fork means the relay served conflicting chains or a device key signed two links at one position; it does not by itself show that the verifying device's own key is compromised.
+If all hold, the fork is proven at `k`. Otherwise there is no proof (`ErrNoFork`). `ErrNoFork` wraps no other error, so a failed proof is never reported as a genesis mismatch (`ErrGenesisMismatch`) or a fork against a pin (`ErrFork`). A conflict at seq 0 is a genesis mismatch, never a fork. A proven fork means the relay served conflicting chains or a device key signed two links at one position; it does not by itself show that the verifying device's own key is compromised.
 
 ## 6. Envelopes and messages
 
@@ -377,7 +377,7 @@ sig    = approver's signature over T || sealed in domain falar-pair-grant-sig-v1
 
 ### 8.4 Approver
 
-1. Start, on a Commit: its identity must be its own signing key and it must be an active unrestricted entry of its chain (`ErrBadIdentity`). It picks `nA` and sends an Offer with its current genesis, head seq and head.
+1. Start, on a Commit: its identity must carry its own signing key and it must be an active unrestricted entry of its chain (`ErrBadIdentity`). It picks `nA` and sends an Offer with its current genesis, head seq and head.
 2. On the reveal: check the joiner identity, with a required encryption key (`ErrBadIdentity`), and that `C` recomputed from the reveal equals the commitment (`ErrCommitMismatch`). Compute `T` and show the SAS.
 3. After the user confirms on the approver that the joiner accepted the SAS: build the add link for the revealed identity and upload it.
 4. After the relay accepted the link: build the grant from the chain as accepted. It must verify against the approver's pin from step 1 and end with exactly the link from step 3. Send the grant.
@@ -434,14 +434,14 @@ The reference packages take envelopes, chain links and pairing messages as decod
 
 ### 10.3 Self-check
 
-- A device writes every link it signs to a durable record before uploading it. The record is stored with the device keys (the same store, on the same container volume), so it is never lost while the key survives.
+- A device writes every link it signs to a durable record before uploading it. The record is stored with the device keys (in the same store, on the same storage volume), so it is never lost while the key survives.
 - A chain link signed with the device's own key that is not in that record means its key is in someone else's hands. The device raises an alarm, stops sealing, and asks the user to revoke it from another device and pair it again.
 - A replayed link of its own (one it signed but the relay refused) is in the record and is not an alarm.
 
 ### 10.4 Chain positions and stop states
 
 - On every received envelope the device relates `(chain_seq, chain_head)` to its state (section 5.6). For Ahead it fetches and verifies the chain up to that head before it trusts the message.
-- Fork stop: entered only on proof, a fork proof (section 5.8) over links the relay supplied. It clears only when the user pairs the device again. Its alarm says that a proven fork means the relay misbehaved or a device key was misused, not necessarily that this device's key is compromised.
+- Fork stop: entered only on a fork proof (section 5.8) over links the relay supplied. It clears only when the user pairs the device again. Its alarm says that a proven fork means the relay misbehaved or a device key was misused, not necessarily that this device's key is compromised.
 - Claim stop: a head claim the device cannot verify, either Fork without a proof or Ahead with a head the relay cannot supply links for. It names the device that advertised the head and clears when the relay supplies a consistent chain or that device is revoked.
 - In either stop no incoming message from any sender reaches an agent, nothing new is sealed except to announce a revoke, every session shows the alarm, and appending a revoke stays possible.
 
@@ -467,7 +467,7 @@ After its append is accepted, a device sends an empty message (section 6.2) to e
 
 ### 10.9 Acknowledgements
 
-Signed acknowledgements and the rules built on them (peer confirmation of a device's own appends, the isolation warning, checking acknowledgements like envelopes, the sent-envelope check, and the chain positions shown for each device) are specified in a later revision of this specification.
+Signed acknowledgements and the rules built on them (peer confirmation of a device's own appends, the isolation warning, checking acknowledgements like envelopes, the sent-envelope check, and the chain positions shown for each device) are left to a later revision of this specification.
 
 ## 11. Limits
 
@@ -541,4 +541,4 @@ Byte strings in the file are standard base64 and hashes lowercase hex, as on the
 - `file`: a plaintext, its ciphertext and its reference.
 - `envelope`: an envelope from A to B, sealed to B's key, at chain position 2, carrying a text and the file's reference with a `blob_id`. It gives the header as text, the message plaintext, B's private key (`open_key`) and the envelope.
 
-Every value except the file and envelope ciphertexts follows from the inputs and must be reproduced exactly. The file and envelope use fresh randomness when the file is generated; an implementation checks that they decrypt and verify, opening the envelope with `now` set to the fixed time.
+Every value except the file and envelope ciphertexts follows from the inputs and must be reproduced exactly. The file and envelope use fresh randomness each time `vectors.json` is generated; an implementation checks that they decrypt and verify, opening the envelope with `now` set to the fixed time.
