@@ -49,6 +49,19 @@ type enrollment struct {
 	expiresAt  time.Time
 	maxDevices int
 	used       int
+	createdBy  devicekey.ID
+	createdSeq uint64
+}
+
+// EnrollmentEntry is an active enrollment key.
+type EnrollmentEntry struct {
+	ID         devicekey.ID
+	Key        ed25519.PublicKey
+	ExpiresAt  time.Time
+	MaxDevices int
+	Used       int
+	CreatedBy  devicekey.ID // the entry that signed the enroll link
+	CreatedSeq uint64       // seq of the enroll link
 }
 
 // State is the result of applying a chain's links in order. The zero value
@@ -130,6 +143,20 @@ func kindOrder(k Kind) int {
 		return 1
 	}
 	return 0
+}
+
+// Enrollments returns the active enrollment keys ordered by CreatedSeq.
+// Expiry is not applied: a key past ExpiresAt stays listed until revoked.
+func (s *State) Enrollments() []EnrollmentEntry {
+	out := make([]EnrollmentEntry, 0, len(s.enrollments))
+	for id, e := range s.enrollments {
+		out = append(out, EnrollmentEntry{
+			ID: id, Key: bytes.Clone(e.key), ExpiresAt: e.expiresAt, MaxDevices: e.maxDevices,
+			Used: e.used, CreatedBy: e.createdBy, CreatedSeq: e.createdSeq,
+		})
+	}
+	slices.SortFunc(out, func(a, b EnrollmentEntry) int { return cmp.Compare(a.CreatedSeq, b.CreatedSeq) })
+	return out
 }
 
 // MessageSender returns the signing key of an active KindDevice entry.
@@ -471,11 +498,11 @@ func (s *State) commit(l Link, b *Body) {
 			enr.used++
 		}
 		if b.Device.Kind == KindRecovery && s.hasRecovery {
-			delete(s.entries, s.recovery)
+			s.removeEntry(s.recovery)
 		}
 		s.addEntry(b, b.Device, enr != nil)
 	case TypeRevoke:
-		delete(s.entries, *b.Target)
+		s.removeEntry(*b.Target)
 		delete(s.enrollments, *b.Target)
 		if s.hasRecovery && s.recovery == *b.Target {
 			s.hasRecovery = false
@@ -487,12 +514,26 @@ func (s *State) commit(l Link, b *Body) {
 		s.seenEnc[*b.EncHash] = struct{}{}
 	case TypeEnroll:
 		id := devicekey.IDFromSignKey(b.Enroll.Key)
-		s.enrollments[id] = &enrollment{key: b.Enroll.Key, expiresAt: b.Enroll.ExpiresAt, maxDevices: b.Enroll.MaxDevices}
+		s.enrollments[id] = &enrollment{
+			key: b.Enroll.Key, expiresAt: b.Enroll.ExpiresAt, maxDevices: b.Enroll.MaxDevices,
+			createdBy: b.Signer, createdSeq: b.Seq,
+		}
 		s.seenIDs[id] = struct{}{}
 	}
 	s.hashes = append(s.hashes, l.Hash())
 	s.last = b.Time
 	s.size += l.size()
+}
+
+// removeEntry drops an entry and every enrollment key it created: an
+// enrollment key is only as trusted as the entry that issued it.
+func (s *State) removeEntry(id devicekey.ID) {
+	delete(s.entries, id)
+	for k, e := range s.enrollments {
+		if e.createdBy == id {
+			delete(s.enrollments, k)
+		}
+	}
 }
 
 func (s *State) addEntry(b *Body, d *Device, restricted bool) {

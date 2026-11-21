@@ -175,7 +175,7 @@ Optional fields by type; each type requires exactly the fields listed and allows
 Applying links in order builds the chain state:
 
 - Active entries: devices (kind `device`) and at most one recovery entry. Each entry records its ID, signing key, name, kind, the full encryption key from the link that added it, its current encryption key hash, the time that key was set (`KeySince`), the seq and time it was added, the ID of the signer that added it, and whether it is restricted.
-- Active enrollment keys, with expiry, device limit and the number of devices added so far.
+- Active enrollment keys, each with its expiry, device limit, the number of devices it added so far, the ID of the entry that signed its enroll link and that link's seq. An enrollment key is only as trusted as the entry that created it: when that entry is revoked, or replaced as the recovery entry, every enrollment key it created becomes inactive in the same step.
 - Reserved IDs and reserved encryption key hashes: every ID and every encryption key hash that has ever appeared in the chain. They stay reserved after a revocation, so a revoked device rejoins only with a new seed and a new encryption key.
 
 Devices added by an enrollment key are restricted. Recovery and enrollment keys never send messages: the senders a client accepts envelopes from are the active entries of kind `device`.
@@ -201,10 +201,10 @@ Before rule 1, the caps: a state that already has 100,000 links accepts no more 
    - Genesis: `signer` is the ID of `device.sign` and `sig` verifies under it (`ErrSignature`); `cosig` verifies under `recovery.sign` (`ErrCoSignature`); `device` has kind `device`, `recovery` has kind `recovery` and no `enc` (`ErrFieldsForType`); the two keys have different IDs (`ErrIDReused`); both names are at most 64 bytes (`ErrName`).
    - Other links: `signer` is an active entry or an active enrollment key (`ErrSignerNotActive`); `sig` verifies under its key (`ErrSignature`); the signer may sign this type (section 5.4, `ErrSignerNotAllowed`). The signature is checked before the permission, so a permission error always concerns an authentic link. An add of a recovery key needs a `cosig` that verifies under the new key; every other link has no `cosig` (`ErrCoSignature`).
 4. Keys. Every Ed25519 key the link introduces (genesis device and recovery key, added device, enrollment key) passes the key check of section 4.1 (`ErrBadKey`). Every device of kind `device`, and any device object that carries `enc`, has a valid encryption public key (`ErrBadEnc`). No encryption key hash introduced (from a full key or from `enc_hash`) is reserved (`ErrEncReused`). No ID introduced is reserved (`ErrIDReused`); devices, recovery keys and enrollment keys share one ID space.
-5. `add`. Of kind `device`: name at most 64 bytes (`ErrName`). When signed by an enrollment key: `time` is at or before its `expires_at` (`ErrEnrollmentExpired`); the key has added fewer than `max_devices` devices (`ErrEnrollmentExhausted`); and the new entry is restricted. Of kind `recovery`: no `enc` (`ErrFieldsForType`), not signed by an enrollment key or a restricted device (`ErrSignerNotAllowed`), name at most 64 bytes (`ErrName`); the new recovery entry replaces the active one. Any other kind is rejected (`ErrFieldsForType`).
-6. `revoke`. `target` is an active entry (device or recovery) or an active enrollment key (`ErrTargetNotActive`). The target is removed.
+5. `add`. Of kind `device`: name at most 64 bytes (`ErrName`). When signed by an enrollment key: `time` is at or before its `expires_at` (`ErrEnrollmentExpired`); the key has added fewer than `max_devices` devices (`ErrEnrollmentExhausted`); and the new entry is restricted. Of kind `recovery`: no `enc` (`ErrFieldsForType`), not signed by an enrollment key or a restricted device (`ErrSignerNotAllowed`), name at most 64 bytes (`ErrName`); the new recovery entry replaces the active one, and the enrollment keys the replaced entry created become inactive. Any other kind is rejected (`ErrFieldsForType`).
+6. `revoke`. `target` is an active entry (device or recovery) or an active enrollment key (`ErrTargetNotActive`). The target is removed, together with every enrollment key the target created.
 7. `rotate`. The signer is an active entry of kind `device` (`ErrSignerNotAllowed`). Its current encryption key hash becomes `enc_hash` and its `KeySince` becomes the link's `time`. The body names no device, so a rotation only ever changes its signer's key.
-8. `enroll`. The signer is an unrestricted device or the recovery entry (`ErrSignerNotAllowed`); `0 < expires_at - time <= 30 days` and `1 <= max_devices <= 1000` (`ErrEnrollmentBounds`). The enrollment key stays active until revoked; expiry and the device limit are checked at each add.
+8. `enroll`. The signer is an unrestricted device or the recovery entry (`ErrSignerNotAllowed`); `0 < expires_at - time <= 30 days` and `1 <= max_devices <= 1000` (`ErrEnrollmentBounds`). The enrollment key stays active until it is revoked or its creator is removed (rules 5 and 6), also past `expires_at`; expiry and the device limit are checked at each add, against the add link's `time` only.
 9. `veto_reset`. The signer is an unrestricted device or the recovery entry (`ErrSignerNotAllowed`); `reset_id` is 1 to 64 characters of `A` to `Z`, `a` to `z`, `0` to `9`, `_` and `-` (`ErrResetID`). A device appends it to veto a pending chain reset named by that ID.
 
 A device creating a link sets `time` to the current UTC time truncated to the second, or to the previous link's time if that is later.
@@ -224,7 +224,7 @@ A claimed head `(seq, head)`, such as the chain position in an envelope header, 
 
 A device that recovers with the recovery key has no pin. It checks the caps, applies every link from the start, and requires that the recovery public key, with the same bytes, is the active recovery entry at the head (`ErrNotRecovery`). The genesis co-signature binds the chain to the recovery key from its first link, so a relay cannot build a chain of its own around the real recovery key.
 
-Nothing anchors how recent the served chain is. A relay can serve an old prefix, for example one from before a stolen device was revoked, and it verifies. For that reason the first links a recovering device appends revoke every other active device unless the user opts out.
+Nothing anchors how recent the served chain is. A relay can serve an old prefix, for example one from before a stolen device was revoked, and it verifies. For that reason the first links a recovering device appends revoke every other active entry and every active enrollment key unless the user opts out.
 
 ### 5.8 Fork proofs
 
@@ -423,7 +423,7 @@ The reference packages take envelopes, chain links and pairing messages as decod
 
 ### 10.1 Pins and chains
 
-- A device without a pin never accepts a chain the relay serves; it pairs again. The one exception is recovery, which verifies as in section 5.7 and whose first appended links revoke every other active device unless the user opts out.
+- A device without a pin never accepts a chain the relay serves; it pairs again. The one exception is recovery, which verifies as in section 5.7 and whose first appended links revoke every other active entry and every active enrollment key unless the user opts out.
 - A genesis mismatch on sync is an account reset. It is shown to the user and never followed: the device keeps its pin and does not encrypt to devices of the new chain.
 - A link timed more than 5 minutes ahead of the device's clock is held back and retried later, not treated as a fork.
 
@@ -465,7 +465,19 @@ After its append is accepted, a device sends an empty message (section 6.2) to e
 - Each approval attempt starts from one user action; a device allows at most 3 failed approvals per hour.
 - The typed SAS is checked to be exactly 6 digits before it is submitted (section 8.3).
 
-### 10.9 Acknowledgements
+### 10.9 Enrollment keys
+
+A v1 client never creates `enroll` links, and the rules below bound what one that appears in the chain can do.
+
+- A v1 client raises an alarm on every `enroll` link it applies, naming the signer.
+- The device list a client shows (`falar devices`) includes every active enrollment key with its expiry, its device limit, the devices it added and the entry that created it.
+- The relay refuses an `add` signed by an enrollment key whose `expires_at` has passed by the relay's clock.
+- A device that finds an active enrollment key past its `expires_at` appends a revoke of it.
+- An `add` signed by an enrollment key that a device first sees more than 5 minutes after the key's `expires_at` is applied like any other link, but the device holds the added device's messages and alerts the user.
+
+Enrollment semantics beyond these rules, including fork proofs that involve expired enrollment keys, are settled by a later revision of this specification before clients issue enrollment keys for unattended joins.
+
+### 10.10 Acknowledgements
 
 Signed acknowledgements and the rules built on them (peer confirmation of a device's own appends, the isolation warning, checking acknowledgements like envelopes, the sent-envelope check, and the chain positions shown for each device) are left to a later revision of this specification.
 

@@ -800,6 +800,95 @@ func TestEnrollmentRevoked(t *testing.T) {
 	c.rejectBody(first, revokeBody(e.ID()), chain.ErrTargetNotActive)
 }
 
+func enrollmentIDs(s *chain.State) []devicekey.ID {
+	var ids []devicekey.ID
+	for _, e := range s.Enrollments() {
+		ids = append(ids, e.ID)
+	}
+	return ids
+}
+
+func TestRevokeCreatorDeactivatesEnrollment(t *testing.T) {
+	c, first, rec := newAccount(t)
+	b, _ := c.addDevice(first)
+	byB := c.enroll(b, 5)
+	byFirst := c.enroll(first, 5)
+	byRec := c.enroll(rec, 5)
+	c.append(first, revokeBody(b.ID()))
+	if got := enrollmentIDs(c.s); !slices.Equal(got, []devicekey.ID{byFirst.ID(), byRec.ID()}) {
+		t.Fatalf("after revoking the creator: %v", got)
+	}
+	c.rejectBody(first, revokeBody(byB.ID()), chain.ErrTargetNotActive)
+
+	// Replacing the recovery key ends the enrollment keys the old one created.
+	c.appendRecovery(first, newSigner(t))
+	if got := enrollmentIDs(c.s); !slices.Equal(got, []devicekey.ID{byFirst.ID()}) {
+		t.Fatalf("after replacing the recovery key: %v", got)
+	}
+	// A revoked recovery entry takes its enrollment keys with it too.
+	c2, first2, rec2 := newAccount(t)
+	e2 := c2.enroll(rec2, 1)
+	c2.append(first2, revokeBody(rec2.ID()))
+	if got := enrollmentIDs(c2.s); len(got) != 0 {
+		t.Fatalf("after revoking the recovery entry: %v", got)
+	}
+	c2.rejectBody(e2, addBody(newSigner(t), newEnc(t), "x"), chain.ErrSignerNotActive)
+
+	// Verify rebuilds the same state from the links.
+	s, err := chain.Verify(c.links, c.pin(), c.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := enrollmentIDs(s); !slices.Equal(got, []devicekey.ID{byFirst.ID()}) {
+		t.Fatalf("verified state: %v", got)
+	}
+}
+
+func TestEnrollmentFromRevokedCreatorCannotAdd(t *testing.T) {
+	c, first, _ := newAccount(t)
+	b, _ := c.addDevice(first)
+	e := c.enroll(b, 5)
+	c.addDevice(e)
+	c.append(first, revokeBody(b.ID()))
+	c.rejectBody(e, addBody(newSigner(t), newEnc(t), "x"), chain.ErrSignerNotActive)
+	// Its ID stays reserved.
+	c.rejectBody(first, enrollBody(e.PublicKey(), c.now.Add(time.Hour), 1), chain.ErrIDReused)
+}
+
+func TestEnrollmentsListed(t *testing.T) {
+	c, first, rec := newAccount(t)
+	if got := c.s.Enrollments(); len(got) != 0 {
+		t.Fatalf("new account: %+v", got)
+	}
+	e1 := c.enroll(first, 2)
+	c.now = c.now.Add(time.Minute)
+	e2 := c.enroll(rec, 3)
+	c.addDevice(e2)
+	got := c.s.Enrollments()
+	want := []chain.EnrollmentEntry{
+		{ID: e1.ID(), Key: e1.PublicKey(), ExpiresAt: t0.Add(time.Hour), MaxDevices: 2, Used: 0, CreatedBy: first.ID(), CreatedSeq: 1},
+		{ID: e2.ID(), Key: e2.PublicKey(), ExpiresAt: t0.Add(time.Minute + time.Hour), MaxDevices: 3, Used: 1, CreatedBy: rec.ID(), CreatedSeq: 2},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.ID != w.ID || !bytes.Equal(g.Key, w.Key) || !g.ExpiresAt.Equal(w.ExpiresAt) || g.MaxDevices != w.MaxDevices ||
+			g.Used != w.Used || g.CreatedBy != w.CreatedBy || g.CreatedSeq != w.CreatedSeq {
+			t.Fatalf("enrollment %d: got %+v, want %+v", i, g, w)
+		}
+	}
+	got[0].Key[0] ^= 1
+	if k := c.s.Enrollments()[0].Key; !bytes.Equal(k, e1.PublicKey()) {
+		t.Fatal("editing a returned key changed the state")
+	}
+	c.append(first, revokeBody(e1.ID()))
+	if ids := enrollmentIDs(c.s); !slices.Equal(ids, []devicekey.ID{e2.ID()}) {
+		t.Fatalf("after revoke: %v", ids)
+	}
+}
+
 func TestEnrollmentLifetimeCap(t *testing.T) {
 	c, first, _ := newAccount(t)
 	key := func() ed25519.PublicKey { return newSigner(t).PublicKey() }
