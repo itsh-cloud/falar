@@ -1,13 +1,11 @@
 package chain
 
 import (
-	"bytes"
 	"crypto/ed25519"
-	"encoding/json"
 	"fmt"
-	"io"
 	"time"
 
+	"falar.dev/falar/internal/canonjson"
 	"falar.dev/falar/protocol/devicekey"
 )
 
@@ -110,23 +108,12 @@ func (b *Body) fields() int {
 }
 
 // decodeBody parses p, which must be exactly the bytes json.Marshal
-// produces for the Body it holds. That rejects duplicate and case-variant
-// keys, missing fields, nulls for omitted fields, whitespace and lenient
-// base64. Times must also be UTC whole seconds, which the re-encoding alone
-// does not enforce.
+// produces for the Body it holds. Times must also be UTC whole seconds,
+// which the re-encoding alone does not enforce.
 func decodeBody(p []byte) (Body, error) {
 	var b Body
-	dec := json.NewDecoder(bytes.NewReader(p))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&b); err != nil {
+	if err := canonjson.Decode(p, &b); err != nil {
 		return Body{}, fmt.Errorf("%w: %v", ErrNonCanonical, err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return Body{}, fmt.Errorf("%w: trailing data", ErrNonCanonical)
-	}
-	out, err := json.Marshal(b)
-	if err != nil || !bytes.Equal(out, p) {
-		return Body{}, fmt.Errorf("%w: does not re-encode to the same bytes", ErrNonCanonical)
 	}
 	if !canonicalTime(b.Time) || b.Enroll != nil && !canonicalTime(b.Enroll.ExpiresAt) {
 		return Body{}, fmt.Errorf("%w: time is not UTC whole seconds", ErrNonCanonical)
@@ -144,7 +131,7 @@ func validResetID(id string) bool {
 	if len(id) < 1 || len(id) > 64 {
 		return false
 	}
-	for i := 0; i < len(id); i++ {
+	for i := range len(id) {
 		if !resetIDChar(id[i]) {
 			return false
 		}

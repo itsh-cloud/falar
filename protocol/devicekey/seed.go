@@ -4,8 +4,8 @@ package devicekey
 
 import (
 	"crypto/rand"
-	"encoding/base64"
-	"errors"
+
+	"falar.dev/falar/protocol/internal/wire"
 )
 
 // SeedSize is the length of a device seed in bytes.
@@ -23,14 +23,9 @@ func NewSeed() (Seed, error) {
 }
 
 func (s Seed) MarshalText() ([]byte, error) {
-	return []byte(base64.StdEncoding.EncodeToString(s[:])), nil
+	return wire.MarshalBase64(s[:])
 }
 
 func (s *Seed) UnmarshalText(text []byte) error {
-	b, err := base64.StdEncoding.DecodeString(string(text))
-	if err != nil || len(b) != SeedSize || base64.StdEncoding.EncodeToString(b) != string(text) {
-		return errors.New("devicekey: invalid seed text")
-	}
-	copy(s[:], b)
-	return nil
+	return wire.UnmarshalBase64(s[:], text, "devicekey: invalid seed text")
 }

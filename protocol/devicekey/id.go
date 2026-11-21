@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
+
+	"falar.dev/falar/protocol/internal/wire"
 )
 
 const idDomain = "falar-device-id-v1"
@@ -21,7 +23,7 @@ var (
 
 // IDFromSignKey returns SHA-256(domain || 0x00 || pub)[:16].
 func IDFromSignKey(pub ed25519.PublicKey) ID {
-	h := sha256.Sum256(withDomain(idDomain, pub))
+	h := sha256.Sum256(wire.Domain(idDomain, pub))
 	return ID(h[:16])
 }
 

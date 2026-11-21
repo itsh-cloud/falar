@@ -61,10 +61,7 @@ func AppendRecovery(s *State, signer *devicekey.Signer, newRecovery *devicekey.S
 
 func (s *State) fill(b Body, signer *devicekey.Signer, now time.Time) Body {
 	b.V = Version
-	b.Seq = 0
-	if len(s.hashes) > 0 {
-		b.Seq = s.Seq() + 1
-	}
+	b.Seq = s.nextSeq()
 	b.Prev = s.Head()
 	b.Account = s.account
 	b.Signer = signer.ID()

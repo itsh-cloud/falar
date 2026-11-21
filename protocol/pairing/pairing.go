@@ -14,18 +14,18 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"falar.dev/falar/internal/canonjson"
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/internal/wire"
 )
 
 // MaxGrant caps the grant plaintext: a chain at chain.MaxChainBytes in
@@ -59,26 +59,20 @@ type Nonce [32]byte
 // form is standard base64.
 type Commitment [32]byte
 
-func (n Nonce) MarshalText() ([]byte, error)      { return marshalB64(n[:]) }
-func (n *Nonce) UnmarshalText(text []byte) error  { return unmarshalB64(n[:], text, "nonce") }
-func (c Commitment) MarshalText() ([]byte, error) { return marshalB64(c[:]) }
+func (n Nonce) MarshalText() ([]byte, error) {
+	return wire.MarshalBase64(n[:])
+}
+
+func (n *Nonce) UnmarshalText(text []byte) error {
+	return wire.UnmarshalBase64(n[:], text, "pairing: invalid nonce text")
+}
+
+func (c Commitment) MarshalText() ([]byte, error) {
+	return wire.MarshalBase64(c[:])
+}
+
 func (c *Commitment) UnmarshalText(text []byte) error {
-	return unmarshalB64(c[:], text, "commitment")
-}
-
-func marshalB64(b []byte) ([]byte, error) {
-	return []byte(base64.StdEncoding.EncodeToString(b)), nil
-}
-
-// unmarshalB64 accepts only the canonical encoding and leaves dst unchanged
-// on error.
-func unmarshalB64(dst, text []byte, what string) error {
-	b, err := base64.StdEncoding.DecodeString(string(text))
-	if err != nil || len(b) != len(dst) || base64.StdEncoding.EncodeToString(b) != string(text) {
-		return errors.New("pairing: invalid " + what + " text")
-	}
-	copy(dst, b)
-	return nil
+	return wire.UnmarshalBase64(c[:], text, "pairing: invalid commitment text")
 }
 
 // Identity is what a device shows of itself during pairing. Enc is
@@ -144,14 +138,8 @@ type grantPlain struct {
 	Links []chain.Link `json:"links"`
 }
 
-// idBytes is u32(len)||Sign || u32(len)||Enc || u32(len)||Name.
 func idBytes(i Identity) []byte {
-	b := make([]byte, 0, 12+len(i.Sign)+len(i.Enc)+len(i.Name))
-	for _, f := range [][]byte{i.Sign, i.Enc, []byte(i.Name)} {
-		b = binary.BigEndian.AppendUint32(b, uint32(len(f)))
-		b = append(b, f...)
-	}
-	return b
+	return wire.LengthPrefixed(i.Sign, i.Enc, []byte(i.Name))
 }
 
 // offerBytes is idBytes(Approver) || Nonce || Genesis || u64(HeadSeq) || Head.
@@ -163,22 +151,12 @@ func offerBytes(o Offer) []byte {
 	return append(b, o.Head[:]...)
 }
 
-func hashParts(domain string, parts ...[]byte) [32]byte {
-	h := sha256.New()
-	h.Write([]byte(domain))
-	h.Write([]byte{0})
-	for _, p := range parts {
-		h.Write(p)
-	}
-	return [32]byte(h.Sum(nil))
-}
-
 func commitment(joiner Identity, n Nonce) Commitment {
-	return hashParts(commitDomain, idBytes(joiner), n[:])
+	return sha256.Sum256(wire.Domain(commitDomain, idBytes(joiner), n[:]))
 }
 
 func transcript(c Commitment, o Offer, joiner Identity, n Nonce) [32]byte {
-	return hashParts(transcriptDomain, c[:], offerBytes(o), idBytes(joiner), n[:])
+	return sha256.Sum256(wire.Domain(transcriptDomain, c[:], offerBytes(o), idBytes(joiner), n[:]))
 }
 
 // SAS returns the 6-digit string both devices derive from the joiner's
@@ -199,17 +177,13 @@ func sasValue(joiner Identity, o Offer, joinerNonce Nonce) uint64 {
 	return binary.BigEndian.Uint64(k) % 1_000_000
 }
 
-func grantInfo(tr [32]byte) []byte {
-	return append([]byte(grantInfoDomain+"\x00"), tr[:]...)
-}
-
 // sealGrant seals plain to the joiner's key and signs T || sealed.
 func sealGrant(signer *devicekey.Signer, to devicekey.EncPublic, tr [32]byte, plain []byte) (Grant, error) {
 	pub, err := to.HPKE()
 	if err != nil {
 		return Grant{}, fmt.Errorf("pairing: joiner key: %w", err)
 	}
-	sealed, err := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), grantInfo(tr), plain)
+	sealed, err := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wire.Domain(grantInfoDomain, tr[:]), plain)
 	if err != nil {
 		return Grant{}, fmt.Errorf("pairing: seal grant: %w", err)
 	}
@@ -225,20 +199,8 @@ func decodeGrant(plain []byte) ([]chain.Link, error) {
 		return nil, fmt.Errorf("plaintext is %d bytes", len(plain))
 	}
 	var g grantPlain
-	dec := json.NewDecoder(bytes.NewReader(plain))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&g); err != nil {
+	if err := canonjson.Decode(plain, &g); err != nil {
 		return nil, err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, errors.New("trailing data")
-	}
-	re, err := json.Marshal(g)
-	if err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(re, plain) {
-		return nil, errors.New("not in canonical form")
 	}
 	return g.Links, nil
 }
@@ -357,7 +319,7 @@ func (j *Joiner) accept(g Grant, enc *devicekey.EncKey, now time.Time) (*chain.S
 	if !devicekey.Verify(j.offer.Approver.Sign, grantSigDomain, append(j.tr[:], g.Sealed...), g.Sig) {
 		return nil, nil, errors.New("signature does not verify under the approver's key")
 	}
-	plain, err := hpke.Open(enc.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), grantInfo(j.tr), g.Sealed)
+	plain, err := hpke.Open(enc.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wire.Domain(grantInfoDomain, j.tr[:]), g.Sealed)
 	if err != nil {
 		return nil, nil, errors.New("decryption failed")
 	}

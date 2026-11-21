@@ -76,6 +76,10 @@ func (s *State) Seq() uint64 {
 	return uint64(len(s.hashes) - 1)
 }
 
+// nextSeq is the seq the link after the head carries; hashes is indexed by
+// seq.
+func (s *State) nextSeq() uint64 { return uint64(len(s.hashes)) }
+
 func (s *State) Head() Hash {
 	if len(s.hashes) == 0 {
 		return Hash{}
@@ -267,11 +271,7 @@ func (s *State) checkPosition(b *Body, now time.Time) error {
 	if !empty && b.Type == TypeGenesis {
 		return ErrUnexpectedGenesis
 	}
-	var seq uint64
-	if !empty {
-		seq = s.Seq() + 1
-	}
-	if b.Seq != seq {
+	if seq := s.nextSeq(); b.Seq != seq {
 		return fmt.Errorf("%w: %d, want %d", ErrSeq, b.Seq, seq)
 	}
 	if b.Prev != s.Head() {

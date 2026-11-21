@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"crypto/hpke"
 	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"fmt"
+
+	"falar.dev/falar/protocol/internal/wire"
 )
 
 const encKeyHashDomain = "falar-enc-key-hash-v1"
@@ -24,7 +24,7 @@ type KeyID [8]byte
 type EncPublic []byte
 
 func (p EncPublic) Hash() EncHash {
-	return sha256.Sum256(withDomain(encKeyHashDomain, p))
+	return sha256.Sum256(wire.Domain(encKeyHashDomain, p))
 }
 
 func (p EncPublic) KeyID() KeyID {
@@ -78,28 +78,17 @@ func (k *EncKey) HPKE() hpke.PrivateKey {
 }
 
 func (h EncHash) MarshalText() ([]byte, error) {
-	return []byte(hex.EncodeToString(h[:])), nil
+	return wire.MarshalHex(h[:])
 }
 
 func (h *EncHash) UnmarshalText(text []byte) error {
-	return unmarshalHex(h[:], text, "encryption key hash")
+	return wire.UnmarshalHex(h[:], text, "devicekey: invalid encryption key hash text")
 }
 
 func (id KeyID) MarshalText() ([]byte, error) {
-	return []byte(hex.EncodeToString(id[:])), nil
+	return wire.MarshalHex(id[:])
 }
 
 func (id *KeyID) UnmarshalText(text []byte) error {
-	return unmarshalHex(id[:], text, "key ID")
-}
-
-// unmarshalHex fills dst from text, which must be exactly len(dst) bytes of
-// lowercase hex. dst is left unchanged on error.
-func unmarshalHex(dst, text []byte, what string) error {
-	b, err := hex.DecodeString(string(text))
-	if err != nil || len(b) != len(dst) || hex.EncodeToString(b) != string(text) {
-		return errors.New("devicekey: invalid " + what + " text")
-	}
-	copy(dst, b)
-	return nil
+	return wire.UnmarshalHex(id[:], text, "devicekey: invalid key ID text")
 }
