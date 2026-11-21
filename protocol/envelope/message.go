@@ -34,9 +34,16 @@ func (m Message) validate() error {
 	return nil
 }
 
+// decodeMessage decodes strictly but does not demand the canonical form:
+// the bytes are already covered by the sender's signature over the sealed
+// payload, and free text may hold characters whose escaping an encoder
+// could change.
 func decodeMessage(b []byte) (Message, error) {
+	if len(b) > MaxEnvelope {
+		return Message{}, fmt.Errorf("%w: %d bytes", ErrBadMessage, len(b))
+	}
 	var m Message
-	if err := canonjson.Decode(b, &m); err != nil {
+	if err := canonjson.DecodeStrict(b, &m); err != nil {
 		return Message{}, fmt.Errorf("%w: %w", ErrBadMessage, err)
 	}
 	if err := m.validate(); err != nil {

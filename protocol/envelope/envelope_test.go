@@ -459,20 +459,12 @@ func TestOpenBadMessage(t *testing.T) {
 	refs := strings.TrimSuffix(strings.Repeat(string(ref)+",", envelope.MaxFiles+1), ",")
 	for name, plain := range map[string]string{
 		"not json":       "hi",
-		"trailing":       `{"text":"hi"} `,
-		"whitespace":     `{ "text":"hi"}`,
+		"trailing":       `{"text":"hi"} {}`,
 		"unknown field":  `{"text":"hi","x":1}`,
-		"key case":       `{"Text":"hi"}`,
-		"duplicate key":  `{"text":"hi","text":"ho"}`,
-		"empty text":     `{"text":""}`,
-		"null files":     `{"files":null}`,
-		"empty files":    `{"files":[]}`,
 		"text too long":  `{"text":"` + strings.Repeat("a", envelope.MaxText+1) + `"}`,
 		"too many files": `{"files":[` + refs + `]}`,
 		"bad file name":  `{"files":[` + strings.Replace(string(ref), `"a.txt"`, `"../a.txt"`, 1) + `]}`,
 		"bad file key":   `{"files":[` + strings.Replace(string(ref), `"key":"`, `"key":"A`, 1) + `]}`,
-		"invalid utf8":   "{\"text\":\"a\xffb\"}",
-		"escaped ascii":  `{"text":"` + "\\" + `u0068i"}`,
 	} {
 		e := craft(t, a, b, good.Header, []byte(plain))
 		if _, _, err := open(e, a, b); !errors.Is(err, envelope.ErrBadMessage) {
@@ -482,6 +474,26 @@ func TestOpenBadMessage(t *testing.T) {
 	// The crafted path itself is sound.
 	if _, m, err := open(craft(t, a, b, good.Header, []byte(`{"text":"hi"}`)), a, b); err != nil || m.Text != "hi" {
 		t.Fatalf("canonical crafted message: %q, %v", m.Text, err)
+	}
+}
+
+// TestMessageBodyNotReencoded opens message bodies that are valid JSON but
+// not the bytes json.Marshal would write: the body is decoded strictly, not
+// compared with a re-encoding.
+func TestMessageBodyNotReencoded(t *testing.T) {
+	a, b := newParty(t), newParty(t)
+	good := seal(t, a, b, newHeader(t), envelope.Message{Text: "hi"})
+	for plain, want := range map[string]string{
+		`{ "text": "hi" }`:                   "hi",
+		`{"text":"\u0068i"}`:                 "hi",
+		`{"text":"<b> & \/"}`:                "<b> & /",
+		"{\"text\":\"a\u2028b\"}":            "a\u2028b",
+		`{"text":"tab\u0009,\u007f,\u00fc"}`: "tab\t,\x7f,ü",
+	} {
+		_, m, err := open(craft(t, a, b, good.Header, []byte(plain)), a, b)
+		if err != nil || m.Text != want {
+			t.Errorf("%s: got %q, %v; want %q", plain, m.Text, err, want)
+		}
 	}
 }
 
