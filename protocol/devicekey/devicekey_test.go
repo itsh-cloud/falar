@@ -418,6 +418,9 @@ func TestFIPSOnlyHelper(t *testing.T) {
 		pub = k.Public()
 	}
 	_, err = pub.HPKE()
+	if err == nil {
+		t.Fatal("HPKE accepted a key under fips140=only; the X25519 check must fail closed")
+	}
 	t.Logf("HPKE: %v", err)
 }
 
