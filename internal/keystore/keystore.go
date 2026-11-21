@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"falar.dev/falar/internal/canonjson"
@@ -28,7 +29,7 @@ const fileVersion = 1
 
 var (
 	ErrNotFound      = errors.New("keystore: no key file")
-	ErrInsecurePerms = errors.New("keystore: key file is not a private regular file")
+	ErrInsecurePerms = errors.New("keystore: key file or its directory is not private")
 	ErrTooLarge      = errors.New("keystore: key file too large")
 	ErrCorrupt       = errors.New("keystore: invalid key file")
 )
@@ -164,8 +165,12 @@ type FileStore struct {
 }
 
 // Load reads the key file. The path itself must be a regular file, not a
-// symlink, owned by the current user and not accessible to group or others.
+// symlink, owned by the current user and not accessible to group or others,
+// in a directory the current user owns and only it can write to.
 func (s FileStore) Load() (Keys, error) {
+	if err := checkDir(filepath.Dir(s.Path)); err != nil {
+		return Keys{}, err
+	}
 	f, err := openNoFollow(s.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -215,7 +220,9 @@ func (s FileStore) Load() (Keys, error) {
 
 // Save replaces the key file atomically: it writes a 0600 temporary file in
 // the same directory, syncs it, renames it over Path and syncs the
-// directory. A missing directory is created with mode 0700.
+// directory. Missing directories are created with mode 0700 and synced into
+// their parents. The directory must pass the same check as for Load. Temporary
+// files an interrupted Save left behind are removed first.
 func (s FileStore) Save(k Keys) error {
 	if err := k.validate(); err != nil {
 		return err
@@ -228,10 +235,17 @@ func (s FileStore) Save(k Keys) error {
 		return ErrTooLarge
 	}
 	dir := filepath.Dir(s.Path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("keystore: %w", err)
+	if err := mkdirAll(dir); err != nil {
+		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(s.Path)+".*.tmp")
+	if err := checkDir(dir); err != nil {
+		return err
+	}
+	prefix := "." + filepath.Base(s.Path) + "."
+	if err := removeStaleTemps(dir, prefix); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, prefix+"*.tmp")
 	if err != nil {
 		return fmt.Errorf("keystore: %w", err)
 	}
@@ -256,6 +270,69 @@ func (s FileStore) Save(k Keys) error {
 	}
 	renamed = true
 	return syncDir(dir)
+}
+
+// mkdirAll creates dir and its missing parents with mode 0700 and syncs the
+// parent of each one it created, so the new entries survive a crash.
+func mkdirAll(dir string) error {
+	var created []string
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		created = append(created, d)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	if len(created) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("keystore: %w", err)
+	}
+	for _, d := range created {
+		if err := syncDir(filepath.Dir(d)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkDir requires dir to be a directory owned by the current user that
+// group and others cannot write to, so no other user can swap the key file.
+func checkDir(dir string) error {
+	fi, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return ErrNotFound
+	case err != nil:
+		return fmt.Errorf("keystore: stat directory: %w", err)
+	case !fi.IsDir():
+		return fmt.Errorf("%w: %s is not a directory", ErrInsecurePerms, dir)
+	case !ownedByCurrentUser(fi):
+		return fmt.Errorf("%w: directory owned by another user", ErrInsecurePerms)
+	case fi.Mode().Perm()&0o022 != 0:
+		return fmt.Errorf("%w: directory mode %v", ErrInsecurePerms, fi.Mode().Perm())
+	}
+	return nil
+}
+
+// removeStaleTemps deletes the temporary files of earlier Saves that did not
+// finish; each holds a copy of the keys.
+func removeStaleTemps(dir, prefix string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("keystore: %w", err)
+	}
+	for _, e := range entries {
+		if n := e.Name(); !e.IsDir() && strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".tmp") {
+			if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("keystore: remove stale temporary file: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 func syncDir(dir string) error {
