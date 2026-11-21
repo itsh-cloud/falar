@@ -161,7 +161,7 @@
       "domain": "falar-chain-sig-v1",
       "msg": "falar Ed25519 test vector",
       "sig": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd36iHyqR3ne20C9QPGrsQLoy4k/4Wra5prgFVat4/uoBA==",
-      "valid": true
+      "valid": false
     }
   ],
   "file": {

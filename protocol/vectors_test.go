@@ -275,7 +275,7 @@ func (f *fixture) sigCases(t *testing.T) []sigVector {
 		{Case: "small_order_r", Pub: identity, Sig: slices.Concat(identity, zero)},
 		{Case: "non_canonical_r", Pub: identity, Sig: slices.Concat(nonCanonicalIdentity, zero)},
 		{Case: "s_not_reduced", Pub: f.a.PublicKey(), Sig: slices.Concat(good[:32], sPlusL)},
-		{Case: "non_canonical_a", Pub: nonCanonicalIdentity, Sig: slices.Concat(r, s), Valid: true},
+		{Case: "non_canonical_a", Pub: nonCanonicalIdentity, Sig: slices.Concat(r, s)},
 	}
 	for i := range cases {
 		cases[i].Domain, cases[i].Msg = sigDomain, sigMsg
@@ -479,8 +479,8 @@ func checkLayouts(t *testing.T, f *fixture, v *vectors) {
 }
 
 // checkSigs checks each Ed25519 verdict against devicekey.Verify, and that
-// crypto/ed25519 alone accepts the small-order R case, which section 4.1
-// rejects on top of it.
+// crypto/ed25519 alone accepts the two cases section 4.1 rejects on top of
+// it: a small-order R and a small-order key.
 func checkSigs(t *testing.T, v *vectors) {
 	t.Helper()
 	if len(v.Ed25519) == 0 {
@@ -490,7 +490,7 @@ func checkSigs(t *testing.T, v *vectors) {
 		if got := devicekey.Verify(c.Pub, c.Domain, []byte(c.Msg), c.Sig); got != c.Valid {
 			t.Errorf("%s: Verify = %v, vector %v", c.Case, got, c.Valid)
 		}
-		if c.Case == "small_order_r" && !ed25519.Verify(c.Pub, withDomain(c.Domain, []byte(c.Msg)), c.Sig) {
+		if (c.Case == "small_order_r" || c.Case == "non_canonical_a") && !ed25519.Verify(c.Pub, withDomain(c.Domain, []byte(c.Msg)), c.Sig) {
 			t.Errorf("%s: crypto/ed25519 rejects it", c.Case)
 		}
 	}

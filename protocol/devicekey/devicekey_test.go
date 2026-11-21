@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/hpke"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"math/big"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -170,6 +173,38 @@ func TestVerifyRejectsSmallOrderR(t *testing.T) {
 	sig[31] |= 0x80
 	if devicekey.Verify(identity, "d", msg, sig) {
 		t.Fatal("signature with a sign-flipped identity R verified")
+	}
+}
+
+// TestVerifyRejectsSmallOrderKey forges a signature under an encoding of
+// the identity point: [k]A is the identity for every k, so R = [s]B with
+// S = s verifies any message under the cofactorless equation, and R is of
+// large order, so only the key check refuses it.
+func TestVerifyRejectsSmallOrderKey(t *testing.T) {
+	seed := bytes.Repeat([]byte{0x31}, ed25519.SeedSize)
+	h := sha512.Sum512(seed)
+	h[0] &= 248
+	h[31] &= 127
+	h[31] |= 64
+	order, _ := new(big.Int).SetString("7237005577332262213973186563042994240857116359379907606001950938285454250989", 10)
+	le := slices.Clone(h[:32])
+	slices.Reverse(le)
+	sc := new(big.Int).Mod(new(big.Int).SetBytes(le), order).FillBytes(make([]byte, 32))
+	slices.Reverse(sc)
+	sig := slices.Concat(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey), sc)
+
+	msg := []byte("forged")
+	for _, k := range []string{
+		"0100000000000000000000000000000000000000000000000000000000000000",
+		"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	} {
+		pub, _ := hex.DecodeString(k)
+		if !ed25519.Verify(pub, append([]byte("d\x00"), msg...), sig) {
+			t.Fatalf("key %s: crypto/ed25519 rejects the forgery; the test premise is gone", k)
+		}
+		if devicekey.Verify(pub, "d", msg, sig) {
+			t.Errorf("key %s: forgery verified", k)
+		}
 	}
 }
 
