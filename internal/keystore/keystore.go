@@ -245,7 +245,7 @@ func (s FileStore) Save(k Keys) error {
 	if err := removeStaleTemps(dir, prefix); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, prefix+"*.tmp")
+	tmp, err := os.CreateTemp(dir, prefix+"*"+tempSuffix)
 	if err != nil {
 		return fmt.Errorf("keystore: %w", err)
 	}
@@ -326,13 +326,35 @@ func removeStaleTemps(dir, prefix string) error {
 		return fmt.Errorf("keystore: %w", err)
 	}
 	for _, e := range entries {
-		if n := e.Name(); !e.IsDir() && strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".tmp") {
+		if n := e.Name(); !e.IsDir() && isTempName(n, prefix) {
 			if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("keystore: remove stale temporary file: %w", err)
 			}
 		}
 	}
 	return nil
+}
+
+const tempSuffix = ".tmp"
+
+// isTempName reports whether name has the shape os.CreateTemp gives the
+// pattern prefix+"*"+tempSuffix: the random part is decimal digits, so a
+// sibling store whose name extends this one's never matches.
+func isTempName(name, prefix string) bool {
+	mid, ok := strings.CutPrefix(name, prefix)
+	if !ok {
+		return false
+	}
+	mid, ok = strings.CutSuffix(mid, tempSuffix)
+	if !ok || mid == "" {
+		return false
+	}
+	for i := range len(mid) {
+		if mid[i] < '0' || mid[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func syncDir(dir string) error {
