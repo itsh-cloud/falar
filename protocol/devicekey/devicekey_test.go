@@ -420,3 +420,68 @@ func TestFIPSOnlyHelper(t *testing.T) {
 	_, err = pub.HPKE()
 	t.Logf("HPKE: %v", err)
 }
+
+// TestVerifyRejectsSmallOrderRMixedKey isolates the small-order R check
+// with a key that passes ValidSignKey: A' = [a]B + T8, T8 of order 8. When
+// k = H(R || A' || M) mod L is a multiple of 8, [k]T8 vanishes, so R = the
+// identity and S = k*a mod L satisfy the cofactorless equation
+// [S]B = R + [k]A'.
+func TestVerifyRejectsSmallOrderRMixedKey(t *testing.T) {
+	base, ok := edDecode(mustHex(t, "5866666666666666666666666666666666666666666666666666666666666666"))
+	if !ok {
+		t.Fatal("base point does not decode")
+	}
+	t8, ok := edDecode(mustHex(t, "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"))
+	if !ok {
+		t.Fatal("order-8 point does not decode")
+	}
+	if !edEqual(edMul(big.NewInt(8), t8), edIdentity()) || edEqual(edMul(big.NewInt(4), t8), edIdentity()) {
+		t.Fatal("T8 is not of order 8")
+	}
+
+	// a is the clamped scalar of a seed; [a]B must match crypto/ed25519's
+	// public key, which checks the arithmetic above.
+	seed := bytes.Repeat([]byte{0x41}, ed25519.SeedSize)
+	h := sha512.Sum512(seed)
+	h[0] &= 248
+	h[31] &= 127
+	h[31] |= 64
+	a := leInt(h[:32])
+	if pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey); !bytes.Equal(edEncode(edMul(a, base)), pub) {
+		t.Fatal("scalar multiplication disagrees with crypto/ed25519")
+	}
+	mixed := ed25519.PublicKey(edEncode(edAdd(edMul(a, base), t8)))
+	if !devicekey.ValidSignKey(mixed) {
+		t.Fatal("ValidSignKey rejects the mixed-order key")
+	}
+
+	r := edEncode(edIdentity())
+	var msg []byte
+	var k *big.Int
+	for i := 0; ; i++ {
+		msg = []byte("mixed " + strings.Repeat("x", i))
+		d := sha512.Sum512(slices.Concat(r, mixed, []byte("d\x00"), msg))
+		k = new(big.Int).Mod(leInt(d[:]), edL)
+		if k.Bit(0) == 0 && k.Bit(1) == 0 && k.Bit(2) == 0 {
+			break
+		}
+	}
+	s := new(big.Int).Mod(new(big.Int).Mul(k, a), edL)
+	sig := slices.Concat(r, leBytes(s))
+
+	if !ed25519.Verify(mixed, append([]byte("d\x00"), msg...), sig) {
+		t.Skip("crypto/ed25519 rejects the identity-R signature under a mixed-order key; the R check is not isolated by this test")
+	}
+	if devicekey.Verify(mixed, "d", msg, sig) {
+		t.Fatal("signature with an identity R verified under a mixed-order key")
+	}
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
