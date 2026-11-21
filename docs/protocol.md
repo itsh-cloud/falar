@@ -236,7 +236,7 @@ A claimed head `(seq, head)`, such as the chain position in an envelope header, 
 
 A device that recovers with the recovery key has no pin. It checks the caps, applies every link from the start, and requires that the recovery public key, with the same bytes, is the active recovery entry at the head (`ErrNotRecovery`). The genesis co-signature binds the chain to the recovery key from its first link, so a relay cannot build a chain of its own around the real recovery key.
 
-Nothing anchors how recent the served chain is. A relay can serve an old prefix, for example one from before a stolen device was revoked, and it verifies. For that reason the first links a recovering device appends revoke every other active entry and every active enrollment key unless the user opts out.
+Nothing anchors how recent the served chain is. A relay can serve an old prefix, for example one from before a stolen device was revoked, and it verifies. For that reason the first links a recovering device appends revoke every other active entry and every active enrollment key unless the user opts out. It revokes the enrollment keys first: removing an entry also removes the enrollment keys it created (section 5.5), and a revoke of a key already removed fails with `ErrTargetNotActive`. A device that revokes the entries first skips those keys instead.
 
 ### 5.8 Fork proofs
 
@@ -272,7 +272,7 @@ The header is signed by the sender and readable by the relay. Fields in order:
 
 ### 6.2 Message
 
-The encrypted payload. Fields in order: `text` (string, omitted when empty) and `files` (list of file references, section 7, omitted when empty). `text` is valid UTF-8 of at most 64 KiB; a message carries at most 5 files; each reference must be valid (section 7). Receivers decode the message strictly but do not byte-compare it (section 3.1). A message with no text and no files (`{}`) is a control message that announces the sender's chain position; it is never shown to an agent.
+The encrypted payload. Fields in order: `text` (string, omitted when empty) and `files` (list of file references, section 7, omitted when empty). `text` is valid UTF-8 of at most 64 KiB; a message carries at most 5 files; each reference must be valid (section 7). Receivers decode the message strictly but do not byte-compare it (section 3.1). A sender never writes a key twice or a key that differs from a field name only in case; a receiver may reject a message that does. A message with no text and no files (`{}`) is a control message that announces the sender's chain position; it is never shown to an agent.
 
 ### 6.3 Envelope
 
@@ -435,7 +435,7 @@ The reference packages take envelopes, chain links and pairing messages as decod
 
 ### 10.1 Pins and chains
 
-- A device without a pin never accepts a chain the relay serves; it pairs again. The one exception is recovery, which verifies as in section 5.7 and whose first appended links revoke every other active entry and every active enrollment key unless the user opts out.
+- A device without a pin never accepts a chain the relay serves; it pairs again. The one exception is recovery, which verifies as in section 5.7 and whose first appended links revoke every other active entry and every active enrollment key unless the user opts out, enrollment keys first (section 5.7).
 - A genesis mismatch on sync is an account reset. It is shown to the user and never followed: the device keeps its pin and does not encrypt to devices of the new chain.
 - A link timed more than 5 minutes ahead of the device's clock is held back and retried later, not treated as a fork.
 
@@ -479,6 +479,8 @@ After its append is accepted, a device sends an empty message (section 6.2) to e
 - Each approval attempt starts from one user action; a device allows at most 3 failed approvals per hour.
 - The joiner never restarts on its own after it sent its Reveal. Every failure, including the relay refusing the approver's add link, ends the attempt visibly on the device where it happened, and the user starts the next one.
 - The typed SAS is checked to be exactly 6 digits before it is submitted (section 8.3).
+- The approver shows the SAS first, on a line of its own labelled as the code. The joiner's name follows on a separate line, labelled as the name, in quotes and wrapped in a bidirectional isolate (U+2068 before it, U+2069 after it), so no name can appear to be part of the code or reorder the text around it. The name is never shown on the same line as the code.
+- Every device list shows each device's ID (section 4.2) next to its name.
 
 ### 10.9 Enrollment keys
 
@@ -486,6 +488,7 @@ A v1 client never creates `enroll` links, and the rules below bound what one tha
 
 - A v1 client raises an alarm on every `enroll` link it applies, naming the signer.
 - The device list a client shows includes every active enrollment key with its expiry, its device limit, the devices it added and the entry that created it.
+- Before it appends a revoke of a device, a client lists the devices added through that device's enrollment keys: they stay active after the revoke and lose their link to it, since the enrollment keys that added them are removed with it.
 - The relay refuses an `add` signed by an enrollment key whose `expires_at` has passed by the relay's clock.
 - A device that finds an active enrollment key past its `expires_at` appends a revoke of it.
 - An `add` signed by an enrollment key that a device first sees more than 5 minutes after the key's `expires_at` is applied like any other link, but the device holds the added device's messages and alerts the user.
