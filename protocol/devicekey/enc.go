@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sync"
 
 	"falar.dev/falar/protocol/internal/wire"
 )
@@ -38,14 +39,11 @@ var errX25519 = errors.New("devicekey: X25519 half is non-canonical or of low or
 
 // x25519Probe is a fixed scalar for the low-order check; clamping makes
 // every scalar a multiple of 8, so any one of them maps a low-order point to
-// zero.
-var x25519Probe = func() *ecdh.PrivateKey {
-	k, err := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{0x42}, 32))
-	if err != nil {
-		panic("devicekey: " + err.Error())
-	}
-	return k
-}()
+// zero. It is made on first use because X25519 fails in FIPS 140-only mode,
+// which must not stop the package from loading.
+var x25519Probe = sync.OnceValues(func() (*ecdh.PrivateKey, error) {
+	return ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{0x42}, 32))
+})
 
 // HPKE parses p as an MLKEM768X25519 public key. The KEM checks the ML-KEM
 // half only, so the X25519 half (the last 32 bytes) must also be a
@@ -56,26 +54,32 @@ func (p EncPublic) HPKE() (hpke.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !validX25519(p[len(p)-32:]) {
-		return nil, errX25519
+	if err := checkX25519(p[len(p)-32:]); err != nil {
+		return nil, err
 	}
 	return pub, nil
 }
 
-func validX25519(u []byte) bool {
+func checkX25519(u []byte) error {
 	if u[31]&0x80 != 0 {
-		return false
+		return errX25519
 	}
 	// With the top bit clear, u >= p only for 2^255 - 19 to 2^255 - 1.
 	if u[31] == 0x7f && u[0] >= 0xed && bytes.Count(u[1:31], []byte{0xff}) == 30 {
-		return false
+		return errX25519
+	}
+	probe, err := x25519Probe()
+	if err != nil {
+		return fmt.Errorf("devicekey: X25519 check: %w", err)
 	}
 	pub, err := ecdh.X25519().NewPublicKey(u)
 	if err != nil {
-		return false
+		return errX25519
 	}
-	_, err = x25519Probe.ECDH(pub)
-	return err == nil
+	if _, err := probe.ECDH(pub); err != nil {
+		return errX25519
+	}
+	return nil
 }
 
 // EncKey is a device encryption key pair. It is random and replaced on
