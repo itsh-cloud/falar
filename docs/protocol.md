@@ -526,9 +526,11 @@ The file reference digest `sha256` (section 7) uses no domain string.
 | Device A seed | 32 bytes of 0x01 |
 | Device B seed | 32 bytes of 0x02 |
 | Recovery seed | 32 bytes of 0x03 |
+| Device C seed | 32 bytes of 0x04 |
 | Device A encryption key (private, seed form) | 32 bytes of 0x11 |
 | Device B encryption key | 32 bytes of 0x12 |
 | Device A rotated encryption key | 32 bytes of 0x13 |
+| Device C encryption key | 32 bytes of 0x14 |
 | Pairing nonce `nJ` (joiner B) | 32 bytes of 0x21 |
 | Pairing nonce `nA` (approver A) | 32 bytes of 0x22 |
 
@@ -536,9 +538,9 @@ Byte strings in the file are standard base64 and hashes lowercase hex, as on the
 
 - `devices`: for each seed, its recovery string, the derived Ed25519 private key seed (`sign_key_seed`), the public key and the device ID.
 - `enc_keys`: for each encryption key, the private seed, the public key, its hash and its key ID.
-- `chain`: the genesis link (device A, co-signed by the recovery key), A adding B, and A rotating to its new key, all at the fixed time. Each entry gives the body as text, the link and its hash.
+- `chain`: the genesis link (device A, co-signed by the recovery key), A adding B, A rotating to its new key, and A adding C under the name `Küchen-Tablet`, all at the fixed time. Each entry gives the body as text, the link and its hash.
 - `pairing`: B's identity, `nJ`, A's offer at the genesis head with `nA`, and the resulting `C`, `T` (hex) and SAS.
 - `file`: a plaintext, its ciphertext and its reference.
-- `envelope`: an envelope from A to B, sealed to B's key, at chain position 2, carrying a text and the file's reference with a `blob_id`. It gives the header as text, the message plaintext, B's private key (`open_key`) and the envelope.
+- `envelope`: an envelope from A to B, sealed to B's key, at chain position 3, carrying the file's reference with a `blob_id` and a text that holds every character class the encoder escapes (control characters, `"`, `\`, `<`, `>`, `&`, U+2028, U+2029) as well as U+007F and other non-ASCII characters, which it writes raw. It gives the header as text, the message plaintext, B's private key (`open_key`) and the envelope.
 
 Every value except the file and envelope ciphertexts follows from the inputs and must be reproduced exactly. The file and envelope use fresh randomness each time `vectors.json` is generated; an implementation checks that they decrypt and verify, opening the envelope with `now` set to the fixed time.

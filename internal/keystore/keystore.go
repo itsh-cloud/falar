@@ -197,8 +197,10 @@ func (s FileStore) Load() (Keys, error) {
 	if len(data) > MaxFile {
 		return Keys{}, ErrTooLarge
 	}
+	// Strict but not byte-compared: the file is local, and an encoder change
+	// in a later build must not make the device's own keys unreadable.
 	var ff fileFormat
-	if err := canonjson.Decode(data, &ff); err != nil {
+	if err := canonjson.DecodeStrict(data, &ff); err != nil {
 		return Keys{}, fmt.Errorf("%w: %w", ErrCorrupt, err)
 	}
 	if ff.V != fileVersion {

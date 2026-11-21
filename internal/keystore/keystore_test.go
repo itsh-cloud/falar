@@ -199,7 +199,7 @@ func TestLoadRejectsCorrupt(t *testing.T) {
 		"version 2":     strings.Replace(string(good), `{"v":1,`, `{"v":2,`, 1),
 		"no version":    strings.Replace(string(good), `"v":1,`, "", 1),
 		"unknown field": strings.TrimSuffix(string(good), "}") + `,"x":1}`,
-		"trailing":      string(good) + "\n",
+		"trailing":      string(good) + "{}",
 		"no keys":       strings.SplitN(string(good), `"enc":`, 2)[0] + `"enc":[]}`,
 		"null keys":     strings.SplitN(string(good), `"enc":`, 2)[0] + `"enc":null}`,
 		"bad key":       strings.SplitN(string(good), `"enc":`, 2)[0] + `"enc":[{"key":"AAAA","created":"2026-11-20T12:00:00Z"}]}`,
@@ -212,6 +212,33 @@ func TestLoadRejectsCorrupt(t *testing.T) {
 	}
 	if err := s.Save(two); !errors.Is(err, keystore.ErrCorrupt) {
 		t.Errorf("Save with two current keys: err = %v, want ErrCorrupt", err)
+	}
+}
+
+// TestLoadNotReencoded loads a key file in a form json.Marshal would not
+// write, as a later encoder might: it is decoded strictly, not compared.
+func TestLoadNotReencoded(t *testing.T) {
+	s := store(t)
+	k := newKeys(t)
+	if err := s.Save(k); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, good, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	escaped := strings.Replace(indented.String(), `"seed"`, `"\u0073eed"`, 1)
+	writeFile(t, s.Path, []byte(escaped+"\n"), 0o600)
+	got, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Seed != k.Seed || len(got.Enc) != 1 || !bytes.Equal(got.Enc[0].Key, k.Enc[0].Key) {
+		t.Fatal("loaded keys differ")
 	}
 }
 

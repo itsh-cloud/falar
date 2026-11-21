@@ -31,8 +31,13 @@ const (
 	vectorsPath   = "testdata/vectors.json"
 	vectorAccount = "example-account"
 	fileText      = "falar test vector file\n"
-	messageText   = "Hello from device A."
 	blobID        = "example-blob"
+	deviceCName   = "Küchen-Tablet"
+	// messageText holds every class of character json.Marshal escapes, and
+	// some it does not, to show the message body round-trips.
+	messageText = "Hello from device A.\n" +
+		"Escapes: \b\f\n\r\t\x00\x01\x1f \" \\ < > & \u2028 \u2029 \x7f" +
+		" Grüße, 你好, 🙂"
 )
 
 var vectorTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -97,8 +102,8 @@ type envelopeVector struct {
 
 // fixture holds the keys and chain built from the fixed inputs.
 type fixture struct {
-	a, b, rec                  *devicekey.Signer
-	encA, encB, encA2          *devicekey.EncKey
+	a, b, c, rec               *devicekey.Signer
+	encA, encB, encA2, encC    *devicekey.EncKey
 	idA, idB                   pairing.Identity
 	links                      []chain.Link
 	state                      *chain.State
@@ -123,7 +128,8 @@ func newFixture(t *testing.T) *fixture {
 		a:    devicekey.NewSigner(fill(0x01)),
 		b:    devicekey.NewSigner(fill(0x02)),
 		rec:  devicekey.NewSigner(fill(0x03)),
-		encA: mustEnc(t, 0x11), encB: mustEnc(t, 0x12), encA2: mustEnc(t, 0x13),
+		c:    devicekey.NewSigner(fill(0x04)),
+		encA: mustEnc(t, 0x11), encB: mustEnc(t, 0x12), encA2: mustEnc(t, 0x13), encC: mustEnc(t, 0x14),
 		joinerNonce: fill(0x21), approverNonce: fill(0x22),
 	}
 	f.idA = pairing.Identity{Sign: f.a.PublicKey(), Enc: f.encA.Public(), Name: "device-a"}
@@ -154,6 +160,12 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	apply(rot)
+	addC, err := chain.Append(s, f.a, chain.Body{Type: chain.TypeAdd, Device: &chain.Device{
+		Sign: f.c.PublicKey(), Enc: f.encC.Public(), Name: deviceCName, Kind: chain.KindDevice}}, vectorTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(addC)
 	f.state = s
 	return f
 }
@@ -182,7 +194,7 @@ func (f *fixture) deterministic(t *testing.T) vectors {
 		role string
 		seed devicekey.Seed
 		s    *devicekey.Signer
-	}{{"device_a", fill(0x01), f.a}, {"device_b", fill(0x02), f.b}, {"recovery", fill(0x03), f.rec}} {
+	}{{"device_a", fill(0x01), f.a}, {"device_b", fill(0x02), f.b}, {"recovery", fill(0x03), f.rec}, {"device_c", fill(0x04), f.c}} {
 		v.Devices = append(v.Devices, deviceVector{
 			Role: d.role, Seed: d.seed, RecoveryString: d.seed.RecoveryString(),
 			SignKeySeed: signKeySeed(t, d.seed), Sign: d.s.PublicKey(), ID: d.s.ID(),
@@ -191,7 +203,7 @@ func (f *fixture) deterministic(t *testing.T) vectors {
 	for _, e := range []struct {
 		role string
 		k    *devicekey.EncKey
-	}{{"device_a", f.encA}, {"device_b", f.encB}, {"device_a_rotated", f.encA2}} {
+	}{{"device_a", f.encA}, {"device_b", f.encB}, {"device_a_rotated", f.encA2}, {"device_c", f.encC}} {
 		key, err := e.k.Bytes()
 		if err != nil {
 			t.Fatal(err)
