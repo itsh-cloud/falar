@@ -440,6 +440,8 @@ func badIdentities(t *testing.T) map[string]Identity {
 		"short enc":         {Sign: good.Sign, Enc: good.Enc[:10], Name: "x"},
 		"long name":         {Sign: good.Sign, Enc: good.Enc, Name: strings.Repeat("a", chain.MaxName+1)},
 		"invalid utf-8":     {Sign: good.Sign, Enc: good.Enc, Name: "\xff"},
+		"empty name":        {Sign: good.Sign, Enc: good.Enc, Name: ""},
+		"escape in name":    {Sign: good.Sign, Enc: good.Enc, Name: "x\x1b[2K"},
 	}
 }
 
@@ -506,6 +508,21 @@ func TestIdentityValidate(t *testing.T) {
 	badEnc := Identity{Sign: d.id.Sign, Enc: devicekey.EncPublic{1, 2, 3}, Name: "x"}
 	if err := badEnc.Validate(false); !errors.Is(err, ErrBadIdentity) {
 		t.Fatalf("bad enc, not required: got %v", err)
+	}
+}
+
+func TestIdentityNameWithEscapeRejected(t *testing.T) {
+	d := newDevice(t, "x")
+	for _, name := range []string{"server\x1b[1A\x1b[2K123456", "a\rb", "a\x7fb", "rtl\u202ex", "a\u2028b", `a"b`, "a&b"} {
+		id := d.id
+		id.Name = name
+		if err := id.Validate(true); !errors.Is(err, ErrBadIdentity) {
+			t.Errorf("%q: got %v, want ErrBadIdentity", name, err)
+		}
+	}
+	d.id.Name = "Küche 書斎 🙂"
+	if err := d.id.Validate(true); err != nil {
+		t.Fatalf("non-ASCII name: %v", err)
 	}
 }
 

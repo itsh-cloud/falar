@@ -367,6 +367,29 @@ func TestGenesisFieldRules(t *testing.T) {
 	}
 }
 
+func TestGenesisAccountTokenRejected(t *testing.T) {
+	first, rec := newSigner(t), newSigner(t)
+	enc := newEnc(t)
+	for _, acct := range []string{"a b", "acct\x1b", "ä", "a/b", strings.Repeat("a", 65)} {
+		b := genesisBody(first, rec, enc)
+		b.Account = acct
+		rejectGenesis(t, signGenesis(t, b, first, rec), chain.ErrAccount)
+		if _, err := chain.NewGenesis(acct, first, enc, "laptop", rec, t0); !errors.Is(err, chain.ErrAccount) {
+			t.Fatalf("NewGenesis %q: %v", acct, err)
+		}
+	}
+	for name, edit := range map[string]func(*chain.Body){
+		"device name":   func(b *chain.Body) { b.Device.Name = "a\nb" },
+		"recovery name": func(b *chain.Body) { b.Recovery.Name = "" },
+	} {
+		b := genesisBody(first, rec, enc)
+		edit(&b)
+		if err := new(chain.State).Apply(signGenesis(t, b, first, rec), t0); !errors.Is(err, chain.ErrName) {
+			t.Fatalf("%s: got %v, want ErrName", name, err)
+		}
+	}
+}
+
 func TestFirstLinkNotGenesisRejected(t *testing.T) {
 	c, first, _ := newAccount(t)
 	l, err := chain.Append(c.s, first, addBody(newSigner(t), newEnc(t), "x"), c.now)
@@ -528,6 +551,17 @@ func TestAddNameTooLong(t *testing.T) {
 	if _, err := chain.AppendRecovery(c.s, first, newSigner(t), strings.Repeat("n", chain.MaxName+1), c.now); !errors.Is(err, chain.ErrName) {
 		t.Fatalf("recovery name: %v", err)
 	}
+}
+
+func TestAddNameWithControlRejected(t *testing.T) {
+	c, first, _ := newAccount(t)
+	for _, name := range []string{"", "evil\x1b[2Jlaptop", "a\rb", "a\x7fb", "rtl\u202ex", `a"b`, "a<b"} {
+		c.rejectBody(first, addBody(newSigner(t), newEnc(t), name), chain.ErrName)
+		if _, err := chain.AppendRecovery(c.s, first, newSigner(t), name, c.now); !errors.Is(err, chain.ErrName) {
+			t.Fatalf("recovery name %q: %v", name, err)
+		}
+	}
+	c.append(first, addBody(newSigner(t), newEnc(t), "Küche 書斎 🙂"))
 }
 
 func TestReplaceRecovery(t *testing.T) {

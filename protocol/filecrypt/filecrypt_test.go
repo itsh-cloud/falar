@@ -218,6 +218,21 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestRefBadBlobIDRejected(t *testing.T) {
+	_, ref := encrypt(t, []byte("x"), "a.txt")
+	for _, id := range []string{"a b", "a\xffb", "blob/1", "<x>", strings.Repeat("b", 65)} {
+		r := ref
+		r.BlobID = id
+		if err := r.Validate(); !errors.Is(err, filecrypt.ErrBadRef) {
+			t.Errorf("blob ID %q: err = %v, want ErrBadRef", id, err)
+		}
+	}
+	ref.BlobID = "blob_01-AZ"
+	if err := ref.Validate(); err != nil {
+		t.Fatalf("token blob ID: %v", err)
+	}
+}
+
 func TestSafeName(t *testing.T) {
 	ok := []struct{ in, want string }{
 		{"../../etc/passwd", "passwd"},

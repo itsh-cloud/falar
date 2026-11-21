@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"falar.dev/falar/protocol/internal/wire"
+	"falar.dev/falar/protocol/names"
 )
 
 const (
@@ -56,13 +57,17 @@ type Ref struct {
 	BlobID string `json:"blob_id,omitempty"` // set after upload
 }
 
-// Validate checks that the name is already safe and the size is in range.
+// Validate checks that the name is already safe, the size is in range and
+// the blob ID, when set, is a token (names.ValidToken).
 func (r Ref) Validate() error {
 	if name, err := SafeName(r.Name); err != nil || name != r.Name {
 		return fmt.Errorf("%w: %w", ErrBadRef, ErrBadName)
 	}
 	if r.Size < 0 || r.Size > MaxSize {
 		return fmt.Errorf("%w: size %d", ErrBadRef, r.Size)
+	}
+	if r.BlobID != "" && names.ValidToken(r.BlobID) != nil {
+		return fmt.Errorf("%w: blob ID", ErrBadRef)
 	}
 	return nil
 }

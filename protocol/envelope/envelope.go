@@ -16,11 +16,11 @@ import (
 	"errors"
 	"fmt"
 	"time"
-	"unicode/utf8"
 
 	"falar.dev/falar/internal/canonjson"
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/internal/wire"
+	"falar.dev/falar/protocol/names"
 )
 
 const (
@@ -97,12 +97,8 @@ func Seal(from *devicekey.Signer, toDevice devicekey.ID, toKey devicekey.EncPubl
 	if err != nil {
 		return Envelope{}, fmt.Errorf("envelope: recipient key: %w", err)
 	}
-	// json.Marshal would replace invalid UTF-8 with U+FFFD, which decodes
-	// canonically, so the header would silently differ from the caller's.
-	for _, s := range []string{h.ID, h.Account, h.FromSession, h.ToSession} {
-		if !utf8.ValidString(s) {
-			return Envelope{}, fmt.Errorf("%w: header field is not valid UTF-8", ErrMalformed)
-		}
+	if err := checkTokens(h); err != nil {
+		return Envelope{}, err
 	}
 	h.V = Version
 	h.FromDevice = from.ID()
@@ -116,7 +112,7 @@ func Seal(from *devicekey.Signer, toDevice devicekey.ID, toKey devicekey.EncPubl
 		return Envelope{}, fmt.Errorf("%w: header is %d bytes", ErrTooLarge, len(header))
 	}
 	// Decoding our own output catches anything that does not re-encode to
-	// the same bytes, such as invalid UTF-8 or a non-UTC time.
+	// the same bytes, such as invalid UTF-8 in the ID or a non-UTC time.
 	if _, err := decodeHeader(header); err != nil {
 		return Envelope{}, err
 	}
@@ -232,7 +228,20 @@ func decodeHeader(b []byte) (Header, error) {
 	case h.SentAt.Location() != time.UTC || h.SentAt.Nanosecond() != 0:
 		return Header{}, fmt.Errorf("%w: sent_at must be UTC with second precision", ErrMalformed)
 	}
+	if err := checkTokens(h); err != nil {
+		return Header{}, err
+	}
 	return h, nil
+}
+
+// checkTokens checks the header's free-form identifiers.
+func checkTokens(h Header) error {
+	for _, f := range []struct{ name, v string }{{"account", h.Account}, {"from_session", h.FromSession}, {"to_session", h.ToSession}} {
+		if err := names.ValidToken(f.v); err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrMalformed, f.name, err)
+		}
+	}
+	return nil
 }
 
 func validID(id string) bool {

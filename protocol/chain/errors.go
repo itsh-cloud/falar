@@ -27,7 +27,7 @@ var (
 	ErrBadEnc              = errors.New("chain: invalid encryption key")
 	ErrIDReused            = errors.New("chain: ID already used in the chain")
 	ErrEncReused           = errors.New("chain: encryption key already used in the chain")
-	ErrName                = errors.New("chain: name too long")
+	ErrName                = errors.New("chain: invalid name")
 	ErrTargetNotActive     = errors.New("chain: revoke target is not active")
 	ErrEnrollmentBounds    = errors.New("chain: enrollment lifetime or device count out of bounds")
 	ErrEnrollmentExpired   = errors.New("chain: enrollment key expired")
