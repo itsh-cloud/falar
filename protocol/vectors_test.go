@@ -1,0 +1,529 @@
+package protocol
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ed25519"
+	"crypto/hkdf"
+	"crypto/hpke"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"falar.dev/falar/protocol/chain"
+	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/envelope"
+	"falar.dev/falar/protocol/filecrypt"
+	"falar.dev/falar/protocol/pairing"
+)
+
+var update = flag.Bool("update", false, "regenerate testdata/vectors.json")
+
+const (
+	vectorsPath   = "testdata/vectors.json"
+	vectorAccount = "example-account"
+	fileText      = "falar test vector file\n"
+	messageText   = "Hello from device A."
+	blobID        = "example-blob"
+)
+
+var vectorTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// vectors is the layout of testdata/vectors.json. Every value except the
+// file and envelope ciphertexts follows from the fixed inputs.
+type vectors struct {
+	Time     time.Time      `json:"time"`
+	Account  string         `json:"account"`
+	Devices  []deviceVector `json:"devices"`
+	EncKeys  []encVector    `json:"enc_keys"`
+	Chain    []linkVector   `json:"chain"`
+	Pairing  pairingVector  `json:"pairing"`
+	File     fileVector     `json:"file"`
+	Envelope envelopeVector `json:"envelope"`
+}
+
+type deviceVector struct {
+	Role           string         `json:"role"`
+	Seed           devicekey.Seed `json:"seed"`
+	RecoveryString string         `json:"recovery_string"`
+	SignKeySeed    []byte         `json:"sign_key_seed"` // Ed25519 private key seed derived from Seed
+	Sign           []byte         `json:"sign"`
+	ID             devicekey.ID   `json:"id"`
+}
+
+type encVector struct {
+	Role   string            `json:"role"`
+	Key    []byte            `json:"key"` // private key, 32-byte seed form
+	Public []byte            `json:"public"`
+	Hash   devicekey.EncHash `json:"hash"`
+	KeyID  devicekey.KeyID   `json:"key_id"`
+}
+
+type linkVector struct {
+	Body string     `json:"body"` // Link.Payload as text
+	Link chain.Link `json:"link"`
+	Hash chain.Hash `json:"hash"`
+}
+
+type pairingVector struct {
+	Joiner      pairing.Identity   `json:"joiner"`
+	JoinerNonce pairing.Nonce      `json:"joiner_nonce"`
+	Offer       pairing.Offer      `json:"offer"`
+	Commitment  pairing.Commitment `json:"commitment"`
+	Transcript  string             `json:"transcript"` // lowercase hex
+	SAS         string             `json:"sas"`
+}
+
+type fileVector struct {
+	Plaintext  string        `json:"plaintext"`
+	Ciphertext []byte        `json:"ciphertext"`
+	Ref        filecrypt.Ref `json:"ref"`
+}
+
+type envelopeVector struct {
+	HeaderText string            `json:"header_text"` // Envelope.Header as text
+	Plaintext  string            `json:"plaintext"`   // the sealed Message JSON
+	OpenKey    []byte            `json:"open_key"`    // recipient's private key, 32-byte seed form
+	Envelope   envelope.Envelope `json:"envelope"`
+}
+
+// fixture holds the keys and chain built from the fixed inputs.
+type fixture struct {
+	a, b, rec                  *devicekey.Signer
+	encA, encB, encA2          *devicekey.EncKey
+	idA, idB                   pairing.Identity
+	links                      []chain.Link
+	state                      *chain.State
+	joinerNonce, approverNonce pairing.Nonce
+}
+
+func fill(b byte) [32]byte { return [32]byte(bytes.Repeat([]byte{b}, 32)) }
+
+func mustEnc(t *testing.T, b byte) *devicekey.EncKey {
+	t.Helper()
+	seed := fill(b)
+	k, err := devicekey.ParseEncKey(seed[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{
+		a:    devicekey.NewSigner(fill(0x01)),
+		b:    devicekey.NewSigner(fill(0x02)),
+		rec:  devicekey.NewSigner(fill(0x03)),
+		encA: mustEnc(t, 0x11), encB: mustEnc(t, 0x12), encA2: mustEnc(t, 0x13),
+		joinerNonce: fill(0x21), approverNonce: fill(0x22),
+	}
+	f.idA = pairing.Identity{Sign: f.a.PublicKey(), Enc: f.encA.Public(), Name: "device-a"}
+	f.idB = pairing.Identity{Sign: f.b.PublicKey(), Enc: f.encB.Public(), Name: "device-b"}
+
+	genesis, err := chain.NewGenesis(vectorAccount, f.a, f.encA.Public(), "device-a", f.rec, vectorTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := new(chain.State)
+	apply := func(l chain.Link) {
+		t.Helper()
+		if err := s.Apply(l, vectorTime); err != nil {
+			t.Fatal(err)
+		}
+		f.links = append(f.links, l)
+	}
+	apply(genesis)
+	add, err := chain.Append(s, f.a, chain.Body{Type: chain.TypeAdd, Device: &chain.Device{
+		Sign: f.b.PublicKey(), Enc: f.encB.Public(), Name: "device-b", Kind: chain.KindDevice}}, vectorTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(add)
+	h := f.encA2.Public().Hash()
+	rot, err := chain.Append(s, f.a, chain.Body{Type: chain.TypeRotate, EncHash: &h}, vectorTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(rot)
+	f.state = s
+	return f
+}
+
+// offer is device A's offer to device B at the genesis head.
+func (f *fixture) offer() pairing.Offer {
+	g := f.links[0].Hash()
+	return pairing.Offer{Approver: f.idA, Nonce: f.approverNonce, Genesis: g, HeadSeq: 0, Head: g}
+}
+
+func (f *fixture) header(t *testing.T) envelope.Header {
+	t.Helper()
+	return envelope.Header{
+		V: envelope.Version, ID: "000102030405060708090a0b0c0d0e0f", Account: vectorAccount,
+		FromSession: "session-a", ToSession: "session-b",
+		FromDevice: f.a.ID(), ToDevice: f.b.ID(), ToKey: f.encB.Public().KeyID(),
+		Counter: 1, ChainSeq: f.state.Seq(), ChainHead: envelope.Hash(f.state.Head()), SentAt: vectorTime,
+	}
+}
+
+// deterministic returns every vector that follows from the fixed inputs.
+func (f *fixture) deterministic(t *testing.T) vectors {
+	t.Helper()
+	v := vectors{Time: vectorTime, Account: vectorAccount}
+	for _, d := range []struct {
+		role string
+		seed devicekey.Seed
+		s    *devicekey.Signer
+	}{{"device_a", fill(0x01), f.a}, {"device_b", fill(0x02), f.b}, {"recovery", fill(0x03), f.rec}} {
+		v.Devices = append(v.Devices, deviceVector{
+			Role: d.role, Seed: d.seed, RecoveryString: d.seed.RecoveryString(),
+			SignKeySeed: signKeySeed(t, d.seed), Sign: d.s.PublicKey(), ID: d.s.ID(),
+		})
+	}
+	for _, e := range []struct {
+		role string
+		k    *devicekey.EncKey
+	}{{"device_a", f.encA}, {"device_b", f.encB}, {"device_a_rotated", f.encA2}} {
+		key, err := e.k.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub := e.k.Public()
+		v.EncKeys = append(v.EncKeys, encVector{Role: e.role, Key: key, Public: pub, Hash: pub.Hash(), KeyID: pub.KeyID()})
+	}
+	for _, l := range f.links {
+		v.Chain = append(v.Chain, linkVector{Body: string(l.Payload), Link: l, Hash: l.Hash()})
+	}
+	o := f.offer()
+	c := commitment(f.idB, f.joinerNonce)
+	tr := transcript(c, o, f.idB, f.joinerNonce)
+	v.Pairing = pairingVector{
+		Joiner: f.idB, JoinerNonce: f.joinerNonce, Offer: o, Commitment: c,
+		Transcript: hex.EncodeToString(tr[:]), SAS: pairing.SAS(f.idB, o, f.joinerNonce),
+	}
+	return v
+}
+
+// sealed adds a fresh encrypted file and an envelope carrying its Ref.
+func (f *fixture) sealed(t *testing.T, v *vectors) {
+	t.Helper()
+	ct, ref, err := filecrypt.Encrypt(strings.NewReader(fileText), "notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.File = fileVector{Plaintext: fileText, Ciphertext: ct, Ref: ref}
+	ref.BlobID = blobID
+	m := envelope.Message{Text: messageText, Files: []filecrypt.Ref{ref}}
+	e, err := envelope.Seal(f.a, f.b.ID(), f.encB.Public(), f.header(t), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := f.encB.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Envelope = envelopeVector{HeaderText: string(e.Header), Plaintext: string(plain), OpenKey: key, Envelope: e}
+}
+
+// TestVectors checks testdata/vectors.json against the packages. With
+// -update it first writes a new file.
+func TestVectors(t *testing.T) {
+	f := newFixture(t)
+	want := f.deterministic(t)
+	if *update {
+		v := want
+		f.sealed(t, &v)
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(vectorsPath, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := loadVectors(t)
+
+	for _, sec := range []struct {
+		name      string
+		got, want any
+	}{
+		{"time", got.Time, want.Time}, {"account", got.Account, want.Account},
+		{"devices", got.Devices, want.Devices}, {"enc_keys", got.EncKeys, want.EncKeys},
+		{"chain", got.Chain, want.Chain}, {"pairing", got.Pairing, want.Pairing},
+	} {
+		g, _ := json.Marshal(sec.got)
+		w, _ := json.Marshal(sec.want)
+		if !bytes.Equal(g, w) {
+			i := 0
+			for i < len(g) && i < len(w) && g[i] == w[i] {
+				i++
+			}
+			t.Errorf("%s differs from the packages at byte %d:\n got ...%s\nwant ...%s", sec.name, i, g[max(i-40, 0):min(i+40, len(g))], w[max(i-40, 0):min(i+40, len(w))])
+		}
+	}
+	checkLayouts(t, f, &got)
+	checkPairingLive(t, f)
+	checkFile(t, &got)
+	checkEnvelope(t, f, &got)
+}
+
+func loadVectors(t *testing.T) vectors {
+	t.Helper()
+	b, err := os.ReadFile(vectorsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v vectors
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// The functions below rebuild each construction from the byte layouts in
+// docs/protocol.md, independently of the packages.
+
+func withDomain(domain string, parts ...[]byte) []byte {
+	b := append([]byte(domain), 0)
+	for _, p := range parts {
+		b = append(b, p...)
+	}
+	return b
+}
+
+func u32(n int) []byte { return binary.BigEndian.AppendUint32(nil, uint32(n)) }
+
+func lp(fields ...[]byte) []byte {
+	var b []byte
+	for _, f := range fields {
+		b = append(append(b, u32(len(f))...), f...)
+	}
+	return b
+}
+
+func signKeySeed(t *testing.T, seed devicekey.Seed) []byte {
+	t.Helper()
+	k, err := hkdf.Key(sha256.New, seed[:], nil, "falar-device-sign-v1", ed25519.SeedSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func idBytes(i pairing.Identity) []byte { return lp(i.Sign, i.Enc, []byte(i.Name)) }
+
+func offerBytes(o pairing.Offer) []byte {
+	b := idBytes(o.Approver)
+	b = append(b, o.Nonce[:]...)
+	b = append(b, o.Genesis[:]...)
+	b = binary.BigEndian.AppendUint64(b, o.HeadSeq)
+	return append(b, o.Head[:]...)
+}
+
+func commitment(joiner pairing.Identity, n pairing.Nonce) pairing.Commitment {
+	return sha256.Sum256(withDomain("falar-pair-commit-v1", idBytes(joiner), n[:]))
+}
+
+func transcript(c pairing.Commitment, o pairing.Offer, joiner pairing.Identity, n pairing.Nonce) [32]byte {
+	return sha256.Sum256(withDomain("falar-pair-transcript-v1", c[:], offerBytes(o), idBytes(joiner), n[:]))
+}
+
+func sas(t *testing.T, joiner pairing.Identity, o pairing.Offer, n pairing.Nonce) string {
+	t.Helper()
+	secret := append(bytes.Clone(n[:]), o.Nonce[:]...)
+	info := string(append(idBytes(joiner), offerBytes(o)...))
+	k, err := hkdf.Key(sha256.New, secret, []byte("falar-pair-sas-v1"), info, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%06d", binary.BigEndian.Uint64(k)%1_000_000)
+}
+
+func checkLayouts(t *testing.T, f *fixture, v *vectors) {
+	t.Helper()
+	for _, d := range v.Devices {
+		if pub := ed25519.NewKeyFromSeed(d.SignKeySeed).Public().(ed25519.PublicKey); !bytes.Equal(pub, d.Sign) {
+			t.Errorf("%s: sign_key_seed does not give sign", d.Role)
+		}
+		if h := sha256.Sum256(withDomain("falar-device-id-v1", d.Sign)); devicekey.ID(h[:16]) != d.ID {
+			t.Errorf("%s: id layout", d.Role)
+		}
+	}
+	for _, e := range v.EncKeys {
+		h := sha256.Sum256(withDomain("falar-enc-key-hash-v1", e.Public))
+		if len(e.Public) != 1216 || devicekey.EncHash(h) != e.Hash || devicekey.KeyID(h[:8]) != e.KeyID {
+			t.Errorf("%s: encryption key hash layout", e.Role)
+		}
+	}
+	links := make([]chain.Link, len(v.Chain))
+	for i, lv := range v.Chain {
+		l := lv.Link
+		links[i] = l
+		if chain.Hash(sha256.Sum256(withDomain("falar-chain-link-v1", lp(l.Payload, l.Sig, l.CoSig)))) != lv.Hash {
+			t.Errorf("link %d: hash layout", i)
+		}
+		if lv.Body != string(l.Payload) || !ed25519.Verify(f.a.PublicKey(), withDomain("falar-chain-sig-v1", l.Payload), l.Sig) {
+			t.Errorf("link %d: body or signature layout", i)
+		}
+		if i == 0 && !ed25519.Verify(f.rec.PublicKey(), withDomain("falar-chain-cosig-v1", l.Payload), l.CoSig) {
+			t.Error("genesis co-signature layout")
+		}
+	}
+	head := v.Chain[len(v.Chain)-1].Hash
+	if _, err := chain.Verify(links, chain.Pin{Genesis: v.Chain[0].Hash, Seq: uint64(len(links) - 1), Head: head}, v.Time); err != nil {
+		t.Errorf("chain does not verify: %v", err)
+	}
+	p := v.Pairing
+	if got := sas(t, p.Joiner, p.Offer, p.JoinerNonce); got != p.SAS {
+		t.Errorf("SAS layout: %s, vector %s", got, p.SAS)
+	}
+}
+
+// checkPairingLive runs a real pairing with random nonces and checks the
+// commitment and transcript layouts against what the package produces.
+func checkPairingLive(t *testing.T, f *fixture) {
+	t.Helper()
+	s, err := chain.Verify(f.links[:1], chain.Pin{Genesis: f.links[0].Hash()}, vectorTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, commit, err := pairing.NewJoiner(f.idB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, offer, err := pairing.NewApprover(f.a, f.idA, s, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := j.Reveal(offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commitment(f.idB, r.Nonce) != commit.C {
+		t.Error("commitment layout")
+	}
+	code, err := a.Check(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != sas(t, f.idB, offer, r.Nonce) {
+		t.Error("SAS layout with random nonces")
+	}
+	if err := j.Confirm(code); err != nil {
+		t.Fatal(err)
+	}
+	add, err := a.AddLink(vectorTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if add.Hash() != f.links[1].Hash() {
+		t.Error("AddLink differs from the vector add link")
+	}
+	accepted := []chain.Link{f.links[0], add}
+	g, err := a.Grant(accepted, vectorTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := transcript(commit.C, offer, f.idB, r.Nonce)
+	if !ed25519.Verify(f.a.PublicKey(), withDomain("falar-pair-grant-sig-v1", tr[:], g.Sealed), g.Sig) {
+		t.Error("grant signature or transcript layout")
+	}
+	plain, err := hpke.Open(f.encB.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), withDomain("falar-pair-grant-v1", tr[:]), g.Sealed)
+	if err != nil {
+		t.Fatalf("grant info layout: %v", err)
+	}
+	want, _ := json.Marshal(struct {
+		Links []chain.Link `json:"links"`
+	}{accepted})
+	if !bytes.Equal(plain, want) {
+		t.Errorf("grant plaintext: %s", plain)
+	}
+	if _, _, err := j.Accept(g, f.encB, vectorTime); err != nil {
+		t.Errorf("Accept: %v", err)
+	}
+}
+
+func checkFile(t *testing.T, v *vectors) {
+	t.Helper()
+	ct, ref := v.File.Ciphertext, v.File.Ref
+	plain, err := filecrypt.Decrypt(ct, ref)
+	if err != nil || string(plain) != v.File.Plaintext {
+		t.Fatalf("Decrypt: %v, %q", err, plain)
+	}
+	if filecrypt.Hash(sha256.Sum256(ct)) != ref.SHA256 || int64(len(ct)) != ref.Size+filecrypt.Overhead || ct[0] != 0x01 {
+		t.Error("file hash or framing layout")
+	}
+	block, err := aes.NewCipher(ref.Key[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := gcm.Open(nil, ct[1:13], ct[13:], []byte("falar-file-v1")); err != nil || string(p) != v.File.Plaintext {
+		t.Errorf("file AEAD layout: %v", err)
+	}
+}
+
+func checkEnvelope(t *testing.T, f *fixture, v *vectors) {
+	t.Helper()
+	ev := v.Envelope
+	e := ev.Envelope
+	wantHeader, _ := json.Marshal(f.header(t))
+	if string(e.Header) != ev.HeaderText || !bytes.Equal(e.Header, wantHeader) {
+		t.Errorf("header:\n got %s\nwant %s", e.Header, wantHeader)
+	}
+	key, err := devicekey.ParseEncKey(ev.OpenKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := make([]chain.Link, len(v.Chain))
+	for i, lv := range v.Chain {
+		links[i] = lv.Link
+	}
+	s, err := chain.Verify(links, chain.Pin{Genesis: links[0].Hash()}, v.Time)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := func(id devicekey.KeyID) (*devicekey.EncKey, bool) { return key, key.Public().KeyID() == id }
+	h, m, err := envelope.Open(e, v.Time, f.b.ID(), v.Account, s.MessageSender, keys)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if hb, _ := json.Marshal(h); !bytes.Equal(hb, wantHeader) {
+		t.Errorf("opened header %s", hb)
+	}
+	if mb, _ := json.Marshal(m); string(mb) != ev.Plaintext || m.Text != messageText || len(m.Files) != 1 {
+		t.Fatalf("opened message %s", mb)
+	}
+	ref := m.Files[0]
+	if ref.BlobID != blobID {
+		t.Errorf("blob_id %q", ref.BlobID)
+	}
+	ref.BlobID = ""
+	if ref != v.File.Ref {
+		t.Error("message ref differs from the file vector")
+	}
+	if !ed25519.Verify(f.a.PublicKey(), withDomain("falar-envelope-sig-v1", u32(len(e.Header)), e.Header, e.Sealed), e.Sig) {
+		t.Error("envelope signature layout")
+	}
+	plain, err := hpke.Open(key.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), withDomain("falar-envelope-v1", e.Header), e.Sealed)
+	if err != nil || string(plain) != ev.Plaintext || len(e.Sealed) != 1120+len(plain)+16 {
+		t.Errorf("envelope HPKE layout: %v", err)
+	}
+}
