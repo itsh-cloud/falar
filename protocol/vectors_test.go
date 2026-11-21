@@ -8,12 +8,15 @@ import (
 	"crypto/hkdf"
 	"crypto/hpke"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +54,7 @@ type vectors struct {
 	EncKeys  []encVector    `json:"enc_keys"`
 	Chain    []linkVector   `json:"chain"`
 	Pairing  pairingVector  `json:"pairing"`
+	Ed25519  []sigVector    `json:"ed25519"`
 	File     fileVector     `json:"file"`
 	Envelope envelopeVector `json:"envelope"`
 }
@@ -85,6 +89,18 @@ type pairingVector struct {
 	Commitment  pairing.Commitment `json:"commitment"`
 	Transcript  string             `json:"transcript"` // lowercase hex
 	SAS         string             `json:"sas"`
+}
+
+// sigVector is an Ed25519 verification case: sig over D(domain, msg) under
+// pub, and whether a verifier following docs/protocol.md section 4.1
+// accepts it.
+type sigVector struct {
+	Case   string `json:"case"`
+	Pub    []byte `json:"pub"`
+	Domain string `json:"domain"`
+	Msg    string `json:"msg"`
+	Sig    []byte `json:"sig"`
+	Valid  bool   `json:"valid"`
 }
 
 type fileVector struct {
@@ -221,7 +237,62 @@ func (f *fixture) deterministic(t *testing.T) vectors {
 		Joiner: f.idB, JoinerNonce: f.joinerNonce, Offer: o, Commitment: c,
 		Transcript: hex.EncodeToString(tr[:]), SAS: pairing.SAS(f.idB, o, f.joinerNonce),
 	}
+	v.Ed25519 = f.sigCases(t)
 	return v
+}
+
+const (
+	sigDomain = "falar-chain-sig-v1"
+	sigMsg    = "falar Ed25519 test vector"
+)
+
+// sigCases are the Ed25519 verdicts of docs/protocol.md section 4.1. The
+// identity point verifies [S]B = R + [k]A with S = 0 and R the identity for
+// any k, and a non-canonical encoding of it as A leaves R = [S]B.
+func (f *fixture) sigCases(t *testing.T) []sigVector {
+	t.Helper()
+	identity := make([]byte, 32)
+	identity[0] = 1
+	nonCanonicalIdentity, _ := hex.DecodeString("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")
+	zero := make([]byte, 32)
+	good := f.a.Sign(sigDomain, []byte(sigMsg))
+
+	order, _ := new(big.Int).SetString("7237005577332262213973186563042994240857116359379907606001950938285454250989", 10)
+	sPlusL := littleEndian(new(big.Int).Add(fromLittleEndian(good[32:]), order))
+
+	// R = [s]B for the clamped scalar s of a fixed seed, which is that
+	// seed's Ed25519 public key; S = s mod L.
+	rSeed := bytes.Repeat([]byte{0x31}, ed25519.SeedSize)
+	h := sha512.Sum512(rSeed)
+	h[0] &= 248
+	h[31] &= 127
+	h[31] |= 64
+	s := littleEndian(new(big.Int).Mod(fromLittleEndian(h[:32]), order))
+	r := ed25519.NewKeyFromSeed(rSeed).Public().(ed25519.PublicKey)
+
+	cases := []sigVector{
+		{Case: "valid", Pub: f.a.PublicKey(), Sig: good, Valid: true},
+		{Case: "small_order_r", Pub: identity, Sig: slices.Concat(identity, zero)},
+		{Case: "non_canonical_r", Pub: identity, Sig: slices.Concat(nonCanonicalIdentity, zero)},
+		{Case: "s_not_reduced", Pub: f.a.PublicKey(), Sig: slices.Concat(good[:32], sPlusL)},
+		{Case: "non_canonical_a", Pub: nonCanonicalIdentity, Sig: slices.Concat(r, s), Valid: true},
+	}
+	for i := range cases {
+		cases[i].Domain, cases[i].Msg = sigDomain, sigMsg
+	}
+	return cases
+}
+
+func fromLittleEndian(b []byte) *big.Int {
+	be := slices.Clone(b)
+	slices.Reverse(be)
+	return new(big.Int).SetBytes(be)
+}
+
+func littleEndian(n *big.Int) []byte {
+	b := n.FillBytes(make([]byte, 32))
+	slices.Reverse(b)
+	return b
 }
 
 // sealed adds a fresh encrypted file and an envelope carrying its Ref.
@@ -274,6 +345,7 @@ func TestVectors(t *testing.T) {
 		{"time", got.Time, want.Time}, {"account", got.Account, want.Account},
 		{"devices", got.Devices, want.Devices}, {"enc_keys", got.EncKeys, want.EncKeys},
 		{"chain", got.Chain, want.Chain}, {"pairing", got.Pairing, want.Pairing},
+		{"ed25519", got.Ed25519, want.Ed25519},
 	} {
 		g, _ := json.Marshal(sec.got)
 		w, _ := json.Marshal(sec.want)
@@ -286,6 +358,7 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	checkLayouts(t, f, &got)
+	checkSigs(t, &got)
 	checkPairingLive(t, f)
 	checkFile(t, &got)
 	checkEnvelope(t, f, &got)
@@ -402,6 +475,24 @@ func checkLayouts(t *testing.T, f *fixture, v *vectors) {
 	p := v.Pairing
 	if got := sas(t, p.Joiner, p.Offer, p.JoinerNonce); got != p.SAS {
 		t.Errorf("SAS layout: %s, vector %s", got, p.SAS)
+	}
+}
+
+// checkSigs checks each Ed25519 verdict against devicekey.Verify, and that
+// crypto/ed25519 alone accepts the small-order R case, which section 4.1
+// rejects on top of it.
+func checkSigs(t *testing.T, v *vectors) {
+	t.Helper()
+	if len(v.Ed25519) == 0 {
+		t.Fatal("no Ed25519 cases")
+	}
+	for _, c := range v.Ed25519 {
+		if got := devicekey.Verify(c.Pub, c.Domain, []byte(c.Msg), c.Sig); got != c.Valid {
+			t.Errorf("%s: Verify = %v, vector %v", c.Case, got, c.Valid)
+		}
+		if c.Case == "small_order_r" && !ed25519.Verify(c.Pub, withDomain(c.Domain, []byte(c.Msg)), c.Sig) {
+			t.Errorf("%s: crypto/ed25519 rejects it", c.Case)
+		}
 	}
 }
 

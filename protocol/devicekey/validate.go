@@ -17,15 +17,16 @@ var smallOrder = [...][32]byte{
 // ValidSignKey reports whether pub is 32 bytes and not a small-order point.
 // Every Ed25519 key that enters from outside must pass it before use.
 func ValidSignKey(pub ed25519.PublicKey) bool {
-	if len(pub) != ed25519.PublicKeySize {
-		return false
-	}
-	k := [32]byte(pub)
-	k[31] &= 0x7f
+	return len(pub) == ed25519.PublicKeySize && !isSmallOrder([32]byte(pub))
+}
+
+// isSmallOrder reports whether p, with the sign bit cleared, is in smallOrder.
+func isSmallOrder(p [32]byte) bool {
+	p[31] &= 0x7f
 	for _, b := range smallOrder {
-		if k == b {
-			return false
+		if p == b {
+			return true
 		}
 	}
-	return true
+	return false
 }

@@ -43,9 +43,10 @@ func (s *Signer) Sign(domain string, msg []byte) []byte {
 }
 
 // Verify reports whether sig is pub's signature of domain || 0x00 || msg.
-// Malformed key or signature lengths return false.
+// Malformed key or signature lengths return false, and so does an R of
+// small order, which crypto/ed25519 accepts for a small-order pub.
 func Verify(pub ed25519.PublicKey, domain string, msg, sig []byte) bool {
-	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize || isSmallOrder([32]byte(sig[:32])) {
 		return false
 	}
 	return ed25519.Verify(pub, wire.Domain(domain, msg), sig)
