@@ -8,20 +8,19 @@
 package envelope
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/hpke"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 	"unicode/utf8"
 
+	"falar.dev/falar/internal/canonjson"
 	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/internal/wire"
 )
 
 const (
@@ -128,7 +127,7 @@ func Seal(from *devicekey.Signer, toDevice devicekey.ID, toKey devicekey.EncPubl
 	if _, err := decodeMessage(plain); err != nil {
 		return Envelope{}, err
 	}
-	sealed, err := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), info(header), plain)
+	sealed, err := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wire.Domain(infoDomain, header), plain)
 	if err != nil {
 		return Envelope{}, fmt.Errorf("envelope: seal: %w", err)
 	}
@@ -169,7 +168,7 @@ func Open(e Envelope, now time.Time, self devicekey.ID, account string,
 	if !ok || key.Public().KeyID() != h.ToKey {
 		return Header{}, Message{}, fmt.Errorf("%w: %x", ErrUnknownKey, h.ToKey[:])
 	}
-	plain, err := hpke.Open(key.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), info(e.Header), e.Sealed)
+	plain, err := hpke.Open(key.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wire.Domain(infoDomain, e.Header), e.Sealed)
 	if err != nil {
 		return Header{}, Message{}, ErrDecrypt
 	}
@@ -210,19 +209,9 @@ func size(e Envelope) int {
 	return len(e.Header) + len(e.Sealed) + len(e.Sig)
 }
 
-func info(header []byte) []byte {
-	b := make([]byte, 0, len(infoDomain)+1+len(header))
-	b = append(b, infoDomain...)
-	b = append(b, 0)
-	return append(b, header...)
-}
-
 // sigInput is u32(len(header)) || header || sealed; Sign adds the domain.
 func sigInput(header, sealed []byte) []byte {
-	b := make([]byte, 0, 4+len(header)+len(sealed))
-	b = binary.BigEndian.AppendUint32(b, uint32(len(header)))
-	b = append(b, header...)
-	return append(b, sealed...)
+	return append(wire.LengthPrefixed(header), sealed...)
 }
 
 func decodeHeader(b []byte) (Header, error) {
@@ -230,7 +219,7 @@ func decodeHeader(b []byte) (Header, error) {
 		return Header{}, fmt.Errorf("%w: header is %d bytes", ErrMalformed, len(b))
 	}
 	var h Header
-	if err := decodeCanonical(b, &h); err != nil {
+	if err := canonjson.Decode(b, &h); err != nil {
 		return Header{}, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	switch {
@@ -251,37 +240,10 @@ func validID(id string) bool {
 	return err == nil && len(b) == idBytes && hex.EncodeToString(b) == id
 }
 
-// decodeCanonical decodes b into v and accepts it only if json.Marshal(v)
-// reproduces b exactly. That rejects duplicate and unknown keys, key case
-// variants, missing fields, whitespace, escapes and lenient base64.
-func decodeCanonical(b []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("trailing data")
-	}
-	re, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(re, b) {
-		return errors.New("not in canonical form")
-	}
-	return nil
-}
-
 func (h Hash) MarshalText() ([]byte, error) {
-	return []byte(hex.EncodeToString(h[:])), nil
+	return wire.MarshalHex(h[:])
 }
 
 func (h *Hash) UnmarshalText(text []byte) error {
-	b, err := hex.DecodeString(string(text))
-	if err != nil || len(b) != len(h) || hex.EncodeToString(b) != string(text) {
-		return errors.New("envelope: invalid hash text")
-	}
-	copy(h[:], b)
-	return nil
+	return wire.UnmarshalHex(h[:], text, "envelope: invalid hash text")
 }

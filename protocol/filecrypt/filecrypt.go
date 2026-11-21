@@ -8,8 +8,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +15,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"falar.dev/falar/protocol/internal/wire"
 )
 
 const (
@@ -148,27 +148,17 @@ func SafeName(name string) (string, error) {
 }
 
 func (k Key) MarshalText() ([]byte, error) {
-	return []byte(base64.StdEncoding.EncodeToString(k[:])), nil
+	return wire.MarshalBase64(k[:])
 }
 
 func (k *Key) UnmarshalText(text []byte) error {
-	b, err := base64.StdEncoding.DecodeString(string(text))
-	if err != nil || len(b) != len(k) || base64.StdEncoding.EncodeToString(b) != string(text) {
-		return errors.New("filecrypt: invalid key text")
-	}
-	copy(k[:], b)
-	return nil
+	return wire.UnmarshalBase64(k[:], text, "filecrypt: invalid key text")
 }
 
 func (h Hash) MarshalText() ([]byte, error) {
-	return []byte(hex.EncodeToString(h[:])), nil
+	return wire.MarshalHex(h[:])
 }
 
 func (h *Hash) UnmarshalText(text []byte) error {
-	b, err := hex.DecodeString(string(text))
-	if err != nil || len(b) != len(h) || hex.EncodeToString(b) != string(text) {
-		return errors.New("filecrypt: invalid hash text")
-	}
-	copy(h[:], b)
-	return nil
+	return wire.UnmarshalHex(h[:], text, "filecrypt: invalid hash text")
 }

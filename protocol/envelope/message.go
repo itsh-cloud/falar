@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	"falar.dev/falar/internal/canonjson"
 	"falar.dev/falar/protocol/filecrypt"
 )
 
@@ -38,7 +39,7 @@ func (m Message) validate() error {
 
 func decodeMessage(b []byte) (Message, error) {
 	var m Message
-	if err := decodeCanonical(b, &m); err != nil {
+	if err := canonjson.Decode(b, &m); err != nil {
 		return Message{}, fmt.Errorf("%w: %w", ErrBadMessage, err)
 	}
 	if err := m.validate(); err != nil {

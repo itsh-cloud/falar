@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"falar.dev/falar/internal/canonjson"
 	"falar.dev/falar/protocol/devicekey"
 )
 
@@ -197,7 +198,7 @@ func (s FileStore) Load() (Keys, error) {
 		return Keys{}, ErrTooLarge
 	}
 	var ff fileFormat
-	if err := decodeCanonical(data, &ff); err != nil {
+	if err := canonjson.Decode(data, &ff); err != nil {
 		return Keys{}, fmt.Errorf("%w: %w", ErrCorrupt, err)
 	}
 	if ff.V != fileVersion {
@@ -266,27 +267,6 @@ func syncDir(dir string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("keystore: sync directory: %w", err)
-	}
-	return nil
-}
-
-// decodeCanonical decodes b into v and accepts it only if json.Marshal(v)
-// reproduces b exactly.
-func decodeCanonical(b []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("trailing data")
-	}
-	re, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(re, b) {
-		return errors.New("not in canonical form")
 	}
 	return nil
 }

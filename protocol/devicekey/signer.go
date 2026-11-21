@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/sha256"
+
+	"falar.dev/falar/protocol/internal/wire"
 )
 
 const signKeyInfo = "falar-device-sign-v1"
@@ -37,7 +39,7 @@ func (s *Signer) PublicKey() ed25519.PublicKey {
 
 // Sign signs domain || 0x00 || msg.
 func (s *Signer) Sign(domain string, msg []byte) []byte {
-	return ed25519.Sign(s.priv, withDomain(domain, msg))
+	return ed25519.Sign(s.priv, wire.Domain(domain, msg))
 }
 
 // Verify reports whether sig is pub's signature of domain || 0x00 || msg.
@@ -46,14 +48,5 @@ func Verify(pub ed25519.PublicKey, domain string, msg, sig []byte) bool {
 	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
 		return false
 	}
-	return ed25519.Verify(pub, withDomain(domain, msg), sig)
-}
-
-// withDomain returns domain || 0x00 || msg, the input to every signature and
-// hash this package computes.
-func withDomain(domain string, msg []byte) []byte {
-	b := make([]byte, 0, len(domain)+1+len(msg))
-	b = append(b, domain...)
-	b = append(b, 0)
-	return append(b, msg...)
+	return ed25519.Verify(pub, wire.Domain(domain, msg), sig)
 }
