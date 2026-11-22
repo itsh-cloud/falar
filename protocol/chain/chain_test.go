@@ -1714,3 +1714,29 @@ func TestHashText(t *testing.T) {
 		t.Fatalf("json %s", j)
 	}
 }
+
+func TestLinkBody(t *testing.T) {
+	c, first, _ := newAccount(t)
+	d, _ := c.addDevice(first)
+	b, err := c.links[1].Body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Type != chain.TypeAdd || b.Seq != 1 || b.Signer != first.ID() || b.Account != account ||
+		b.Device == nil || !bytes.Equal(b.Device.Sign, d.PublicKey()) || !b.Time.Equal(t0) {
+		t.Fatalf("body %+v", b)
+	}
+	if g, err := c.links[0].Body(); err != nil || g.Type != chain.TypeGenesis || g.Recovery == nil {
+		t.Fatalf("genesis body %+v %v", g, err)
+	}
+
+	spaced := c.links[1]
+	spaced.Payload = append([]byte(" "), spaced.Payload...)
+	if _, err := spaced.Body(); !errors.Is(err, chain.ErrNonCanonical) {
+		t.Fatalf("non-canonical payload: %v", err)
+	}
+	big := chain.Link{Payload: bytes.Repeat([]byte("x"), chain.MaxPayload+1)}
+	if _, err := big.Body(); !errors.Is(err, chain.ErrPayloadTooLarge) {
+		t.Fatalf("oversized payload: %v", err)
+	}
+}

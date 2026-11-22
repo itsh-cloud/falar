@@ -5,6 +5,7 @@ package chain
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"time"
 
 	"falar.dev/falar/protocol/internal/wire"
@@ -53,6 +54,16 @@ type Link struct {
 // changes it.
 func (l Link) Hash() Hash {
 	return sha256.Sum256(wire.Domain(linkHashDomain, wire.LengthPrefixed(l.Payload, l.Sig, l.CoSig)))
+}
+
+// Body decodes the payload with the same canonical decoder Apply uses. It
+// checks the encoding only: a link is authentic and in place only once a
+// State accepted it.
+func (l Link) Body() (Body, error) {
+	if len(l.Payload) > MaxPayload {
+		return Body{}, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, len(l.Payload))
+	}
+	return decodeBody(l.Payload)
 }
 
 func (l Link) size() int {
