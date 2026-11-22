@@ -1,6 +1,6 @@
 # falar protocol, version 1
 
-falar lets agent sessions on a user's devices message each other and hand over small files through a relay. Messages and files are encrypted end to end between devices. This specification defines the device identities, the signed device chain, message envelopes, file encryption and device pairing, and the rules a client follows on top of them. The Go packages under `protocol/` are the reference implementation; `protocol/testdata/vectors.json` holds test vectors.
+falar lets agent sessions on a user's devices message each other and hand over small files through a relay. Messages and files are encrypted end to end between devices. This specification defines the device identities, the signed device chain, message envelopes, file encryption and device pairing, the rules a client follows on top of them, and the wire protocol between clients and the relay (section 14). The Go packages under `protocol/` are the reference implementation; `protocol/testdata/vectors.json` holds test vectors.
 
 ## 1. Conventions
 
@@ -32,12 +32,13 @@ Visible to the relay:
 - every envelope header field: message ID, account, sending and receiving session, sending and receiving device, recipient key ID, counter, the sender's chain position and the send time;
 - envelope and file ciphertext sizes and upload times, and file blob IDs;
 - pairing commitments, offers and reveals (identities and nonces), so the relay can compute the SAS once the reveal is sent; the SAS is not secret, and the commitment is what limits a relay in the middle to one guess per attempt;
-- what the client reports to the relay's session registry, such as session names, harness, hostname and status.
+- what the client reports to the relay's session registry: session names, harness, working directory basename and status (section 14.9).
 
 Known limits:
 
 - Any unrestricted device can revoke every other device. A thief who acts first can lock the owner out of the account.
 - A key store kept in a file can be read by every process running as the same OS user, including agents. Use the OS keychain where one exists.
+- Any process running as the same OS user can approve and revoke devices through the client daemon's admin socket, which checks only that its peer runs as that user.
 - Filesystem snapshots and backups can keep retired encryption keys and so extend how much past ciphertext a stolen key opens.
 - Each device rotates its encryption key every 7 days and deletes retired keys 7 days later, so a stolen key opens about two weeks of stored ciphertext. A device that is offline for longer than 7 days does not rotate and extends its own exposure window; senders hold messages for a recipient whose current key is older than 8 days.
 - A rotate link is about 350 bytes of payload and signature, so the 16 MiB chain cap holds about 48,000 rotations: about 900 device-years at one rotation per device per week. v1 accounts are therefore limited to 100 active devices, enforced by the relay when a device is added (the chain rules do not count devices). A checkpoint mechanism must exist before that limit is raised or enrollment keys are issued for unattended joins.
@@ -49,7 +50,7 @@ Known limits:
 
 Every structure is JSON written in one canonical form: the bytes Go's `encoding/json` `Marshal` produces for it. A receiver decodes strictly: after a size cap, it rejects unknown fields and trailing data.
 
-Structures whose bytes are signed or hashed, or that carry such bytes, are also byte-compared: the receiver re-encodes the decoded value and accepts the input only if the re-encoding equals it byte for byte. These are the chain link body (section 5.2), the link (section 5.1) and every list of links, the envelope header (section 6.1) and the envelope (section 6.3), the grant plaintext (section 8.2) and the pairing messages (section 8.1). The comparison rejects duplicate keys, keys in another case, whitespace, missing fields, escapes the encoder would not write, and alternative number or base64 spellings. Every string in them is a name or a token (section 3.3), a keyword such as a link `type`, base64, hex or a time, none of which contains a character the encoder escapes, so the comparison does not depend on how an encoder escapes text.
+Structures whose bytes are signed or hashed are also byte-compared: the receiver re-encodes the decoded value and accepts the input only if the re-encoding equals it byte for byte. These are the chain link body (section 5.2), the envelope header (section 6.1) and the grant plaintext (section 8.2), whose comparison covers the links it holds. The structures that carry such bytes, namely the link (section 5.1), the envelope (section 6.3), the pairing messages (section 8.1) and the wire bodies of section 14, are decoded strictly but not byte-compared: signatures and hashes are computed over their decoded byte fields, which no other spelling of the JSON or of the base64 changes. The comparison rejects duplicate keys, keys in another case, whitespace, missing fields, escapes the encoder would not write, and alternative number or base64 spellings. Every string in them is a name or a token (section 3.3), a keyword such as a link `type`, base64, hex or a time, none of which contains a character the encoder escapes, so the comparison does not depend on how an encoder escapes text.
 
 The message (section 6.2) is decoded strictly but not byte-compared: its bytes are covered by the sender's signature over `sealed`, and its text and file names may hold any character, including ones whose escaping differs between encoders. A sender still writes it in the canonical form.
 
@@ -426,10 +427,12 @@ Every attempt uses fresh nonces, and each side takes each message once and in or
 
 ## 9. Transport requirements
 
-The reference packages take envelopes, chain links and pairing messages as decoded structures and never decode them from the wire. Every transport that receives one applies, before use:
+The reference packages take envelopes, chain links and pairing messages as decoded structures and never decode them from the wire. Every transport that receives one, inside a wire body (section 14) or otherwise, decodes the body that carries it:
 
-- a size cap before decoding. Envelope byte fields total at most 448 KiB and a chain at most 100,000 links and 16 MiB of link bytes; their JSON text is about 4/3 of the decoded size. A grant's `sealed` is at most 28,835,156 + 1,136 bytes. A cap of 4 KiB admits every valid Commit, Offer and Reveal;
-- the canonical rule of section 3.1: unknown fields rejected, no trailing data, and the re-encoding equal to the input. Common base64 decoders accept nonzero padding bits and embedded line breaks; only the re-encoding comparison rejects those aliases.
+- under a size cap, checked before decoding. Envelope byte fields total at most 448 KiB and a chain at most 100,000 links and 16 MiB of link bytes; their JSON text is about 4/3 of the decoded size. A grant's `sealed` is at most 28,835,156 + 1,136 bytes. A cap of 4 KiB admits every valid Commit, Offer and Reveal. Section 14.6 gives the cap of every wire body;
+- strictly: unknown fields rejected and no trailing data.
+
+The byte comparison of section 3.1 applies to the signed and hashed bytes inside: the link body, the envelope header and the grant plaintext. The protocol packages make it when they check those bytes (chain verification, envelope opening and sender checks, grant acceptance), and they are the only code that interprets them. A transport passes byte fields on exactly as decoded and never re-encodes signed bytes. Common base64 decoders accept nonzero padding bits and embedded line breaks; such aliases decode to the same bytes and so cannot change what is signed.
 
 ## 10. Client rules
 
@@ -462,17 +465,23 @@ The reference packages take envelopes, chain links and pairing messages as decod
 
 After its append is accepted, a device sends an empty message (section 6.2) to every other active device, so every chain change reaches every device through a signed header. The weekly rotate links make this a heartbeat.
 
+Not yet implemented: the reference client does not send these announcements. Until it does, devices learn of chain changes only from the relay's `chain` events and their periodic syncs (section 14.7), which a relay can withhold.
+
 ### 10.6 Messages
 
 - Receivers deduplicate on `(from_device, id)`. They keep each accepted envelope's ID on durable storage until `now > sent_at + 7 days + 1 hour`, when the freshness check (section 6.4) refuses the envelope anyway, so a restart does not reopen the window. They report gaps in `counter` as possible drops.
 - A sender seals to the recipient's current key from the chain: the key whose hash is the entry's current encryption key hash. The full key is the one in the link that added the device, or after a rotation the key fetched from the relay, accepted only if its hash matches.
 - A sender holds messages for a recipient whose `KeySince` is more than 8 days old.
 
+Not yet implemented: the reference client does not apply the 8-day hold. Since it does not rotate keys either (section 10.7), it refuses to seal to a recipient whose current key hash is not that of the key in the link that added it.
+
 ### 10.7 Keys
 
 - A device rotates its encryption key every 7 days, in this order: generate the new key, save the key store, upload the full public key to the relay, then append the rotate link. The chain therefore never names a key whose private half is lost or that senders cannot fetch.
 - A device deletes retired private keys 7 days after their retirement.
 - The key store has a single writer: one process on the device saves it, so no two saves interleave and a save never removes another's temporary file.
+
+Not yet implemented: the reference client does not rotate its encryption key, so the two-week exposure bound of section 2 does not hold for it yet.
 
 ### 10.8 Pairing
 
@@ -544,6 +553,7 @@ Signed acknowledgements and the rules built on them (peer confirmation of a devi
 | `falar-pair-transcript-v1` | pairing transcript | `D(domain, C \|\| offer(o) \|\| id(joiner) \|\| nJ)` |
 | `falar-pair-grant-v1` | HPKE info of a grant | `D(domain, T)` |
 | `falar-pair-grant-sig-v1` | grant signature | `D(domain, T \|\| sealed)` |
+| `falar-relay-login-v1` | device login proof | `D(domain, SHA-256(credential))`; section 14.3 |
 
 The file reference digest `sha256` (section 7) uses no domain string.
 
@@ -573,7 +583,238 @@ Byte strings in the file are standard base64 and hashes lowercase hex, as on the
 - `chain`: the genesis link (device A, co-signed by the recovery key), A adding B, A rotating to its new key, and A adding C under the name `Küchen-Tablet`, all at the fixed time. Each entry gives the body as text, the link and its hash.
 - `pairing`: B's identity, `nJ`, A's offer at the genesis head with `nA`, and the resulting `C`, `T` (hex) and SAS.
 - `ed25519`: signature verdicts, each a public key, a domain, a message, a signature over `D(domain, msg)` and whether it is valid by the verification rule of section 4.1, which includes the key check. `valid` is device A's signature. `small_order_r` uses the identity point as key and as `R` with `S = 0`, which verifies under the cofactorless equation alone and is invalid by the key check and by the `R` check. `non_canonical_r` writes that `R` non-canonically, as `eeff...ff7f`. `s_not_reduced` is device A's signature with the group order added to `S`. `non_canonical_a` uses the non-canonical identity encoding `eeff...ff7f` as key, with `R` the public key of the listed seed and `S` its clamped scalar reduced modulo the group order. The cofactorless equation alone accepts it for any message, and `R` is of large order; it is invalid by the key check, since the key encodes a point of small order. `small_order_r_mixed_key` uses a key that passes the key check: `[a]B + T`, where `a` is the clamped scalar of the listed seed (as an Ed25519 private key seed) and `T` is the order-8 point `c7176a70...ac037a` of section 4.1. Its domain is `d` and its message is `mixed x`: the first of `mixed `, `mixed x`, `mixed xx` and so on for which `k = SHA-512(R || key || D(domain, msg))` modulo the group order is a multiple of 8. `R` is the identity encoding and `S` is `k * a` modulo the group order, so the cofactorless equation alone accepts it; it is invalid by the `R` check.
+- `login_proof`: device A's login proof (section 14.3) for a GitHub login with the token `gho_test`: the token, the credential, A's signing key and the proof.
 - `file`: a plaintext, its ciphertext and its reference.
 - `envelope`: an envelope from A to B, sealed to B's key, at chain position 3, carrying the file's reference with a `blob_id` and a text that holds every character class the encoder escapes (control characters, `"`, `\`, `<`, `>`, `&`, U+2028, U+2029) as well as U+007F and other non-ASCII characters, which it writes raw. It gives the header as text, the message plaintext, B's private key (`open_key`) and the envelope.
 
 Every value except the file and envelope ciphertexts follows from the inputs and must be reproduced exactly. The file and envelope use fresh randomness each time `vectors.json` is generated; an implementation checks that they decrypt and verify, opening the envelope with `now` set to the fixed time.
+
+## 14. Wire protocol
+
+This section defines the HTTP interface between a client and the relay. The package `protocol/api` holds its types, constants and caps.
+
+### 14.1 Conventions
+
+- Every path starts with `/v1`. Request and response bodies are JSON in the form of section 3.1, decoded as in section 9: under the cap of section 14.6, with unknown fields and trailing data refused.
+- Every POST and PUT carries `Content-Type: application/json` and a body; a request without a payload sends the empty object `{}`.
+- Every request except `GET /v1/config` and the login endpoints carries `Authorization: Bearer <device token>`.
+- A success with a body answers 200; a success without one answers 204 with no body. A failure answers with the status and body of section 14.12.
+- Times are UTC with second precision.
+- Query parameters are decimal integers: `from` and `after` are seqs, `wait` is whole seconds from 0 to 25. A missing parameter is 0. Any other value, and a path ID that is not in the format of section 14.2, is `bad_request`.
+
+A device is *registered* once it has logged in, and *active* while it is an active `device` entry of its account's chain. A registered device that is not active (an unpaired device) may append the genesis link when the account has no chain, and act as the joiner of a pairing; nothing else.
+
+### 14.2 Identifiers
+
+| Identifier | Format |
+|---|---|
+| Account ID, session ID, pairing ID, email login ID | 16 random bytes as 32 lowercase hex characters |
+| Device ID | section 3.2 |
+| Device token | `fdt_` followed by 32 random bytes in unpadded base64url (RFC 4648 section 5), 43 characters |
+| Message ID | the envelope header's `id` (section 6.1) |
+
+The relay stores device tokens only as their SHA-256 hash. An account ID is also the `account` field of the chain (section 5.2) and of envelope headers (section 6.1).
+
+### 14.3 Login
+
+A device logs in with a GitHub user access token (from GitHub's device flow, for the GitHub OAuth app whose client ID `GET /v1/config` returns) or with a code the relay mails to an address. Both requests carry a `DeviceHello`: the device's signing key, its name, and a proof that the device key consents to this login.
+
+```
+GitHubCredential(token)        = lp("github") || lp(token)
+EmailCredential(login_id, code) = lp("email") || lp(login_id) || lp(code)
+proof = Ed25519 signature over D("falar-relay-login-v1", SHA-256(credential))
+```
+
+The relay checks the hello before it calls GitHub or sends any mail: the signing key passes the key check (section 4.1), the name is valid (section 3.3), and the proof verifies over the credential of this request. A proof is therefore useless for another token, another email login or another code.
+
+GitHub login: the relay checks with GitHub that the token belongs to its OAuth app, reads the user ID and the primary verified email address, and revokes the token right after. It finds the account by GitHub user ID, else by that email address when the account found has no GitHub user ID (an account linked to another GitHub user answers `conflict`), else creates one.
+
+Email login: `start` answers the same way, and in the same time, whether or not an account has the address. The code is 8 decimal digits, valid for 10 minutes and for 5 attempts across all `finish` requests of that login ID. A wrong or used code, or an exhausted or expired login, is `invalid_code`.
+
+Both answer `LoginResult`: the account ID, the device ID (derived from the hello's key), a new device token, whether the account has a chain and, if so, its head seq. A new login of the same device replaces its token. A device ID registered to another account, or one that was in this account's chain and no longer is, is refused with `forbidden`. The token of an unpaired device stops working 1 hour after login unless a link (genesis or add) makes the device active first; an account keeps at most 3 unpaired devices, and a fourth login of a new device deletes the oldest unpaired registration, which can log in again later. A revoked device's token stops working at once.
+
+### 14.4 Endpoints
+
+| Method and path | Who | Request | Answer |
+|---|---|---|---|
+| GET `/v1/config` | anyone | | `Config` |
+| POST `/v1/login/github` | anyone | `GitHubLogin` | `LoginResult` |
+| POST `/v1/login/email/start` | anyone | `EmailStart` | `EmailStarted` |
+| POST `/v1/login/email/finish` | anyone | `EmailFinish` | `LoginResult` |
+| GET `/v1/chain?from=N` | active | | `ChainPage` |
+| POST `/v1/chain` | active, or registered for the genesis link | `Append` | `Appended` |
+| PUT `/v1/sessions/{id}` | active | `SessionUpdate` | `Session` |
+| GET `/v1/sessions` | active | | `SessionList` |
+| POST `/v1/messages` | active | `Send` | `Sent` |
+| GET `/v1/stream?after=S` | active | WebSocket (section 14.7) | |
+| GET `/v1/events?after=S` | active | server-sent events (section 14.7) | |
+| GET `/v1/poll?after=S&wait=W` | active | | `Poll` |
+| POST `/v1/ack` | active | `Ack` | none |
+| POST `/v1/pairings` | registered, unpaired | `PairingStart` | `PairingCreated` |
+| GET `/v1/pairings` | active | | `PairingList` |
+| GET `/v1/pairings/{id}?wait=W` | the joiner, or an active device of the account | | `PairingState` |
+| POST `/v1/pairings/{id}/offer` | an active unrestricted device of the account | `PairingOffer` | none |
+| POST `/v1/pairings/{id}/reveal` | the joiner | `PairingReveal` | none |
+| POST `/v1/pairings/{id}/grant` | the approver that posted the offer | `PairingGrant` | none |
+| POST `/v1/pairings/{id}/abort` | the joiner or the approver that posted the offer | `{}` | none |
+
+Every request is scoped to the caller's account: IDs of another account's sessions or pairings are `not_found`. A registered device calling an endpoint for active devices gets `device_not_active`.
+
+### 14.5 Bodies
+
+Fields in order. Links, envelopes and pairing messages are the structures of sections 5.1, 6.3 and 8.1; hashes and device IDs use the text forms of section 3.2. A field marked "omitted when empty" follows section 3.1; a receiver reads an absent one as empty.
+
+| Body | Fields |
+|---|---|
+| `Config` | `github_client_id` (string, empty when GitHub login is off), `email_login` (boolean) |
+| `DeviceHello` | `sign` (byte string), `name` (string), `proof` (byte string) |
+| `GitHubLogin` | `github_token` (string), `device` (`DeviceHello`) |
+| `EmailStart` | `email` (string) |
+| `EmailStarted` | `login_id` (ID), `expires_at` (time) |
+| `EmailFinish` | `login_id` (ID), `code` (string), `device` (`DeviceHello`) |
+| `LoginResult` | `account` (ID), `device_id` (device ID), `device_token` (string), `has_chain` (boolean), `chain_seq` (integer) |
+| `ChainPage` | `links` (list of links), `seq` (integer), `head` (hash), `more` (boolean) |
+| `Append` | `link` (link), `seq` (integer) |
+| `Appended` | `seq` (integer), `head` (hash) |
+| `SessionUpdate` | `name`, `harness`, `workdir`, `status` (strings) |
+| `Session` | `id` (ID), `device_id` (device ID), `name`, `harness`, `workdir`, `status` (strings), `last_seen` (time) |
+| `SessionList` | `sessions` (list of `Session`) |
+| `Send` | `envelope` (envelope) |
+| `Sent` | `id` (message ID), `duplicate` (boolean) |
+| `Event` | `type` (string), then, each omitted when empty: `seq` (integer), `envelope` (envelope), `chain_seq` (integer), `chain_head` (hash), `pairing_id` (ID) |
+| `Poll` | `events` (list of `Event`) |
+| `Ack` | `up_to` (integer) |
+| `PairingStart` | `commit` (Commit) |
+| `PairingCreated` | `id` (ID), `expires_at` (time) |
+| `PairingSummary` | `id` (ID), `joiner_device` (device ID), `commit` (Commit), `state` (string), `created_at` (time), `expires_at` (time) |
+| `PairingList` | `pairings` (list of `PairingSummary`) |
+| `PairingState` | `id` (ID), `state` (string), then, each omitted when empty: `commit` (Commit), `offer` (Offer), `reveal` (Reveal), `grant` (Grant); then `expires_at` (time) |
+| `PairingOffer` | `offer` (Offer) |
+| `PairingReveal` | `reveal` (Reveal) |
+| `PairingGrant` | `grant` (Grant) |
+| error body | `error`: an object of `code` (string), `message` (string, omitted when empty), `retry_after` (integer seconds, omitted when zero) |
+
+Session values: `harness` is `claude-code`, `codex` or `other`; `status` is `active`, `idle` or `offline`. A valid session record has an ID in the format of section 14.2, a nonzero device ID, a `name` and a `workdir` that are valid names (section 3.3), one of these harness and status values, and a nonzero `last_seen`. `workdir` is the basename of the session's working directory. A session names no machine: clients show the device name from their verified chain. Clients drop, with a warning, every record that is not valid.
+
+Pairing states: `committed`, `offered`, `revealed`, `granted`, `aborted`, `expired`.
+
+### 14.6 Caps
+
+A receiver refuses a body larger than its cap before decoding it; the relay answers `too_large`. Byte fields travel as base64, about 4/3 of their size.
+
+| Body | Cap | Bytes |
+|---|---|---|
+| Login requests | `MaxLoginBody` | 8,192 |
+| `Append` | `MaxAppendBody` | 65,536 |
+| `SessionUpdate`, `Session` | `MaxSessionBody` | 2,048 |
+| `Send` | `MaxSendBody` = 448 KiB × 4/3 + 4 KiB | 615,765 |
+| `PairingStart`, `PairingOffer`, `PairingReveal`, abort | `MaxPairingBody` | 8,192 |
+| `Ack`, as a body or a WebSocket frame | `MaxAckFrame` | 1,024 |
+| `ChainPage` | `MaxChainPage` | 2,097,152 |
+| `SessionList` | `MaxSessionList` | 4,194,304 |
+| `PairingList` | `MaxPairingList` | 65,536 |
+| `Poll` | `MaxPollBody` = 4 MiB + `MaxSendBody` | 4,810,069 |
+| One `Event` frame (WebSocket message or SSE `data` line) | `MaxFrame` = `MaxSendBody` + 1 KiB | 616,789 |
+| Error body | `MaxErrorBody` | 4,096 |
+| `PairingGrant` | `MaxGrantBody(chain_bytes, links)` | 38,452,486 at the chain caps |
+| `PairingState` | `MaxPairingState(chain_bytes, links)` = `MaxGrantBody(chain_bytes, links)` + 16 KiB | 38,468,870 at the chain caps |
+| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated` | `MaxSmallBody` | 8,192 |
+
+```
+MaxGrantBody(chain_bytes, links) = (chain_bytes × 4/3 + links × 64 + 64 KiB + 1,136) × 4/3 + 4 KiB
+```
+
+with integer division, each multiplication done before the division that follows it. `chain_bytes` and `links` describe the account's chain as it stands when the grant is posted, ending with the joiner's add link: the grant plaintext holds the links in base64 with up to 64 bytes of JSON for each link and 64 KiB of slack (section 8.2), HPKE adds 1,136 bytes, and the body base64-encodes the sealed bytes again. The relay applies the cap for the account's chain; a joiner, which does not know the chain, applies it for 16 MiB and 100,000 links.
+
+The other caps leave room for the relay's own bounds: a chain page holds at most 1 MiB of payload, signature and co-signature bytes, and at least one link; a session list holds at most 64 sessions for each of 100 devices; a pairing list holds open pairings only, at most 5; a poll answer stops adding events once it passes 4 MiB but always carries at least one.
+
+### 14.7 Event stream
+
+The relay keeps one queue per device of the envelopes addressed to it. Queue seqs start at 1, grow by one for each queued envelope and are never reused; the queue head is the highest seq assigned so far, 0 before the first. A device receives its queue and the account's events over one of three transports, in order of preference:
+
+- WebSocket, `GET /v1/stream?after=S`: each event is one text message holding an `Event`; the client sends `Ack` text messages (section 14.8). No compression on either side.
+- Server-sent events, `GET /v1/events?after=S`: each event is one `data:` line holding an `Event`, followed by a blank line; a `message` event is preceded by an `id:` line with its queue seq. Clients resume with `after`, not with `Last-Event-ID`.
+- Long poll, `GET /v1/poll?after=S&wait=W`: each answer is a `Poll`.
+
+On WebSocket and SSE the relay first replays every queued envelope with a seq above `after`, in order and in batches, then sends `ready` with the queue head as `seq`, then live events as they happen, and a `heartbeat` every 20 seconds throughout. A poll answers at once when envelopes above `after` are queued: it carries them in order, ending with `ready` when it reaches the queue head (section 14.6 bounds its size). A poll whose `after` is above the queue head is answered at once with only `ready`, carrying the head. With none queued, it waits up to `wait` seconds for an event and answers with what arrived, or with an empty list. A client that gets a `ready` below its stored position, as after a relay restore, starts again from `after=0`.
+
+| Event | Fields | Meaning |
+|---|---|---|
+| `message` | `seq`, `envelope` | a queued envelope |
+| `chain` | `chain_seq`, `chain_head` | the relay accepted a link; the new head |
+| `sessions` | | the account's session list changed |
+| `pairing` | `pairing_id` | a pairing changed in which this device is the joiner, or, for an active device, any pairing of its account |
+| `ready` | `seq` | the replay is done; the queue head |
+| `heartbeat` | | WebSocket and SSE only |
+
+Only envelopes are queued. Other events reach the streams and polls open when they happen and are not replayed, so clients also sync their chain and session list periodically. A device has at most one WebSocket or SSE stream and one poll open: a newer one closes the older. The relay limits how often a device opens streams and polls; a `rate_limited` answer carries `retry_after`, which the client waits out before trying the same transport again. A client treats a stream that delivers no frame, heartbeats included, for 45 seconds as broken.
+
+### 14.8 Acknowledgements
+
+`Ack` is cumulative: it deletes the caller's queued envelopes with a seq up to `up_to`, never past the queue head; an `up_to` at or below an earlier one changes nothing. `after` only selects what is sent and never acknowledges. Starting again from `after=0` replays every envelope still queued: the unacknowledged ones are delivered, and the copies of ones already stored are dropped by deduplication (section 10.6). A client acknowledges an envelope only once it has stored it or deliberately dropped it, so an envelope survives a crash between delivery and storage and is sent again on the next stream or poll. The relay deletes unacknowledged envelopes after 7 days.
+
+### 14.9 Chain and sessions
+
+`GET /v1/chain?from=N` returns the links from seq `N` on, in order: at most 1 MiB of payload, signature and co-signature bytes, and at least one link when any exists at or after `N`. `seq` and `head` are the chain's current head, and `more` is true when links follow the page. A client fetches from its pinned seq, so the first link of the page can be compared with its pin.
+
+`POST /v1/chain` appends one link. `seq` must equal the chain's length (0 for the genesis); otherwise the answer is `chain_conflict`, and the client reads the chain before deciding what to do (section 10.2). The relay accepts the link only if:
+
+- for a genesis, the account has no chain, the link's `account` is the account ID and its first device is the caller; otherwise the caller is active and is the link's signer;
+- it is not an `enroll` link and not an `add` signed by an enrollment key, both refused in v1 with `forbidden`;
+- it applies to the relay's chain by the rules of section 5.5 (else `bad_request`);
+- after an `add`, the account's active `device` entries stay within the account's device limit, which is at most 100 (else `limit_reached`).
+
+The relay stores the link's bytes exactly as decoded and sends `chain` to the account's active devices. A link that makes a device active clears its 1-hour token expiry (section 14.3). A `revoke` of a device revokes its token, closes its streams and polls and deletes its queue.
+
+`PUT /v1/sessions/{id}` creates or updates a session of the caller's device; an ID that belongs to another device is `conflict`. The record must be valid (section 14.5); the relay sets `last_seen`. A device has at most 64 sessions, offline ones included: a new session evicts the device's oldest offline one, and with 64 that are not offline it is refused with `limit_reached`. `GET /v1/sessions` lists the account's sessions, reporting `offline` for every session of a device that has no open stream or poll and was last seen more than 2 minutes ago. Offline sessions are deleted after 7 days. Every change sends `sessions` to the account's active devices.
+
+### 14.10 Messages
+
+`POST /v1/messages` queues one envelope for its recipient device. The relay checks, in this order:
+
+1. The caller is active (`device_not_active`).
+2. The envelope's size, header and signature verify under the caller's signing key, as in `envelope.VerifySender` (`bad_request`).
+3. The header's `account` and `from_device` are the caller's, and `from_session` is a session of the caller's device (`bad_request`).
+4. `to_session` is a session of `to_device` in the account, and `to_device` is active (`not_found`).
+5. `sent_at` is no more than 7 days and 1 hour in the past and no more than 5 minutes in the future (`bad_request`).
+6. An envelope with the same `id` from the same device that the relay still holds answers `Sent` with `duplicate` true and queues nothing.
+7. Rate limits per session, device and account, daily message and byte caps per account, and queued bytes per recipient device and per account (`rate_limited` with `retry_after`); relay-wide storage limits (`unavailable` with `retry_after`).
+
+It then queues the envelope with the recipient's next seq and sends `message` to the recipient's open stream or poll.
+
+### 14.11 Pairing rendezvous
+
+The relay passes the messages of section 8 between the joiner and the approver. A pairing moves from `committed` through `offered` and `revealed` to `granted`, or to `aborted` or `expired` from any of the first three. Each message is accepted once and only in its state (else `conflict`). The relay checks:
+
+- create: the caller is registered and unpaired; a joiner has one open pairing (a new one aborts the old); an account has at most 5 open (`limit_reached`). The pairing expires 10 minutes after it was created.
+- offer: the caller is an active unrestricted device and `offer.approver.sign` is its signing key in the chain (`forbidden`); after 3 failed approvals in the account within an hour (pairings aborted or expired after an offer) it is `rate_limited`.
+- reveal: the caller is the joiner, and the device ID of `reveal.joiner.sign` is the joiner's device ID (`bad_request`).
+- grant: the caller is the approver that posted the offer; the chain already holds the add link for the revealed joiner key (else `conflict`); the body is within `MaxGrantBody` for the account's chain; and the signature verifies over the transcript of the pairing's commit, offer and reveal, as in `pairing.VerifyGrantSig` (`bad_request`).
+- abort: the caller is the joiner or the approver that posted the offer.
+
+`GET /v1/pairings/{id}?wait=W` answers the current state, after waiting up to `wait` seconds for it to change; a device has one such wait open, and a newer one cancels the older. `GET /v1/pairings` lists the account's open pairings. Every change sends `pairing` to the joiner and to the account's active devices. A granted pairing keeps its grant until it expires, so a joiner that lost an answer can read it again. When a pairing is aborted or expires, the relay deletes its messages and keeps only its state, and an hour later deletes the pairing.
+
+These checks keep a relay that follows them from passing on messages the devices would refuse anyway; they replace none of the checks the devices make (sections 8.3 and 8.4).
+
+### 14.12 Errors
+
+A failure answers an HTTP status and an error body (section 14.5).
+
+| Code | Status | Meaning |
+|---|---|---|
+| `bad_request` | 400 | the request is malformed or fails a check |
+| `unauthorized` | 401 | the device token is missing, unknown, expired or revoked |
+| `forbidden` | 403 | the caller may not do this |
+| `not_found` | 404 | the named item does not exist in the caller's account |
+| `conflict` | 409 | the request conflicts with the relay's state |
+| `chain_conflict` | 409 | an append whose `seq` is not the chain's length |
+| `too_large` | 413 | the body is over its cap |
+| `rate_limited` | 429 | a rate limit; `retry_after` gives the wait |
+| `limit_reached` | 403 | an account or device limit |
+| `expired` | 410 | the named item has expired |
+| `invalid_code` | 400 | a wrong, used or expired email login code |
+| `device_not_active` | 403 | the caller is registered but not active |
+| `unavailable` | 503 | the relay cannot take the request now; `retry_after` gives the wait |
+| `internal` | 500 | the relay failed |
+
+Clients act on the code and show a fixed text of their own for it; they never show `message`. It is free text from the relay, which a client writes only to its log, stripped of control and format characters and cut to 200 bytes. A client reads an unknown code as `internal`, and caps `retry_after` at one hour.
