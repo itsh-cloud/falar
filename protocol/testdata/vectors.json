@@ -172,6 +172,12 @@
       "valid": false
     }
   ],
+  "login_proof": {
+    "github_token": "gho_test",
+    "credential": "AAAABmdpdGh1YgAAAAhnaG9fdGVzdA==",
+    "sign": "/w8BYC6JE0vMXnvRNZg4G9BRh3QUfplliNZyLut3JYw=",
+    "proof": "fNAwP25gdmVULK8/n9/GCHcnZWeu/2+htJSWe7a14R9cPIU8E1lmTVH975kmagSZpnRjKkp8XHU1xNGAm9GdCg=="
+  },
   "file": {
     "plaintext": "falar test vector file\n",
     "ciphertext": "Aes+7all3dsS945JNYvjqti6QQ1lGAuQ0ZjBlno0Yf/Gs/6uRGo1WYhdd9xaWC7VIFsvfA==",

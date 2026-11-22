@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/envelope"
@@ -33,6 +34,7 @@ var update = flag.Bool("update", false, "regenerate testdata/vectors.json")
 const (
 	vectorsPath   = "testdata/vectors.json"
 	vectorAccount = "example-account"
+	githubToken   = "gho_test"
 	fileText      = "falar test vector file\n"
 	blobID        = "example-blob"
 	deviceCName   = "Küchen-Tablet"
@@ -48,15 +50,16 @@ var vectorTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // vectors is the layout of testdata/vectors.json. Every value except the
 // file and envelope ciphertexts follows from the fixed inputs.
 type vectors struct {
-	Time     time.Time      `json:"time"`
-	Account  string         `json:"account"`
-	Devices  []deviceVector `json:"devices"`
-	EncKeys  []encVector    `json:"enc_keys"`
-	Chain    []linkVector   `json:"chain"`
-	Pairing  pairingVector  `json:"pairing"`
-	Ed25519  []sigVector    `json:"ed25519"`
-	File     fileVector     `json:"file"`
-	Envelope envelopeVector `json:"envelope"`
+	Time       time.Time        `json:"time"`
+	Account    string           `json:"account"`
+	Devices    []deviceVector   `json:"devices"`
+	EncKeys    []encVector      `json:"enc_keys"`
+	Chain      []linkVector     `json:"chain"`
+	Pairing    pairingVector    `json:"pairing"`
+	Ed25519    []sigVector      `json:"ed25519"`
+	LoginProof loginProofVector `json:"login_proof"`
+	File       fileVector       `json:"file"`
+	Envelope   envelopeVector   `json:"envelope"`
 }
 
 type deviceVector struct {
@@ -101,6 +104,14 @@ type sigVector struct {
 	Msg    string `json:"msg"`
 	Sig    []byte `json:"sig"`
 	Valid  bool   `json:"valid"`
+}
+
+// loginProofVector is device A's proof for a GitHub login with Token.
+type loginProofVector struct {
+	Token      string `json:"github_token"`
+	Credential []byte `json:"credential"`
+	Sign       []byte `json:"sign"`
+	Proof      []byte `json:"proof"`
 }
 
 type fileVector struct {
@@ -238,6 +249,8 @@ func (f *fixture) deterministic(t *testing.T) vectors {
 		Transcript: hex.EncodeToString(tr[:]), SAS: pairing.SAS(f.idB, o, f.joinerNonce),
 	}
 	v.Ed25519 = f.sigCases(t)
+	cred := api.GitHubCredential(githubToken)
+	v.LoginProof = loginProofVector{Token: githubToken, Credential: cred, Sign: f.a.PublicKey(), Proof: api.LoginProof(f.a, cred)}
 	return v
 }
 
@@ -351,7 +364,7 @@ func TestVectors(t *testing.T) {
 		{"time", got.Time, want.Time}, {"account", got.Account, want.Account},
 		{"devices", got.Devices, want.Devices}, {"enc_keys", got.EncKeys, want.EncKeys},
 		{"chain", got.Chain, want.Chain}, {"pairing", got.Pairing, want.Pairing},
-		{"ed25519", got.Ed25519, want.Ed25519},
+		{"ed25519", got.Ed25519, want.Ed25519}, {"login_proof", got.LoginProof, want.LoginProof},
 	} {
 		g, _ := json.Marshal(sec.got)
 		w, _ := json.Marshal(sec.want)
@@ -481,6 +494,17 @@ func checkLayouts(t *testing.T, f *fixture, v *vectors) {
 	p := v.Pairing
 	if got := sas(t, p.Joiner, p.Offer, p.JoinerNonce); got != p.SAS {
 		t.Errorf("SAS layout: %s, vector %s", got, p.SAS)
+	}
+	lv := v.LoginProof
+	if !bytes.Equal(lv.Credential, lp([]byte("github"), []byte(lv.Token))) {
+		t.Error("GitHub credential layout")
+	}
+	digest := sha256.Sum256(lv.Credential)
+	if len(lv.Sign) != ed25519.PublicKeySize || !ed25519.Verify(lv.Sign, withDomain("falar-relay-login-v1", digest[:]), lv.Proof) {
+		t.Error("login proof layout")
+	}
+	if err := (api.DeviceHello{Sign: lv.Sign, Name: "device-a", Proof: lv.Proof}).Verify(lv.Credential); err != nil {
+		t.Errorf("login proof does not verify: %v", err)
 	}
 }
 
