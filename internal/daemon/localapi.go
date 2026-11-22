@@ -1,0 +1,366 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"sync/atomic"
+	"time"
+
+	"falar.dev/falar/internal/relay"
+	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
+)
+
+// Caps for the bodies of the local sockets. A send carries up to
+// envelope.MaxText of text, which JSON escapes can grow sixfold.
+const (
+	MaxLocalRequest  = 512 << 10
+	MaxLocalSmall    = 8 << 10
+	MaxLocalResponse = 16 << 20
+)
+
+// Daemon states shown by /status.
+const (
+	StateRunning      = "running"
+	StateNotSetUp     = "not set up, run falar login"
+	StateTokenRevoked = "the relay no longer accepts this device's token; run falar login in a terminal"
+)
+
+// Warning is one combined warning as /status shows it.
+type Warning struct {
+	Kind    string    `json:"kind"`
+	Subject string    `json:"subject"`
+	Count   int       `json:"count"`
+	FirstAt time.Time `json:"first_at"`
+	LastAt  time.Time `json:"last_at"`
+	Detail  string    `json:"detail"`
+}
+
+// Status answers daemon GET /status.
+type Status struct {
+	State      string       `json:"state"`
+	Account    string       `json:"account,omitempty"`
+	DeviceID   devicekey.ID `json:"device_id,omitzero"`
+	DeviceName string       `json:"device_name,omitempty"`
+	Transport  string       `json:"transport,omitempty"`
+	Connected  bool         `json:"connected"`
+	ChainSeq   uint64       `json:"chain_seq"`
+	Stops      Stops        `json:"stops"`
+	Warnings   []Warning    `json:"warnings"`
+	Unread     int          `json:"unread"`
+}
+
+// Register is daemon POST /sessions/register.
+type Register struct {
+	HarnessPID int    `json:"harness_pid"`
+	Harness    string `json:"harness"`
+	Workdir    string `json:"workdir"`
+}
+
+// LocalSession answers a register or a rename.
+type LocalSession struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Peer is a session of the account. Machine is the device's name in the
+// verified chain; Name is what the session's daemon reported.
+type Peer struct {
+	ID       string       `json:"id"`
+	Name     string       `json:"name"`
+	Machine  string       `json:"machine"`
+	DeviceID devicekey.ID `json:"device_id"`
+	Harness  string       `json:"harness"`
+	Status   string       `json:"status"`
+	Self     bool         `json:"self"`
+}
+
+// SendReq is daemon POST /send. To is a session ID or a session name.
+type SendReq struct {
+	FromSession string `json:"from_session"`
+	To          string `json:"to"`
+	Text        string `json:"text"`
+}
+
+// SendRes answers a send. Queued reports that the message waits in the
+// outbox for the relay.
+type SendRes struct {
+	ID     string `json:"id"`
+	Queued bool   `json:"queued"`
+}
+
+// ReadReq is daemon POST /read.
+type ReadReq struct {
+	Session string `json:"session"`
+	Limit   int    `json:"limit"`
+}
+
+// WaitReq is daemon POST /wait.
+type WaitReq struct {
+	Session string `json:"session"`
+	Seconds int    `json:"seconds"`
+}
+
+// ReadRes answers a read or a wait. Unread counts the messages left.
+type ReadRes struct {
+	Messages []InMessage `json:"messages"`
+	Unread   int         `json:"unread"`
+}
+
+// InMessage is a received message. FromSession and FromDevice come from the
+// signed header, FromMachine from the verified chain, and FromSessionName
+// from the session list only when it maps FromSession to FromDevice.
+type InMessage struct {
+	ID              string       `json:"id"`
+	FromSession     string       `json:"from_session"`
+	FromSessionName string       `json:"from_session_name,omitempty"`
+	FromDevice      devicekey.ID `json:"from_device"`
+	FromMachine     string       `json:"from_machine"`
+	Text            string       `json:"text"`
+	SentAt          time.Time    `json:"sent_at"`
+}
+
+// UnreadReq is daemon POST /unread.
+type UnreadReq struct {
+	Session string `json:"session"`
+}
+
+// UnreadRes answers an unread count.
+type UnreadRes struct {
+	Unread int `json:"unread"`
+}
+
+// RenameReq is daemon POST /rename. Name is the label after the device
+// name: the session becomes "<device name>/<Name>".
+type RenameReq struct {
+	Session string `json:"session"`
+	Name    string `json:"name"`
+}
+
+// DeviceInfo is one entry of admin GET /devices.
+type DeviceInfo struct {
+	ID         devicekey.ID `json:"id"`
+	Name       string       `json:"name"`
+	Kind       string       `json:"kind"`
+	Restricted bool         `json:"restricted"`
+	AddedSeq   uint64       `json:"added_seq"`
+	AddedAt    time.Time    `json:"added_at"`
+	Self       bool         `json:"self"`
+}
+
+// Approving answers admin POST /pairings/{id}/approve.
+type Approving struct {
+	SAS        string       `json:"sas"`
+	JoinerName string       `json:"joiner_name"`
+	JoinerID   devicekey.ID `json:"joiner_id"`
+}
+
+// Approved answers admin POST /pairings/{id}/confirm.
+type Approved struct {
+	DeviceID devicekey.ID `json:"device_id"`
+}
+
+// Revoked answers admin POST /devices/{id}/revoke.
+type Revoked struct {
+	Seq uint64 `json:"seq"`
+}
+
+// ErrorBody is the answer of a failed local request. Error is client-side
+// text, never relay text.
+type ErrorBody struct {
+	Error string `json:"error"`
+}
+
+// server serves the daemon and admin sockets. core is nil until the device
+// is set up; until then only /status answers.
+type server struct {
+	uid     int
+	peerUID func(net.Conn) (int, error)
+	log     *slog.Logger
+	core    atomic.Pointer[daemon]
+}
+
+func newServer(log *slog.Logger) *server {
+	return &server{uid: os.Getuid(), peerUID: peerUID, log: log}
+}
+
+// listen opens a unix socket at path with mode 0600. Callers hold the
+// daemon lock, so a socket file left at path is stale.
+func (sv *server) listen(path string) (net.Listener, error) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// uidListener accepts only connections from the daemon's own user.
+type uidListener struct {
+	net.Listener
+	sv *server
+}
+
+func (l uidListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		uid, err := l.sv.peerUID(c)
+		if err == nil && uid == l.sv.uid {
+			return c, nil
+		}
+		l.sv.log.Warn("refused a local connection from another user", "uid", uid, "err", err)
+		_ = c.Close()
+	}
+}
+
+// serve answers on ln until ctx ends.
+func (sv *server) serve(ctx context.Context, ln net.Listener, admin bool) error {
+	srv := &http.Server{Handler: sv.handler(admin), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(sv.log.Handler(), slog.LevelWarn)}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	err := srv.Serve(uidListener{Listener: ln, sv: sv})
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+var errNotSetUp = userErr(http.StatusServiceUnavailable, "%s", StateNotSetUp)
+
+func (sv *server) handler(admin bool) http.Handler {
+	mux := http.NewServeMux()
+	if admin {
+		mux.HandleFunc("GET /devices", route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]DeviceInfo, error) {
+			return d.devices(), nil
+		}))
+		mux.HandleFunc("GET /pairings", route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]api.PairingSummary, error) {
+			return d.pairings(ctx)
+		}))
+		mux.HandleFunc("POST /pairings/{id}/approve", routeID(sv, (*daemon).approve))
+		mux.HandleFunc("POST /pairings/{id}/confirm", routeID(sv, (*daemon).confirm))
+		mux.HandleFunc("POST /pairings/{id}/abort", routeID(sv, func(d *daemon, ctx context.Context, id string) (struct{}, error) {
+			return struct{}{}, d.abortPairing(ctx, id)
+		}))
+		mux.HandleFunc("POST /devices/{id}/revoke", routeID(sv, func(d *daemon, ctx context.Context, id string) (Revoked, error) {
+			dev, err := devicekey.ParseID(id)
+			if err != nil {
+				return Revoked{}, userErr(http.StatusBadRequest, "invalid device ID")
+			}
+			return d.revoke(ctx, dev)
+		}))
+		return mux
+	}
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		st := Status{State: StateNotSetUp}
+		if d := sv.core.Load(); d != nil {
+			st = d.status()
+		}
+		writeLocal(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("POST /sessions/register", route(sv, (*daemon).register))
+	mux.HandleFunc("GET /peers", route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]Peer, error) {
+		return d.activePeers(ctx)
+	}))
+	mux.HandleFunc("POST /send", route(sv, (*daemon).send))
+	mux.HandleFunc("POST /read", route(sv, (*daemon).read))
+	mux.HandleFunc("POST /wait", route(sv, (*daemon).wait))
+	mux.HandleFunc("POST /rename", route(sv, (*daemon).rename))
+	mux.HandleFunc("POST /unread", route(sv, (*daemon).unread))
+	return mux
+}
+
+// route decodes a request body into Req (none for GET), calls fn and
+// writes its answer.
+func route[Req, Res any](sv *server, fn func(*daemon, context.Context, Req) (Res, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		d := sv.core.Load()
+		if d == nil {
+			sv.fail(w, errNotSetUp)
+			return
+		}
+		var req Req
+		if r.Method != http.MethodGet {
+			limit := int64(MaxLocalSmall)
+			if r.URL.Path == "/send" {
+				limit = MaxLocalRequest
+			}
+			if err := api.Decode(r.Body, limit, &req); err != nil {
+				sv.fail(w, userErr(http.StatusBadRequest, "malformed request"))
+				return
+			}
+		}
+		res, err := fn(d, r.Context(), req)
+		sv.answer(w, res, err)
+	}
+}
+
+func routeID[Res any](sv *server, fn func(*daemon, context.Context, string) (Res, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		d := sv.core.Load()
+		if d == nil {
+			sv.fail(w, errNotSetUp)
+			return
+		}
+		res, err := fn(d, r.Context(), r.PathValue("id"))
+		sv.answer(w, res, err)
+	}
+}
+
+func (sv *server) answer(w http.ResponseWriter, res any, err error) {
+	if err != nil {
+		sv.fail(w, err)
+		return
+	}
+	writeLocal(w, http.StatusOK, res)
+}
+
+func writeLocal(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", api.ContentType)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// fail answers with client-side text only: a user error as is, a relay
+// error by its code's text, the chain manager's errors by fixed sentences,
+// anything else as an internal error that only the log details.
+func (sv *server) fail(w http.ResponseWriter, err error) {
+	var ue *userError
+	var ae *relay.APIError
+	status, text := http.StatusInternalServerError, "internal error, see the daemon log"
+	switch {
+	case errors.As(err, &ue):
+		status, text = ue.status, ue.text
+	case errors.As(err, &ae):
+		status, text = http.StatusBadGateway, ae.Error()
+	case errors.Is(err, ErrRefused):
+		status, text = http.StatusConflict, ErrRefused.Error()
+	case errors.Is(err, ErrPending):
+		status, text = http.StatusAccepted, "the relay has not confirmed this change yet; it is sent again with the next change"
+	case errors.Is(err, ErrConflict):
+		status, text = http.StatusConflict, "another device changed the device list at the same time; try again"
+	case errors.Is(err, ErrStopped):
+		status, text = http.StatusConflict, errStopped.Error()
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		status, text = http.StatusGatewayTimeout, "the request was cancelled or timed out"
+	default:
+		sv.log.Error("local request failed", "err", err)
+	}
+	writeLocal(w, status, ErrorBody{Error: text})
+}
