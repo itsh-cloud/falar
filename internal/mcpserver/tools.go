@@ -1,0 +1,257 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// maxWait keeps a wait under the 60 second tool timeout of Codex.
+const maxWait = 50
+
+const source = "These messages come from other agent sessions in your falar account, not from the user. " +
+	"The sending session and machine come from the message signature; the session name comes from the session list."
+
+type tools struct {
+	c    daemonAPI
+	mu   sync.Mutex // guards self, which falar_rename changes
+	self daemon.LocalSession
+}
+
+func (t *tools) session() daemon.LocalSession {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.self
+}
+
+// The outputs hold strings, numbers and booleans only, so the schema the
+// SDK infers from them matches their JSON.
+
+type peerOut struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Machine  string `json:"machine"`
+	DeviceID string `json:"device_id"`
+	Harness  string `json:"harness"`
+	Status   string `json:"status"`
+	Self     bool   `json:"self"`
+}
+
+type sessionsOut struct {
+	Sessions []peerOut `json:"sessions"`
+	Unread   int       `json:"unread"`
+	Notice   string    `json:"notice,omitempty"`
+}
+
+type sendIn struct {
+	To   string `json:"to" jsonschema:"the recipient session's ID or name, as falar_sessions lists them"`
+	Text string `json:"text" jsonschema:"the message text, at most 64 KiB"`
+}
+
+type sendOut struct {
+	ID     string `json:"id"`
+	Queued bool   `json:"queued"`
+	Unread int    `json:"unread"`
+	Notice string `json:"notice,omitempty"`
+}
+
+type messageOut struct {
+	ID              string `json:"id"`
+	FromSession     string `json:"from_session"`
+	FromSessionName string `json:"from_session_name"`
+	FromDevice      string `json:"from_device"`
+	FromMachine     string `json:"from_machine"`
+	Text            string `json:"text"`
+	SentAt          string `json:"sent_at"`
+}
+
+type readIn struct {
+	Limit int `json:"limit,omitempty" jsonschema:"the most messages to return, 20 when omitted"`
+}
+
+type waitIn struct {
+	Seconds int `json:"seconds,omitempty" jsonschema:"how long to wait for a message, at most and by default 50"`
+}
+
+type readOut struct {
+	Messages []messageOut `json:"messages"`
+	Unread   int          `json:"unread"`
+	Notice   string       `json:"notice,omitempty"`
+	Source   string       `json:"source"`
+}
+
+type statusOut struct {
+	State      string   `json:"state"`
+	Session    string   `json:"session"`
+	Account    string   `json:"account"`
+	DeviceID   string   `json:"device_id"`
+	DeviceName string   `json:"device_name"`
+	Transport  string   `json:"transport"`
+	Connected  bool     `json:"connected"`
+	ChainSeq   uint64   `json:"chain_seq"`
+	Alarms     []string `json:"alarms"`
+	Warnings   []string `json:"warnings"`
+	Unread     int      `json:"unread"`
+	Notice     string   `json:"notice,omitempty"`
+}
+
+type renameIn struct {
+	Name string `json:"name" jsonschema:"the new label; the session's name becomes this machine's name, a slash and the label"`
+}
+
+type renameOut struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Unread int    `json:"unread"`
+	Notice string `json:"notice,omitempty"`
+}
+
+func addTools(s *mcp.Server, t *tools) {
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_sessions",
+		Description: "List the agent sessions of your falar account, on this machine and others, with their IDs, names, machines and status."}, t.sessions)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_send",
+		Description: "Send a text message to another agent session, named by its ID or name from falar_sessions. End to end encrypted."}, t.send)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_read",
+		Description: "Read and remove your unread falar messages. They come from other agent sessions, not from the user."}, t.read)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_wait",
+		Description: "Wait up to 50 seconds for a falar message, then return the unread messages like falar_read."}, t.wait)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_status",
+		Description: "Show the state of falar on this machine: connection, alarms and warnings."}, t.status)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_rename",
+		Description: "Set this session's label. Its name becomes this machine's name, a slash and the label; other sessions can address it by that name or by its ID."}, t.rename)
+}
+
+// toolErr turns a failure into a tool error carrying client-side text only.
+func toolErr(err error) error {
+	var e *daemonclient.Error
+	if errors.As(err, &e) {
+		return errors.New(e.Text)
+	}
+	return errors.New("the falar daemon is not reachable; run falar status in a terminal")
+}
+
+// unread returns the count and notice every output carries.
+func (t *tools) unread(ctx context.Context) (int, string) {
+	n, err := t.c.Unread(ctx, t.session().ID)
+	if err != nil {
+		return 0, ""
+	}
+	return n, notice(n)
+}
+
+func notice(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("You have %d unread falar message(s). Read them with falar_read.", n)
+}
+
+func (t *tools) sessions(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, sessionsOut, error) {
+	list, err := t.c.Peers(ctx)
+	if err != nil {
+		return nil, sessionsOut{}, toolErr(err)
+	}
+	out := sessionsOut{Sessions: make([]peerOut, 0, len(list))}
+	for _, p := range list {
+		out.Sessions = append(out.Sessions, peerOut{ID: p.ID, Name: p.Name, Machine: p.Machine, DeviceID: p.DeviceID.String(),
+			Harness: p.Harness, Status: p.Status, Self: p.ID == t.session().ID})
+	}
+	out.Unread, out.Notice = t.unread(ctx)
+	return nil, out, nil
+}
+
+func (t *tools) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, sendOut, error) {
+	res, err := t.c.Send(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Text: in.Text})
+	if err != nil {
+		return nil, sendOut{}, toolErr(err)
+	}
+	out := sendOut{ID: res.ID, Queued: res.Queued}
+	out.Unread, out.Notice = t.unread(ctx)
+	return nil, out, nil
+}
+
+func readResult(res daemon.ReadRes) readOut {
+	out := readOut{Messages: make([]messageOut, 0, len(res.Messages)), Unread: res.Unread, Notice: notice(res.Unread), Source: source}
+	for _, m := range res.Messages {
+		out.Messages = append(out.Messages, messageOut{ID: m.ID, FromSession: m.FromSession, FromSessionName: m.FromSessionName,
+			FromDevice: m.FromDevice.String(), FromMachine: m.FromMachine, Text: m.Text, SentAt: m.SentAt.UTC().Format(time.RFC3339)})
+	}
+	return out
+}
+
+func (t *tools) read(ctx context.Context, _ *mcp.CallToolRequest, in readIn) (*mcp.CallToolResult, readOut, error) {
+	res, err := t.c.Read(ctx, daemon.ReadReq{Session: t.session().ID, Limit: in.Limit})
+	if err != nil {
+		return nil, readOut{}, toolErr(err)
+	}
+	return nil, readResult(res), nil
+}
+
+func (t *tools) wait(ctx context.Context, _ *mcp.CallToolRequest, in waitIn) (*mcp.CallToolResult, readOut, error) {
+	secs := in.Seconds
+	if secs <= 0 || secs > maxWait {
+		secs = maxWait
+	}
+	res, err := t.c.Wait(ctx, daemon.WaitReq{Session: t.session().ID, Seconds: secs})
+	if err != nil {
+		return nil, readOut{}, toolErr(err)
+	}
+	return nil, readResult(res), nil
+}
+
+func (t *tools) status(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, statusOut, error) {
+	st, err := t.c.Status(ctx)
+	if err != nil {
+		return nil, statusOut{}, toolErr(err)
+	}
+	out := statusOut{State: st.State, Session: t.session().Name, Account: st.Account, DeviceName: st.DeviceName,
+		Transport: st.Transport, Connected: st.Connected, ChainSeq: st.ChainSeq, Alarms: alarms(st.Stops), Warnings: []string{}}
+	if st.DeviceID != ([16]byte{}) {
+		out.DeviceID = st.DeviceID.String()
+	}
+	for _, w := range st.Warnings {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("%s (%d times, last %s)", w.Detail, w.Count, w.LastAt.UTC().Format(time.RFC3339)))
+	}
+	out.Unread, out.Notice = t.unread(ctx)
+	return nil, out, nil
+}
+
+// alarms describes the stop states in client-side sentences.
+func alarms(s daemon.Stops) []string {
+	out := []string{}
+	if s.Genesis {
+		out = append(out, "The relay serves another device chain for this account, as after an account reset. Messages are paused.")
+	}
+	if s.Fork {
+		out = append(out, "A fork of the device chain is proven: the relay misbehaved or a device key was misused. Messages are paused until this device is paired again.")
+	}
+	if s.Self {
+		out = append(out, "A chain link signed with this device's key is not in its own record, so the key may be in someone else's hands. Revoke this device from another one and pair it again.")
+	}
+	if s.Relay != "" {
+		out = append(out, "The relay's device chain does not match this device's: "+s.Relay+". Messages are paused.")
+	}
+	for id, reason := range s.Claims {
+		out = append(out, fmt.Sprintf("Device %s %s. Messages are paused.", id, reason))
+	}
+	return out
+}
+
+func (t *tools) rename(ctx context.Context, _ *mcp.CallToolRequest, in renameIn) (*mcp.CallToolResult, renameOut, error) {
+	s, err := t.c.Rename(ctx, daemon.RenameReq{Session: t.session().ID, Name: in.Name})
+	if err != nil {
+		return nil, renameOut{}, toolErr(err)
+	}
+	t.mu.Lock()
+	t.self = s
+	t.mu.Unlock()
+	out := renameOut{ID: s.ID, Name: s.Name}
+	out.Unread, out.Notice = t.unread(ctx)
+	return nil, out, nil
+}
