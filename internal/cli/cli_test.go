@@ -1,0 +1,833 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/paths"
+	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
+)
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+type fakeAdmin struct {
+	mu        sync.Mutex
+	pairings  []api.PairingSummary
+	approving daemon.Approving
+	approved  []string
+	confirmed []string
+	aborted   []string
+	devices   []daemon.DeviceInfo
+	abortErr  error
+}
+
+func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }
+func (f *fakeAdmin) Pairings(context.Context) ([]api.PairingSummary, error) {
+	return f.pairings, nil
+}
+func (f *fakeAdmin) Approve(_ context.Context, id string) (daemon.Approving, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.approved = append(f.approved, id)
+	return f.approving, nil
+}
+func (f *fakeAdmin) Confirm(_ context.Context, id string) (daemon.Approved, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.confirmed = append(f.confirmed, id)
+	return daemon.Approved{DeviceID: f.approving.JoinerID}, nil
+}
+func (f *fakeAdmin) Abort(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.aborted = append(f.aborted, id)
+	return f.abortErr
+}
+func (f *fakeAdmin) Revoke(context.Context, devicekey.ID) (daemon.Revoked, error) {
+	return daemon.Revoked{Seq: 4}, nil
+}
+
+type fakeDaemon struct {
+	st    daemon.Status
+	err   error
+	peers []daemon.Peer
+}
+
+func (f *fakeDaemon) Status(context.Context) (daemon.Status, error) { return f.st, f.err }
+func (f *fakeDaemon) Peers(context.Context) ([]daemon.Peer, error)  { return f.peers, nil }
+
+type harness struct {
+	daemon *fakeDaemon
+	t      *testing.T
+	relay  *cliRelay
+	dirs   paths.Dirs
+	env    map[string]string
+	starts int
+	admin  *fakeAdmin
+}
+
+func newHarness(t *testing.T, r *cliRelay) *harness {
+	t.Helper()
+	base := t.TempDir()
+	d := paths.Dirs{Data: filepath.Join(base, "data"), Config: filepath.Join(base, "config"), Runtime: filepath.Join(base, "run")}
+	for _, dir := range []string{d.Data, d.Config, d.Runtime} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &harness{t: t, relay: r, dirs: d, env: map[string]string{}, admin: &fakeAdmin{}}
+	if r != nil {
+		h.env["FALAR_RELAY"] = r.srv.URL
+		h.env["FALAR_GITHUB_URL"] = r.github.URL
+	}
+	return h
+}
+
+func (h *harness) run(stdin io.Reader, args ...string) (int, string) {
+	h.t.Helper()
+	return h.runCtx(context.Background(), stdin, args...)
+}
+
+func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (int, string) {
+	h.t.Helper()
+	out := &syncBuf{}
+	if stdin == nil {
+		stdin = strings.NewReader("")
+	}
+	c := &CLI{
+		In: stdin, Out: out, Err: out, Dirs: h.dirs,
+		Getenv:      func(k string) string { return h.env[k] },
+		HTTP:        &http.Client{},
+		Hostname:    func() (string, error) { return "host", nil },
+		StartDaemon: func() error { h.starts++; return nil },
+		Admin:       func() (adminAPI, error) { return h.admin, nil },
+		Daemon:      func() (daemonAPI, error) { return h.daemon, nil },
+	}
+	code := c.Run(ctx, args)
+	return code, out.String()
+}
+
+func (h *harness) store() *store.Store {
+	h.t.Helper()
+	s, err := store.Open(h.dirs.StateDB())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func (h *harness) pinned() bool {
+	h.t.Helper()
+	s, err := store.Open(h.dirs.StateDB())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	_, ok, err := s.Pin()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return ok
+}
+
+var recoveryLine = regexp.MustCompile(`(?m)^Recovery string: (\S.*)$`)
+
+func TestLoginGitHubFirstDeviceCreatesGenesis(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "WDJB-MJHT") || !strings.Contains(out, "https://github.com/login/device") {
+		t.Fatalf("no device flow instructions:\n%s", out)
+	}
+	m := recoveryLine.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no recovery string:\n%s", out)
+	}
+	seed, err := devicekey.ParseRecoveryString(m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := r.state.Clone()
+	devs := st.Devices()
+	if len(devs) != 2 || devs[0].Name != "laptop" || devs[1].ID != devicekey.NewSigner(seed).ID() {
+		t.Fatalf("chain devices %+v", devs)
+	}
+	if !h.pinned() || h.starts != 1 {
+		t.Fatalf("pinned %v, daemon starts %d", h.pinned(), h.starts)
+	}
+	creds, err := paths.LoadCredentials(h.dirs)
+	if err != nil || creds.Relay != r.srv.URL || creds.DeviceID != devs[0].ID || creds.Account != r.account {
+		t.Fatalf("credentials %+v %v", creds, err)
+	}
+}
+
+func TestLoginEmail(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	code, out := h.run(strings.NewReader("31415926\n\n"), "login", "--email", "a@example.org", "--name", "laptop")
+	if code != 0 || !h.pinned() {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "WDJB") || strings.Contains(out, "31415926") {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
+func TestLoginRefusesWhenPinned(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 0 {
+		t.Fatalf("first login: %d\n%s", code, out)
+	}
+	code, out := h.run(nil, "login")
+	if code != 1 || !strings.Contains(out, "already set up") {
+		t.Fatalf("second login: %d\n%s", code, out)
+	}
+	if r.loginCount() != 1 {
+		t.Fatal("the second login reached the relay")
+	}
+}
+
+// joinerInput answers the code prompt once the approver knows the SAS.
+func joinerInput(r *cliRelay, by *devicekey.Signer, lines func(sas string) (input, typed string)) io.Reader {
+	pr, pw := io.Pipe()
+	r.approveAs(by, func(sas string) string {
+		in, typed := lines(sas)
+		go func() { _, _ = io.WriteString(pw, in) }()
+		return typed
+	})
+	return pr
+}
+
+func wrong(sas string) string {
+	b := []byte(sas)
+	b[0] = '0' + (b[0]-'0'+1)%10
+	return string(b)
+}
+
+func TestLoginResumesAfterFailedPairing(t *testing.T) {
+	r := newCLIRelay(t)
+	first := newSigner(t)
+	r.seed(first)
+	h := newHarness(t, r)
+	in := joinerInput(r, first, func(sas string) (string, string) { return wrong(sas) + "\n", wrong(sas) })
+	code, out := h.run(in, "login", "--name", "laptop")
+	if code != 1 || h.pinned() {
+		t.Fatalf("first attempt: %d\n%s", code, out)
+	}
+	in = joinerInput(r, first, func(sas string) (string, string) { return sas + "\n", sas })
+	code, out = h.run(in, "login", "--name", "laptop")
+	if code != 0 || !h.pinned() {
+		t.Fatalf("second attempt: %d\n%s", code, out)
+	}
+	if r.loginCount() != 1 {
+		t.Fatalf("logged in %d times; the stored token was not reused", r.loginCount())
+	}
+	if st := r.state.Clone(); len(st.Devices()) != 3 {
+		t.Fatal("the joiner is not in the chain")
+	}
+}
+
+func TestLoginResumesAfterLostGenesisAnswer(t *testing.T) {
+	for _, fault := range []appendFault{appendFails, appendLosesAnswer} {
+		r := newCLIRelay(t)
+		h := newHarness(t, r)
+		r.faults = []appendFault{fault}
+		code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+		if code != 1 || h.pinned() {
+			t.Fatalf("fault %d, first run: %d\n%s", fault, code, out)
+		}
+		code, out = h.run(nil, "login", "--name", "laptop")
+		if code != 0 || !h.pinned() {
+			t.Fatalf("fault %d, second run: %d\n%s", fault, code, out)
+		}
+		if len(r.appended) != 2 || !bytes.Equal(r.appended[0], r.appended[1]) {
+			t.Fatalf("fault %d: the genesis was not resent identically", fault)
+		}
+		if strings.Contains(out, "Recovery string") || r.loginCount() != 1 {
+			t.Fatalf("fault %d: the second run started over:\n%s", fault, out)
+		}
+	}
+}
+
+func TestLoginGenesisLostRaceJoins(t *testing.T) {
+	r := newCLIRelay(t)
+	other := newSigner(t)
+	r.before = func(r *cliRelay) {
+		r.mu.Unlock()
+		r.seed(other)
+		r.mu.Lock()
+	}
+	h := newHarness(t, r)
+	in := io.MultiReader(strings.NewReader("\n"), joinerInput(r, other, func(sas string) (string, string) { return sas + "\n", sas }))
+	code, out := h.run(in, "login", "--name", "laptop")
+	if code != 0 || !h.pinned() || !strings.Contains(out, "This device: ") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	s := h.store()
+	if _, _, ok, _ := s.PendingOwnLink(); ok {
+		t.Fatal("the lost genesis is still pending")
+	}
+	links, _ := s.Links()
+	if len(links) != 2 || links[0].Hash() != r.links[0].Hash() {
+		t.Fatal("the device did not take the winning chain")
+	}
+}
+
+func TestLoginCredentialsOfOtherDeviceIgnored(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	if err := paths.SaveCredentials(h.dirs, paths.Credentials{Relay: r.srv.URL, Account: r.account, DeviceID: devicekey.ID{9},
+		DeviceToken: "fdt_" + strings.Repeat("A", 43)}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+	if code != 0 || r.loginCount() != 1 {
+		t.Fatalf("exit %d, %d logins:\n%s", code, r.loginCount(), out)
+	}
+	if c, _ := paths.LoadCredentials(h.dirs); c.DeviceID == (devicekey.ID{9}) {
+		t.Fatal("the other device's credentials were kept")
+	}
+}
+
+func TestJoinerAbortsOnWrongCode(t *testing.T) {
+	r := newCLIRelay(t)
+	first := newSigner(t)
+	r.seed(first)
+	h := newHarness(t, r)
+	in := joinerInput(r, first, func(sas string) (string, string) { return wrong(sas) + "\n", wrong(sas) })
+	code, out := h.run(in, "login", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "does not match") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if _, st := r.pairingWith(api.PairingAborted); st.State != api.PairingAborted {
+		t.Fatal("the pairing was not aborted")
+	}
+}
+
+func TestJoinerRepromptsNonDigitCode(t *testing.T) {
+	r := newCLIRelay(t)
+	first := newSigner(t)
+	r.seed(first)
+	h := newHarness(t, r)
+	in := joinerInput(r, first, func(sas string) (string, string) { return "12345\n12a456\n " + sas + "\n" + sas + "\n", sas })
+	code, out := h.run(in, "login", "--name", "laptop")
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if n := strings.Count(out, "Enter the 6-digit code shown on the approving device:"); n != 4 {
+		t.Fatalf("prompted %d times:\n%s", n, out)
+	}
+}
+
+func TestRelayMismatchRefused(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	if err := paths.SaveCredentials(h.dirs, paths.Credentials{Relay: r.srv.URL, Account: r.account, DeviceID: devicekey.ID{9}, DeviceToken: "fdt_" + strings.Repeat("A", 43)}); err != nil {
+		t.Fatal(err)
+	}
+	h.env["FALAR_RELAY"] = "https://relay.example"
+	if code, out := h.run(nil, "login"); code != 1 || !strings.Contains(out, "relay") {
+		t.Fatalf("FALAR_RELAY: %d\n%s", code, out)
+	}
+	delete(h.env, "FALAR_RELAY")
+	if code, out := h.run(nil, "login", "--relay", "https://relay.example"); code != 1 || !strings.Contains(out, "relay") {
+		t.Fatalf("--relay: %d\n%s", code, out)
+	}
+	if r.loginCount() != 0 {
+		t.Fatal("a login reached the relay")
+	}
+}
+
+func TestNoSecretsInCLIOutputExceptRecoveryOnce(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	m := recoveryLine.FindStringSubmatch(out)
+	if m == nil || strings.Count(out, m[1]) != 1 {
+		t.Fatalf("the recovery string is not shown exactly once:\n%s", out)
+	}
+	creds, err := paths.LoadCredentials(h.dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{githubToken, creds.DeviceToken} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("output holds a secret:\n%s", out)
+		}
+	}
+}
+
+func TestLoginRejectsMalformedLoginResult(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*api.LoginResult)
+		want   string
+	}{
+		{"bad account", func(r *api.LoginResult) { r.Account = "acct\x1b[2J" }, "account"},
+		{"foreign device ID", func(r *api.LoginResult) { r.DeviceID = devicekey.ID{9} }, "another device"},
+		{"bad token", func(r *api.LoginResult) { r.DeviceToken = "token\nwith a line break" }, "token"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newCLIRelay(t)
+			r.answer = c.change
+			h := newHarness(t, r)
+			code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+			if code != 1 || !strings.Contains(out, c.want) {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+			if strings.Contains(out, "\x1b") || strings.Contains(out, "line break") {
+				t.Fatalf("relay text reached the output:\n%s", out)
+			}
+			if _, err := paths.LoadCredentials(h.dirs); !errors.Is(err, paths.ErrNoCredentials) {
+				t.Fatalf("credentials were saved: %v", err)
+			}
+			if v, ok, _ := h.store().GetMeta(metaHasChain); ok {
+				t.Fatalf("login state was saved: %q", v)
+			}
+		})
+	}
+}
+
+func TestStoredCredentialsValidated(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 0 {
+		t.Fatalf("login: %d\n%s", code, out)
+	}
+	creds, err := paths.LoadCredentials(h.dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []paths.Credentials{
+		{Relay: creds.Relay, Account: "x\x1b", DeviceID: creds.DeviceID, DeviceToken: creds.DeviceToken},
+		{Relay: creds.Relay, Account: creds.Account, DeviceID: creds.DeviceID, DeviceToken: "fdt_short"},
+	} {
+		if err := paths.SaveCredentials(h.dirs, bad); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := paths.LoadCredentials(h.dirs); !errors.Is(err, paths.ErrBadCredentials) {
+			t.Fatalf("%+v loaded: %v", bad, err)
+		}
+	}
+}
+
+func TestCLIEscapesRelayStrings(t *testing.T) {
+	h := newHarness(t, nil)
+	h.daemon = &fakeDaemon{st: daemon.Status{State: daemon.StateRunning, Account: "acct\x1b[31m", DeviceName: "laptop",
+		Stops: daemon.Stops{Relay: "reason\x07"}}}
+	code, out := h.run(nil, "status")
+	if code != 0 || strings.ContainsAny(out, "\x1b\x07") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+	h.daemon.peers = []daemon.Peer{{ID: "id\x1b", Name: "n", Machine: "m", Status: "active\x1b", Harness: "codex"}}
+	if code, out := h.run(nil, "sessions"); code != 0 || strings.Contains(out, "\x1b") {
+		t.Fatalf("sessions: exit %d, output %q", code, out)
+	}
+	h.admin.devices = []daemon.DeviceInfo{{Name: "laptop", Kind: "full\x1b[2J"}}
+	if code, out := h.run(nil, "devices"); code != 0 || strings.Contains(out, "\x1b") {
+		t.Fatalf("devices: exit %d, output %q", code, out)
+	}
+	h.daemon.err = errors.New("relay said \x1b[2J")
+	if code, out := h.run(nil, "status"); code != 1 || strings.Contains(out, "\x1b") {
+		t.Fatalf("error: exit %d, output %q", code, out)
+	}
+}
+
+func approveSetup(t *testing.T, n int) *harness {
+	t.Helper()
+	h := newHarness(t, nil)
+	for i := range n {
+		h.admin.pairings = append(h.admin.pairings, api.PairingSummary{ID: randHex(16), JoinerDevice: devicekey.ID{byte(i + 1)},
+			State: api.PairingCommitted})
+	}
+	h.admin.approving = daemon.Approving{SAS: "482913", JoinerName: "delta", JoinerID: h.admin.pairings[n-1].JoinerDevice}
+	return h
+}
+
+func TestApproveRequiresIDWhenSeveralPending(t *testing.T) {
+	h := approveSetup(t, 2)
+	code, out := h.run(strings.NewReader("y\n"), "devices", "approve")
+	if code != 2 || len(h.admin.approved) != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	for _, p := range h.admin.pairings {
+		if !strings.Contains(out, p.JoinerDevice.String()) {
+			t.Fatalf("the pending devices are not listed:\n%s", out)
+		}
+	}
+	second := h.admin.pairings[1]
+	code, out = h.run(strings.NewReader("y\n"), "devices", "approve", second.JoinerDevice.String())
+	if code != 0 || len(h.admin.approved) != 1 || h.admin.approved[0] != second.ID || len(h.admin.confirmed) != 1 {
+		t.Fatalf("exit %d, approved %v:\n%s", code, h.admin.approved, out)
+	}
+}
+
+func TestLoginInterruptedAfterGenesisResumes(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	interrupt := true
+	pinnedHook = func() error {
+		if interrupt {
+			interrupt = false
+			return errors.New("interrupted")
+		}
+		return nil
+	}
+	t.Cleanup(func() { pinnedHook = func() error { return nil } })
+	if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 1 {
+		t.Fatalf("interrupted login: %d\n%s", code, out)
+	}
+	code, out := h.run(nil, "login")
+	if code != 0 || strings.Contains(out, "Recovery string") {
+		t.Fatalf("resumed login: %d\n%s", code, out)
+	}
+	r.mu.Lock()
+	links := len(r.links)
+	r.mu.Unlock()
+	if links != 1 {
+		t.Fatalf("the relay holds %d links", links)
+	}
+	if _, _, pending, err := h.store().PendingOwnLink(); err != nil || pending {
+		t.Fatalf("the genesis is still pending: %v", err)
+	}
+}
+
+func TestLoginPinnedDeviceTokenRefused(t *testing.T) {
+	setup := func(t *testing.T) (*cliRelay, *harness, paths.Credentials) {
+		r := newCLIRelay(t)
+		h := newHarness(t, r)
+		if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 0 {
+			t.Fatalf("first login: %d\n%s", code, out)
+		}
+		creds, err := paths.LoadCredentials(h.dirs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.mu.Lock()
+		clear(r.tokens)
+		r.mu.Unlock()
+		return r, h, creds
+	}
+	t.Run("token refused", func(t *testing.T) {
+		r, h, old := setup(t)
+		code, out := h.run(nil, "login")
+		if code != 0 || r.loginCount() != 2 || strings.Contains(out, "Recovery string") {
+			t.Fatalf("exit %d, %d logins:\n%s", code, r.loginCount(), out)
+		}
+		creds, err := paths.LoadCredentials(h.dirs)
+		if err != nil || creds.DeviceID != old.DeviceID || creds.DeviceToken == old.DeviceToken {
+			t.Fatalf("credentials %v: same device %v, new token %v", err, creds.DeviceID == old.DeviceID, creds.DeviceToken != old.DeviceToken)
+		}
+		if !h.pinned() {
+			t.Fatal("the pin was lost")
+		}
+	})
+	t.Run("login refused", func(t *testing.T) {
+		r, h, old := setup(t)
+		r.mu.Lock()
+		r.refuse = api.CodeForbidden
+		r.mu.Unlock()
+		if code, out := h.run(nil, "login"); code != 1 || !strings.Contains(out, "refused this device's login") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		if creds, err := paths.LoadCredentials(h.dirs); err != nil || creds != old {
+			t.Fatalf("credentials changed: %v", err)
+		}
+	})
+}
+
+// pinnedNoToken logs a device in, then makes the relay refuse its token.
+func pinnedNoToken(t *testing.T) (*cliRelay, *harness, paths.Credentials) {
+	t.Helper()
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 0 {
+		t.Fatalf("first login: %d\n%s", code, out)
+	}
+	creds, err := paths.LoadCredentials(h.dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	clear(r.tokens)
+	r.mu.Unlock()
+	return r, h, creds
+}
+
+func TestReloginOtherAccountRefused(t *testing.T) {
+	r, h, old := pinnedNoToken(t)
+	r.mu.Lock()
+	r.answer = func(res *api.LoginResult) { res.Account = randHex(16) }
+	r.mu.Unlock()
+	if code, out := h.run(nil, "login"); code != 1 || !strings.Contains(out, "another account") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if creds, err := paths.LoadCredentials(h.dirs); err != nil || creds != old {
+		t.Fatalf("credentials changed: %v", err)
+	}
+}
+
+func TestPinnedLoginNeedsRelay(t *testing.T) {
+	r, h, _ := pinnedNoToken(t)
+	if err := os.Remove(h.dirs.CredentialsFile()); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := json.Marshal(paths.Config{Relay: r.srv.URL})
+	if err := os.WriteFile(h.dirs.ConfigFile(), cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delete(h.env, "FALAR_RELAY")
+	if code, out := h.run(nil, "login"); code != 1 || !strings.Contains(out, "--relay") || r.loginCount() != 1 {
+		t.Fatalf("without a named relay: exit %d, %d logins:\n%s", code, r.loginCount(), out)
+	}
+	if code, out := h.run(nil, "login", "--relay", r.srv.URL); code != 0 || r.loginCount() != 2 {
+		t.Fatalf("with --relay: exit %d:\n%s", code, out)
+	}
+}
+
+func TestPinnedLoginRebindsMismatchedAccount(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 0 {
+		t.Fatalf("first login: %d\n%s", code, out)
+	}
+	creds, err := paths.LoadCredentials(h.dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds.Account = randHex(16)
+	if err := paths.SaveCredentials(h.dirs, creds); err != nil {
+		t.Fatal(err)
+	}
+	starts := h.starts
+	code, out := h.run(nil, "login")
+	if code != 0 || r.loginCount() != 2 || h.starts != starts+1 {
+		t.Fatalf("exit %d, %d logins, %d daemon starts:\n%s", code, r.loginCount(), h.starts-starts, out)
+	}
+	if got, err := paths.LoadCredentials(h.dirs); err != nil || got.Account != r.account {
+		t.Fatalf("stored account %q, want the chain's: %v", got.Account, err)
+	}
+}
+
+func TestJoinRefusesGrantForOtherAccount(t *testing.T) {
+	r := newCLIRelay(t)
+	first := newSigner(t)
+	r.seed(first)
+	r.mu.Lock()
+	r.answer = func(res *api.LoginResult) { res.Account = randHex(16) }
+	r.mu.Unlock()
+	h := newHarness(t, r)
+	in := joinerInput(r, first, func(sas string) (string, string) { return sas + "\n", sas })
+	code, out := h.run(in, "login", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "grant is for another account") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if h.pinned() {
+		t.Fatal("the other account's chain was pinned")
+	}
+}
+
+func TestLoginForbiddenWording(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 0 {
+		t.Fatalf("first login: %d\n%s", code, out)
+	}
+	r.mu.Lock()
+	clear(r.tokens)
+	r.refuse = api.CodeForbidden
+	r.mu.Unlock()
+	code, out := h.run(nil, "login")
+	if code != 1 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	lower := strings.ToLower(out)
+	for _, bad := range []string{"was removed from", "remove falar", "remove the", "delete"} {
+		if strings.Contains(lower, bad) {
+			t.Errorf("states %q:\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{"falar devices", "move falar's data directory", "aside", "another account"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("does not say %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestPromptInterrupted(t *testing.T) {
+	t.Run("recovery string", func(t *testing.T) {
+		r := newCLIRelay(t)
+		h := newHarness(t, r)
+		pr, _ := io.Pipe()
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		code, out := h.runCtx(ctx, pr, "login", "--name", "laptop")
+		if code != 130 || !strings.Contains(out, "Press Enter") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+	})
+	t.Run("code re-prompt", func(t *testing.T) {
+		r := newCLIRelay(t)
+		first := newSigner(t)
+		r.seed(first)
+		h := newHarness(t, r)
+		in := joinerInput(r, first, func(sas string) (string, string) { return "12a\n", sas })
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		code, out := h.runCtx(ctx, in, "login", "--name", "laptop")
+		if code != 130 || strings.Count(out, codePrompt) != 2 {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+	})
+}
+
+func TestJoinerOfferPhaseCap(t *testing.T) {
+	r := newCLIRelay(t)
+	first := newSigner(t)
+	r.seed(first)
+	r.mu.Lock()
+	r.slot, r.padOffer = 3*time.Second, true
+	r.mu.Unlock()
+	r.approveAs(first, func(sas string) string { return sas })
+	h := newHarness(t, r)
+	code, out := h.run(nil, "login", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "expired") || strings.Contains(out, codePrompt) {
+		t.Fatalf("an offer read past the pre-reveal cap was taken: exit %d:\n%s", code, out)
+	}
+}
+
+func TestJoinerReadsPaced(t *testing.T) {
+	r := newCLIRelay(t)
+	r.seed(newSigner(t))
+	r.mu.Lock()
+	r.slot, r.readNow = 3*time.Second, true
+	r.mu.Unlock()
+	h := newHarness(t, r)
+	if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 1 || !strings.Contains(out, "expired") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	r.mu.Lock()
+	reads := r.reads
+	r.mu.Unlock()
+	if reads > 5 {
+		t.Fatalf("%d pairing reads in a 3-second slot", reads)
+	}
+	end := time.Now().Add(2 * time.Hour)
+	if got := slotEnd(end, time.Now()); got.After(time.Now().Add(maxSlot)) {
+		t.Fatalf("slot ends %v", got)
+	}
+}
+
+func TestCLIErrorsEscaped(t *testing.T) {
+	h := approveSetup(t, 1)
+	h.admin.abortErr = errors.New("abort failed \x1b[2J\x1b]0;title\x07")
+	code, out := h.run(strings.NewReader("n\n"), "devices", "approve")
+	if code != 1 || !strings.Contains(out, "could not be aborted") || strings.ContainsAny(out, "\x1b\x07") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+}
+
+func TestApproveDisplayOrder(t *testing.T) {
+	h := approveSetup(t, 1)
+	code, out := h.run(strings.NewReader("y\n"), "devices", "approve")
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	lines := strings.Split(out, "\n")
+	idx := func(prefix string) int {
+		for i, l := range lines {
+			if strings.HasPrefix(l, prefix) {
+				return i
+			}
+		}
+		t.Fatalf("no line %q:\n%s", prefix, out)
+		return -1
+	}
+	code6, name, id, ask := idx("Code: 482913"), idx("Device name: \"\u2068delta\u2069\""), idx("Device ID: "+h.admin.approving.JoinerID.String()), idx("Has the new device accepted the code? [y/N]")
+	if lines[code6] != "Code: 482913" || code6 >= name || name >= id || id >= ask {
+		t.Fatalf("order code %d, name %d, id %d, question %d:\n%s", code6, name, id, ask, out)
+	}
+}
+
+func TestApproveAbortsOnNo(t *testing.T) {
+	for _, answer := range []string{"n\n", "yes please\n", ""} {
+		h := approveSetup(t, 1)
+		code, out := h.run(strings.NewReader(answer), "devices", "approve")
+		if code != 1 || len(h.admin.confirmed) != 0 || len(h.admin.aborted) != 1 {
+			t.Fatalf("answer %q: exit %d, confirmed %v, aborted %v:\n%s", answer, code, h.admin.confirmed, h.admin.aborted, out)
+		}
+	}
+}
+
+func TestNameCombiningMarksCapped(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain":                     "plain",
+		"e\u0301\u0302":             "e\u0301\u0302",
+		"e\u0301\u0302\u0303\u0304": `e` + "\u0301\u0302" + `\u{303}\u{304}`,
+		"a\u202eb":                  `a\u{202e}b`,
+		"tab\there":                 `tab\u{9}here`,
+		"\u0301start":               "\u0301start",
+	} {
+		if got := escape(in); got != want {
+			t.Errorf("escape(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestUsageExit2(t *testing.T) {
+	h := newHarness(t, nil)
+	for _, args := range [][]string{nil, {"bogus"}, {"login", "--bogus"}, {"login", "extra"}, {"devices", "approve", "a", "b"}, {"devices", "frob"}, {"status", "x"}} {
+		if code, out := h.run(nil, args...); code != 2 {
+			t.Errorf("%q: exit %d:\n%s", args, code, out)
+		}
+	}
+	if code, out := h.run(nil, "version"); code != 0 || out == "" {
+		t.Fatalf("version: %d %q", code, out)
+	}
+}
+
+func newSigner(t *testing.T) *devicekey.Signer {
+	t.Helper()
+	seed, err := devicekey.NewSeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return devicekey.NewSigner(seed)
+}
