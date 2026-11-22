@@ -187,7 +187,36 @@ func sealGrant(signer *devicekey.Signer, to devicekey.EncPublic, tr [32]byte, pl
 	if err != nil {
 		return Grant{}, fmt.Errorf("pairing: seal grant: %w", err)
 	}
-	return Grant{Sealed: sealed, Sig: signer.Sign(grantSigDomain, append(tr[:], sealed...))}, nil
+	return Grant{Sealed: sealed, Sig: signer.Sign(grantSigDomain, grantSigInput(tr, sealed))}, nil
+}
+
+// grantSigInput is T || sealed; Sign adds the domain.
+func grantSigInput(tr [32]byte, sealed []byte) []byte {
+	return append(tr[:], sealed...)
+}
+
+// checkGrantSig checks the size of g.Sealed and then the approver's
+// signature over T || sealed.
+func checkGrantSig(approver ed25519.PublicKey, tr [32]byte, g Grant) error {
+	if len(g.Sealed) > MaxGrant+sealOverhead {
+		return fmt.Errorf("sealed grant is %d bytes", len(g.Sealed))
+	}
+	if !devicekey.Verify(approver, grantSigDomain, grantSigInput(tr, g.Sealed), g.Sig) {
+		return errors.New("signature does not verify under the approver's key")
+	}
+	return nil
+}
+
+// VerifyGrantSig recomputes the transcript T from the pairing messages and
+// checks the grant's size and signature under the offer's approver key, as
+// the joiner does before opening it. It lets a relay, which cannot open the
+// grant, refuse one the joiner would reject at that check. Any failure is
+// ErrBadGrant.
+func VerifyGrantSig(c Commit, o Offer, r Reveal, g Grant) error {
+	if err := checkGrantSig(o.Approver.Sign, transcript(c.C, o, r.Joiner, r.Nonce), g); err != nil {
+		return fmt.Errorf("%w: %v", ErrBadGrant, err)
+	}
+	return nil
 }
 
 // decodeGrant parses the grant plaintext, which must be exactly the bytes
@@ -344,11 +373,8 @@ func (j *Joiner) accept(g Grant, enc *devicekey.EncKey, now time.Time) (*chain.S
 	if enc == nil || !bytes.Equal(enc.Public(), j.self.Enc) {
 		return nil, nil, errors.New("decryption key is not the joiner's")
 	}
-	if len(g.Sealed) > MaxGrant+sealOverhead {
-		return nil, nil, fmt.Errorf("sealed grant is %d bytes", len(g.Sealed))
-	}
-	if !devicekey.Verify(j.offer.Approver.Sign, grantSigDomain, append(j.tr[:], g.Sealed...), g.Sig) {
-		return nil, nil, errors.New("signature does not verify under the approver's key")
+	if err := checkGrantSig(j.offer.Approver.Sign, j.tr, g); err != nil {
+		return nil, nil, err
 	}
 	plain, err := hpke.Open(enc.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wire.Domain(grantInfoDomain, j.tr[:]), g.Sealed)
 	if err != nil {
@@ -374,9 +400,8 @@ func (j *Joiner) accept(g Grant, enc *devicekey.EncKey, now time.Time) (*chain.S
 	if e, ok := s.Device(approver); !ok || !bytes.Equal(e.Sign, o.Approver.Sign) || e.Restricted {
 		return nil, nil, errors.New("approver is not an active unrestricted entry")
 	}
-	// Verify proved the payload canonical, so a plain decode reads it exactly.
-	var b chain.Body
-	if err := json.Unmarshal(links[len(links)-1].Payload, &b); err != nil {
+	b, err := links[len(links)-1].Body()
+	if err != nil {
 		return nil, nil, err
 	}
 	d := b.Device

@@ -225,10 +225,7 @@ func (s *State) check(l Link, now time.Time) (Body, error) {
 	}
 
 	// Rule 1: shape.
-	if len(l.Payload) > MaxPayload {
-		return Body{}, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, len(l.Payload))
-	}
-	b, err := decodeBody(l.Payload)
+	b, err := l.Body()
 	if err != nil {
 		return Body{}, err
 	}

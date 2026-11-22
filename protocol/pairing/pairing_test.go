@@ -713,6 +713,59 @@ func TestGrantWrongTranscript(t *testing.T) {
 	s1.expectBadGrant(t, g2)
 }
 
+func TestVerifyGrantSig(t *testing.T) {
+	acct := newAccount(t, 1)
+	joiner := newDevice(t, "server")
+	s := startWith(t, acct, acct.approver.signer, acct.approver.id, joiner)
+	s.confirm(t)
+	_, g := s.approve(t)
+	c := Commit{C: s.j.commit}
+	if err := VerifyGrantSig(c, s.offer, s.reveal, g); err != nil {
+		t.Fatalf("valid grant: %v", err)
+	}
+	if _, _, err := s.j.Accept(g, joiner.enc, t0); err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+
+	other := startWith(t, acct, acct.approver.signer, acct.approver.id, joiner)
+	other.confirm(t)
+	_, otherGrant := other.approve(t)
+	byOther := other.forge(t, acct.other.signer, marshalGrant(t, acct.links))
+	otherKey := s.offer
+	otherKey.Approver = acct.other.id
+
+	for name, f := range map[string]func() (Commit, Offer, Reveal, Grant){
+		"grant from another transcript": func() (Commit, Offer, Reveal, Grant) { return c, s.offer, s.reveal, otherGrant },
+		"signed by another key": func() (Commit, Offer, Reveal, Grant) {
+			return Commit{C: other.j.commit}, other.offer, other.reveal, byOther
+		},
+		"offer names another key": func() (Commit, Offer, Reveal, Grant) { return c, otherKey, s.reveal, g },
+		"other commitment": func() (Commit, Offer, Reveal, Grant) {
+			return Commit{C: other.j.commit}, s.offer, s.reveal, g
+		},
+		"other reveal nonce": func() (Commit, Offer, Reveal, Grant) { return c, s.offer, other.reveal, g },
+		"flipped sealed": func() (Commit, Offer, Reveal, Grant) {
+			return c, s.offer, s.reveal, Grant{Sealed: flip(g.Sealed), Sig: g.Sig}
+		},
+		"flipped signature": func() (Commit, Offer, Reveal, Grant) {
+			return c, s.offer, s.reveal, Grant{Sealed: g.Sealed, Sig: flip(g.Sig)}
+		},
+		"oversize sealed": func() (Commit, Offer, Reveal, Grant) {
+			return c, s.offer, s.reveal, Grant{Sealed: make([]byte, MaxGrant+sealOverhead+1), Sig: g.Sig}
+		},
+	} {
+		if err := VerifyGrantSig(f()); !errors.Is(err, ErrBadGrant) {
+			t.Errorf("%s: got %v, want ErrBadGrant", name, err)
+		}
+	}
+}
+
+func flip(b []byte) []byte {
+	c := bytes.Clone(b)
+	c[len(c)-1] ^= 1
+	return c
+}
+
 func TestGrantRequiresAcceptedAddLink(t *testing.T) {
 	acct := newAccount(t, 1)
 	g0, err := chain.NewGenesis("acct", acct.approver.signer, acct.approver.enc.Public(), "laptop", newSigner(t), t0)
