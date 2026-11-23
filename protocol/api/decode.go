@@ -18,6 +18,9 @@ const (
 	MaxSendBody    = envelope.MaxEnvelope*4/3 + 4<<10
 	MaxPairingBody = 8 << 10
 	MaxAckFrame    = 1 << 10
+	// MaxKeyBody caps KeyUpload and KeyAnswer, which carry one 1,216-byte
+	// encryption public key.
+	MaxKeyBody = 8 << 10
 )
 
 // Response caps, in bytes.

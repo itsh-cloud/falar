@@ -5,7 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/hpke"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -386,12 +388,12 @@ func TestSealEscapedTextFits(t *testing.T) {
 
 func TestEmptyMessageAllowed(t *testing.T) {
 	a, b := newParty(t), newParty(t)
-	e := seal(t, a, b, newHeader(t), envelope.Message{})
+	e := seal(t, a, b, controlHeader(t), envelope.Message{})
 	_, m, err := open(e, a, b)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if m.Text != "" || m.Files != nil {
+	if m.Text != "" || m.Files != nil || m.Acks != nil || !m.IsAnnouncement() || m.IsAck() {
 		t.Fatalf("message = %+v", m)
 	}
 }
@@ -479,8 +481,8 @@ func TestOpenBadMessage(t *testing.T) {
 		"bad file key":   `{"files":[` + strings.Replace(string(ref), `"key":"`, `"key":"A`, 1) + `]}`,
 	} {
 		e := craft(t, a, b, good.Header, []byte(plain))
-		if _, _, err := open(e, a, b); !errors.Is(err, envelope.ErrBadMessage) {
-			t.Errorf("%s: err = %v, want ErrBadMessage", name, err)
+		if _, _, err := open(e, a, b); !errors.Is(err, envelope.ErrBadMessage) || errors.Is(err, envelope.ErrBadForm) {
+			t.Errorf("%s: err = %v, want ErrBadMessage without ErrBadForm", name, err)
 		}
 	}
 	// The crafted path itself is sound.
@@ -685,5 +687,204 @@ func TestHashText(t *testing.T) {
 	}
 	if err := h.UnmarshalText(text); err != nil || h != want {
 		t.Fatalf("UnmarshalText = %x, %v", h, err)
+	}
+}
+
+func controlHeader(t *testing.T) envelope.Header {
+	t.Helper()
+	h := newHeader(t)
+	h.FromSession, h.ToSession = envelope.ControlSession, envelope.ControlSession
+	return h
+}
+
+func newAck(t *testing.T, from party, kind envelope.AckKind) envelope.Ack {
+	t.Helper()
+	id, err := envelope.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return envelope.Ack{FromDevice: from.id(), ID: id, SentAt: now.Add(-time.Hour), Kind: kind, SigHash: envelope.SigHash{0x5a, 0xa5}}
+}
+
+// headerBytes encodes h with the fields Seal fills in, for crafted envelopes.
+func headerBytes(t *testing.T, from, to party, h envelope.Header) []byte {
+	t.Helper()
+	h.V, h.FromDevice, h.ToDevice, h.ToKey = envelope.Version, from.id(), to.id(), to.enc.Public().KeyID()
+	b, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestAckMessageRoundTrip(t *testing.T) {
+	a, b := newParty(t), newParty(t)
+	sent := seal(t, b, a, newHeader(t), envelope.Message{Text: "hi"})
+	sh, err := envelope.PeekHeader(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acks := []envelope.Ack{
+		{FromDevice: b.id(), ID: sh.ID, SentAt: sh.SentAt, Kind: envelope.AckDelivered, SigHash: envelope.SigHashOf(sent)},
+		{FromDevice: b.id(), ID: sh.ID, SentAt: sh.SentAt, Kind: envelope.AckRead, SigHash: envelope.SigHashOf(sent)},
+	}
+	e := seal(t, a, b, controlHeader(t), envelope.Message{Acks: acks})
+	h, m, err := open(e, a, b)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if !envelope.IsControl(h) || !m.IsAck() || m.IsAnnouncement() || m.Text != "" || m.Files != nil {
+		t.Fatalf("header %+v, message %+v", h, m)
+	}
+	if len(m.Acks) != 2 || m.Acks[0] != acks[0] || m.Acks[1] != acks[1] {
+		t.Fatalf("acks = %+v, want %+v", m.Acks, acks)
+	}
+
+	b1, err := json.Marshal(acks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := envelope.SigHashOf(sent)
+	want := `{"from_device":"` + b.id().String() + `","id":"` + sh.ID + `","sent_at":"2026-11-20T12:00:00Z","kind":"delivered","sig_hash":"` + hex.EncodeToString(sig[:]) + `"}`
+	if string(b1) != want {
+		t.Fatalf("ack JSON:\n got %s\nwant %s", b1, want)
+	}
+}
+
+func TestSigHashText(t *testing.T) {
+	var h envelope.SigHash
+	for _, bad := range []string{"", strings.Repeat("0", 31), strings.Repeat("0", 33), strings.Repeat("A", 32), strings.Repeat("0", 64)} {
+		if err := h.UnmarshalText([]byte(bad)); err == nil {
+			t.Errorf("sig hash text %q accepted", bad)
+		}
+	}
+	want := envelope.SigHash{0xab}
+	text, _ := want.MarshalText()
+	if string(text) != "ab"+strings.Repeat("0", 30) {
+		t.Fatalf("MarshalText = %s", text)
+	}
+	if err := h.UnmarshalText(text); err != nil || h != want {
+		t.Fatalf("UnmarshalText = %x, %v", h, err)
+	}
+}
+
+func TestAckMessageValidation(t *testing.T) {
+	a, b := newParty(t), newParty(t)
+	many := make([]envelope.Ack, envelope.MaxAcks+1)
+	for i := range many {
+		many[i] = newAck(t, b, envelope.AckDelivered)
+	}
+	ack := newAck(t, b, envelope.AckDelivered)
+	with := func(mod func(*envelope.Ack)) []envelope.Ack {
+		c := ack
+		mod(&c)
+		return []envelope.Ack{c}
+	}
+	for _, c := range []struct {
+		name string
+		m    envelope.Message
+		seal error // Seal's error; Open always gives ErrBadMessage
+	}{
+		{"acks with text", envelope.Message{Text: "hi", Acks: []envelope.Ack{ack}}, envelope.ErrBadMessage},
+		{"acks with files", envelope.Message{Files: []filecrypt.Ref{fileRef(t, "a.txt")}, Acks: []envelope.Ack{ack}}, envelope.ErrBadMessage},
+		{"257 acks", envelope.Message{Acks: many}, envelope.ErrTooLarge},
+		{"bad id", envelope.Message{Acks: with(func(a *envelope.Ack) { a.ID = strings.ToUpper(a.ID) })}, envelope.ErrBadMessage},
+		{"non-UTC sent_at", envelope.Message{Acks: with(func(a *envelope.Ack) { a.SentAt = a.SentAt.In(time.FixedZone("x", 3600)) })}, envelope.ErrBadMessage},
+		{"unknown kind", envelope.Message{Acks: with(func(a *envelope.Ack) { a.Kind = "seen" })}, envelope.ErrBadMessage},
+		{"zero from_device", envelope.Message{Acks: with(func(a *envelope.Ack) { a.FromDevice = devicekey.ID{} })}, envelope.ErrBadMessage},
+		{"duplicate", envelope.Message{Acks: []envelope.Ack{ack, newAck(t, b, envelope.AckRead), ack}}, envelope.ErrBadMessage},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := controlHeader(t)
+			if _, err := envelope.Seal(a.signer, b.id(), b.enc.Public(), h, c.m); !errors.Is(err, c.seal) {
+				t.Errorf("Seal: err = %v, want %v", err, c.seal)
+			}
+			plain, err := json.Marshal(c.m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := craft(t, a, b, headerBytes(t, a, b, h), plain)
+			if _, _, err := open(e, a, b); !errors.Is(err, envelope.ErrBadMessage) {
+				t.Errorf("Open: err = %v, want ErrBadMessage", err)
+			}
+		})
+	}
+
+	// The limits themselves are accepted, and one ID may be acknowledged as
+	// delivered and as read in one message.
+	read := ack
+	read.Kind = envelope.AckRead
+	for name, acks := range map[string][]envelope.Ack{"256 acks": many[:envelope.MaxAcks], "delivered and read": {ack, read}} {
+		e := seal(t, a, b, controlHeader(t), envelope.Message{Acks: acks})
+		if _, m, err := open(e, a, b); err != nil || len(m.Acks) != len(acks) {
+			t.Errorf("%s: %d acks, %v", name, len(m.Acks), err)
+		}
+	}
+}
+
+func TestCheckForm(t *testing.T) {
+	a, b := newParty(t), newParty(t)
+	sessions := map[string][2]string{
+		"control":       {envelope.ControlSession, envelope.ControlSession},
+		"session":       {"session-a", "session-b"},
+		"control first": {envelope.ControlSession, "session-b"},
+		"control last":  {"session-a", envelope.ControlSession},
+	}
+	forms := map[string]envelope.Message{
+		"text":         {Text: "hi"},
+		"files":        {Files: []filecrypt.Ref{fileRef(t, "a.txt")}},
+		"announcement": {},
+		"ack":          {Acks: []envelope.Ack{newAck(t, b, envelope.AckDelivered)}},
+	}
+	valid := map[[2]string]bool{
+		{"control", "announcement"}: true, {"control", "ack"}: true,
+		{"session", "text"}: true, {"session", "files"}: true,
+	}
+	for sk, s := range sessions {
+		for fk, m := range forms {
+			ok := valid[[2]string{sk, fk}]
+			h := newHeader(t)
+			h.FromSession, h.ToSession = s[0], s[1]
+			t.Run(sk+"/"+fk, func(t *testing.T) {
+				if err := envelope.CheckForm(h, m); ok != (err == nil) || !ok && !errors.Is(err, envelope.ErrBadForm) {
+					t.Errorf("CheckForm: %v", err)
+				}
+				_, err := envelope.Seal(a.signer, b.id(), b.enc.Public(), h, m)
+				if ok != (err == nil) || !ok && !errors.Is(err, envelope.ErrBadMessage) {
+					t.Errorf("Seal: %v", err)
+				}
+				plain, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotH, gotM, err := open(craft(t, a, b, headerBytes(t, a, b, h), plain), a, b)
+				if ok != (err == nil) || !ok && !errors.Is(err, envelope.ErrBadForm) {
+					t.Errorf("Open: %v", err)
+				}
+				if ok && envelope.IsControl(gotH) != (sk == "control") {
+					t.Errorf("IsControl = %v", envelope.IsControl(gotH))
+				}
+				if ok && (gotM.IsAnnouncement() != (fk == "announcement") || gotM.IsAck() != (fk == "ack")) {
+					t.Errorf("message form of %+v", gotM)
+				}
+			})
+		}
+	}
+}
+
+func TestSigHashChangesWithContent(t *testing.T) {
+	a, b := newParty(t), newParty(t)
+	h := newHeader(t)
+	e1 := seal(t, a, b, h, envelope.Message{Text: "one"})
+	e2 := seal(t, a, b, h, envelope.Message{Text: "two"})
+	if !bytes.Equal(e1.Header, e2.Header) {
+		t.Fatal("headers differ")
+	}
+	if envelope.SigHashOf(e1) == envelope.SigHashOf(e2) {
+		t.Fatal("same sig_hash for different content")
+	}
+	sum := sha256.Sum256(e1.Sig)
+	if envelope.SigHashOf(e1) != envelope.SigHash(sum[:16]) {
+		t.Fatal("sig_hash is not the first 16 bytes of SHA-256 over sig")
 	}
 }

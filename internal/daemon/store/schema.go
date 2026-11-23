@@ -1,5 +1,8 @@
 package store
 
+// sentSinceMigration is the index of the migration that sets sent_since.
+const sentSinceMigration = 1
+
 // migrations are applied in order; the database's user_version is the
 // number already applied. A released migration is never edited, only
 // followed by a new one.
@@ -92,5 +95,111 @@ CREATE TABLE warnings (
 	relay    INTEGER NOT NULL CHECK (relay IN (0, 1)),
 	PRIMARY KEY (kind, subject)
 ) STRICT;
+`,
+	// Lanes: counters and the outbox are kept per (device, lane), and what
+	// was queued before lanes existed was text. Times are unix seconds;
+	// pending_since and owed_since are reachable_uptime seconds;
+	// announced_seq is the highest own link announced to the peer.
+	`
+CREATE TABLE counters_v2 (
+	peer TEXT NOT NULL,
+	dir  TEXT NOT NULL CHECK (dir IN ('in', 'out')),
+	lane TEXT NOT NULL CHECK (lane IN ('text', 'control')),
+	last INTEGER NOT NULL,
+	PRIMARY KEY (peer, dir, lane)
+) STRICT;
+INSERT INTO counters_v2 (peer, dir, lane, last) SELECT peer, dir, 'text', last FROM counters;
+DROP TABLE counters;
+ALTER TABLE counters_v2 RENAME TO counters;
+
+CREATE TABLE outbox_v2 (
+	id         TEXT PRIMARY KEY,
+	to_device  TEXT NOT NULL,
+	to_session TEXT NOT NULL,
+	lane       TEXT NOT NULL CHECK (lane IN ('text', 'control')),
+	counter    INTEGER NOT NULL,
+	envelope   BLOB NOT NULL,
+	created_at INTEGER NOT NULL,
+	attempts   INTEGER NOT NULL DEFAULT 0,
+	next_try   INTEGER NOT NULL,
+	UNIQUE (to_device, lane, counter)
+) STRICT;
+INSERT INTO outbox_v2 (id, to_device, to_session, lane, counter, envelope, created_at, attempts, next_try)
+	SELECT id, to_device, to_session, 'text', counter, envelope, created_at, attempts, next_try FROM outbox ORDER BY rowid;
+DROP TABLE outbox;
+ALTER TABLE outbox_v2 RENAME TO outbox;
+
+ALTER TABLE inbox ADD COLUMN sig_hash BLOB;
+
+CREATE TABLE signed (
+	id            TEXT PRIMARY KEY,
+	lane          TEXT NOT NULL CHECK (lane IN ('text', 'control')),
+	form          TEXT NOT NULL CHECK (form IN ('text', 'announcement', 'ack')),
+	from_session  TEXT NOT NULL,
+	to_device     TEXT NOT NULL,
+	to_session    TEXT NOT NULL,
+	sent_at       INTEGER NOT NULL,
+	first_post_at INTEGER,
+	sig_hash      BLOB NOT NULL,
+	status        TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'delivered', 'read', 'expired', 'refused')),
+	delivered_at  INTEGER,
+	read_at       INTEGER,
+	purge_at      INTEGER NOT NULL
+) STRICT;
+CREATE INDEX signed_to ON signed (to_device, sent_at);
+CREATE INDEX signed_session ON signed (from_session, sent_at);
+
+CREATE TABLE accepted (
+	from_device TEXT NOT NULL,
+	id          TEXT NOT NULL,
+	lane        TEXT NOT NULL CHECK (lane IN ('text', 'control')),
+	form        TEXT NOT NULL CHECK (form IN ('text', 'announcement', 'ack')),
+	sent_at     INTEGER NOT NULL,
+	sig_hash    BLOB NOT NULL,
+	PRIMARY KEY (from_device, id)
+) STRICT;
+CREATE INDEX accepted_sent ON accepted (from_device, sent_at);
+
+CREATE TABLE held_out (
+	id           TEXT PRIMARY KEY,
+	from_session TEXT NOT NULL,
+	to_device    TEXT NOT NULL,
+	to_session   TEXT NOT NULL,
+	text         TEXT NOT NULL,
+	created_at   INTEGER NOT NULL,
+	reason       TEXT NOT NULL CHECK (reason IN ('key_age', 'key_unavailable')),
+	status       TEXT NOT NULL CHECK (status IN ('held', 'expired'))
+) STRICT;
+CREATE INDEX held_out_to ON held_out (to_device, created_at);
+
+CREATE TABLE ack_out (
+	to_device TEXT NOT NULL,
+	id        TEXT NOT NULL,
+	sent_at   INTEGER NOT NULL,
+	kind      TEXT NOT NULL CHECK (kind IN ('delivered', 'read')),
+	sig_hash  BLOB NOT NULL,
+	queued_at INTEGER NOT NULL,
+	PRIMARY KEY (to_device, id, kind)
+) STRICT;
+
+CREATE TABLE peer_keys (
+	hash BLOB PRIMARY KEY,
+	key  BLOB NOT NULL
+) STRICT;
+
+CREATE TABLE peers (
+	device        TEXT PRIMARY KEY,
+	seq           INTEGER,
+	head          BLOB,
+	seen_at       INTEGER,
+	ack_at        INTEGER,
+	pending_seq   INTEGER,
+	pending_since INTEGER,
+	owed_since    INTEGER,
+	announced_seq INTEGER
+) STRICT;
+
+INSERT INTO meta (key, value) VALUES ('sent_since', CAST(unixepoch() + 300 AS TEXT));
+INSERT INTO meta (key, value) VALUES ('confirm_from_seq', CAST(coalesce((SELECT max(seq) FROM chain_links), 0) AS TEXT));
 `,
 }

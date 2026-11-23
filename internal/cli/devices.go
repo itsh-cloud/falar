@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/devicekey"
 )
@@ -27,8 +29,14 @@ func (c *CLI) devices(ctx context.Context, args []string) error {
 		return c.approve(ctx, id)
 	case sub == "revoke" && len(args) == 1:
 		return c.revoke(ctx, args[0])
+	case sub == "rotations" && len(args) == 1:
+		return c.rotations(ctx, args[0])
+	case sub == "activity" && len(args) == 2 && args[0] == "compare":
+		return c.compareActivity(ctx, args[1])
+	case sub == "activity" && len(args) >= 1:
+		return c.activity(ctx, args)
 	}
-	return usagef("devices takes list, approve [DEVICE-ID] or revoke DEVICE-ID")
+	return usagef("devices takes list, approve [DEVICE-ID], revoke DEVICE-ID, rotations DEVICE-ID or activity DEVICE-ID")
 }
 
 func (c *CLI) admin() (adminAPI, error) {
@@ -69,6 +77,23 @@ func (c *CLI) listDevices(ctx context.Context) error {
 			note = " (this device)"
 		}
 		c.printf("  %s  %q  %s, added %s%s\n", d.ID, escape(d.Name), escape(d.Kind), d.AddedAt.Format(time.DateTime), note)
+		if d.KeySince.IsZero() {
+			continue
+		}
+		c.printf("      key since %s, %d rotations\n", d.KeySince.Format(time.DateTime), d.Rotations)
+		switch {
+		case d.Self:
+		case d.SeenAt.IsZero():
+			c.printf("      not heard from yet\n")
+		case d.AckAt.IsZero():
+			c.printf("      last heard from %s at chain position %d\n", d.SeenAt.Format(time.DateTime), d.Seq)
+		default:
+			c.printf("      last heard from %s at chain position %d, last acknowledgement %s\n",
+				d.SeenAt.Format(time.DateTime), d.Seq, d.AckAt.Format(time.DateTime))
+		}
+		for _, seq := range d.MissingRevokes {
+			c.printf("      has not shown the revoke at chain position %d, over an hour after it\n", seq)
+		}
 	}
 	pend, err := openPairings(ctx, a)
 	if err != nil {
@@ -170,4 +195,164 @@ func (c *CLI) revoke(ctx context.Context, id string) error {
 	}
 	c.printf("Device %s was revoked (chain position %d).\n", dev, r.Seq)
 	return nil
+}
+
+// selfID returns this device's ID from the device list.
+func selfID(ctx context.Context, a adminAPI) (devicekey.ID, error) {
+	devs, err := a.Devices(ctx)
+	if err != nil {
+		return devicekey.ID{}, err
+	}
+	for _, d := range devs {
+		if d.Self {
+			return d.ID, nil
+		}
+	}
+	return devicekey.ID{}, errors.New("this device is not in the device list")
+}
+
+// rotations lists a device's rotate links, to be compared with the same
+// listing on another device by chain position and link hash.
+func (c *CLI) rotations(ctx context.Context, id string) error {
+	dev, err := devicekey.ParseID(id)
+	if err != nil {
+		return usagef("invalid device ID")
+	}
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	self, err := selfID(ctx, a)
+	if err != nil {
+		return err
+	}
+	rots, err := a.Rotations(ctx, dev)
+	if err != nil {
+		return err
+	}
+	if len(rots) == 0 {
+		c.printf("Device %s has no rotate links.\n", dev)
+		return nil
+	}
+	c.printf("Rotate links of device %s:\n", dev)
+	for _, r := range rots {
+		link, _ := r.LinkHash.MarshalText()
+		key, _ := r.EncHash.MarshalText()
+		note := ""
+		switch {
+		case r.NotAccepted:
+			note = "  signed here, not in the chain"
+		case dev == self && !r.SignedHere:
+			note = "  NOT signed by this device"
+		}
+		c.printf("  seq %d  %s  link %s  key %s%s\n", r.Seq, r.Time.Format(time.DateTime), link, key, note)
+	}
+	return nil
+}
+
+// activity prints the envelopes this device signed to and accepted from a
+// device, per day, or with --entries the block that compare reads.
+func (c *CLI) activity(ctx context.Context, args []string) error {
+	dev, err := devicekey.ParseID(args[0])
+	if err != nil {
+		return usagef("invalid device ID")
+	}
+	req := daemon.ActivityReq{Device: dev}
+	rest := args[1:]
+	if len(rest) > 0 && rest[0] == "--entries" {
+		req.Entries, rest = true, rest[1:]
+		if len(rest) == 2 && rest[0] == "--days" {
+			n, err := strconv.Atoi(rest[1])
+			if err != nil || n < 1 || n > 30 {
+				return usagef("--days takes 1 to 30")
+			}
+			req.Days, rest = n, nil
+		}
+	}
+	if len(rest) > 0 {
+		return usagef("activity takes DEVICE-ID [--entries [--days N]] or compare DEVICE-ID")
+	}
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	rep, err := a.Activity(ctx, req)
+	if err != nil {
+		return err
+	}
+	if req.Entries {
+		return daemon.WriteActivityBlock(c.Out, rep)
+	}
+	c.printf("Envelopes with device %s per UTC day; this device's records are complete from %s:\n", dev, rep.SentSince.Format(time.DateTime))
+	if len(rep.Days) == 0 {
+		c.printf("  none\n")
+	}
+	for _, d := range rep.Days {
+		note := ""
+		if d.Incomplete {
+			note = "  incomplete"
+		}
+		c.printf("  %s  signed to it %d  accepted from it %d%s\n", d.Day.Format(time.DateOnly), d.SignedTo, d.AcceptedFrom, note)
+	}
+	return nil
+}
+
+// compareActivity compares the block device id printed for this device,
+// read from standard input, with this device's records.
+func (c *CLI) compareActivity(ctx context.Context, id string) error {
+	dev, err := devicekey.ParseID(id)
+	if err != nil {
+		return usagef("invalid device ID")
+	}
+	block, err := daemon.ReadActivityBlock(c.In)
+	if err != nil {
+		return fmt.Errorf("the input was refused, no verdict: %w", err)
+	}
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	mine, err := a.Activity(ctx, daemon.ActivityReq{Device: dev, Entries: true, From: block.From})
+	if err != nil {
+		return err
+	}
+	cmp, err := daemon.CompareActivity(mine, dev, block)
+	if errors.Is(err, daemon.ErrBlockDevices) {
+		return fmt.Errorf("the input was refused, no verdict: the block was printed by device %s for device %s, not by device %s for this device",
+			block.Device, block.Peer, dev)
+	}
+	if err != nil {
+		return err
+	}
+	if cmp.Empty() {
+		return errors.New("nothing could be compared, no verdict: no time lies both in the block's range and in the range both devices' records cover")
+	}
+	c.printf("Compared the envelopes sent from %s to %s with the block device %s printed at %s.\n",
+		cmp.From.Format(time.DateTime), cmp.To.Format(time.DateTime), dev, block.AsOf.Format(time.DateTime))
+	c.printf("%s\n", daemon.CopyBlockNote)
+	c.printf("%d envelopes match.\n", cmp.Matched)
+	c.printEntries(cmp.OwnKeyMisused, fmt.Sprintf("Device %s's block lists envelopes as accepted from this device that this device never signed (or signed differently); "+
+		"if the block came unaltered from device %s, this device's key signed envelopes this device did not send.", dev, dev))
+	c.printEntries(cmp.PeerKeyMisused, fmt.Sprintf("This device accepted envelopes from device %s that its block does not list as signed, or lists with other content: "+
+		"the key of device %s is in other hands.", dev, dev))
+	c.printEntries(cmp.NotAcceptedThere, fmt.Sprintf("Envelopes this device signed that device %s has not accepted: dropped, or not delivered yet. "+
+		"This says nothing about either key.", dev))
+	c.printEntries(cmp.NotAcceptedHere, fmt.Sprintf("Envelopes device %s signed that this device has not accepted: dropped, or not delivered yet. "+
+		"This says nothing about either key.", dev))
+	c.printEntries(cmp.Unjudged, "Entries outside the compared range, with no verdict:")
+	if len(cmp.OwnKeyMisused)+len(cmp.PeerKeyMisused) > 0 {
+		return errors.New("the comparison shows a key signing envelopes its device did not send")
+	}
+	c.printf("No sign of a misused key in the compared range.\n")
+	return nil
+}
+
+func (c *CLI) printEntries(es []daemon.ActivityEntry, title string) {
+	if len(es) == 0 {
+		return
+	}
+	c.printf("%s\n", title)
+	for _, e := range es {
+		c.printf("  %s %s %s %s %s\n", escape(e.Dir), e.SentAt.Format(time.RFC3339), escape(e.Lane), escape(e.Form), escape(e.ID))
+	}
 }

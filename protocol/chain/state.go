@@ -35,6 +35,19 @@ func (e *Entry) clone() Entry {
 	return c
 }
 
+// Rotation is a rotate link applied to a State.
+type Rotation struct {
+	Seq      uint64
+	Time     time.Time
+	EncHash  devicekey.EncHash
+	LinkHash Hash
+}
+
+type rotation struct {
+	signer devicekey.ID
+	Rotation
+}
+
 // Relation is how a claimed chain head relates to a State.
 type Relation int
 
@@ -78,6 +91,7 @@ type State struct {
 	hasRecovery bool
 	seenIDs     map[devicekey.ID]struct{}
 	seenEnc     map[devicekey.EncHash]struct{}
+	rotations   []rotation // in seq order, revoked signers included
 }
 
 func (s *State) Account() string { return s.account }
@@ -160,6 +174,25 @@ func (s *State) Enrollments() []EnrollmentEntry {
 	return out
 }
 
+// EncReserved reports whether h has appeared in the chain, from a full key
+// or a rotate link. A reserved hash can never be introduced again.
+func (s *State) EncReserved(h devicekey.EncHash) bool {
+	_, ok := s.seenEnc[h]
+	return ok
+}
+
+// Rotations returns the rotate links id signed, in seq order. A revoked
+// device's rotations stay listed.
+func (s *State) Rotations(id devicekey.ID) []Rotation {
+	var out []Rotation
+	for _, r := range s.rotations {
+		if r.signer == id {
+			out = append(out, r.Rotation)
+		}
+	}
+	return out
+}
+
 // MessageSender returns the signing key of an active KindDevice entry.
 // Recovery and enrollment keys never send messages.
 func (s *State) MessageSender(id devicekey.ID) (ed25519.PublicKey, bool) {
@@ -200,6 +233,7 @@ func (s *State) Clone() *State {
 	}
 	c.seenIDs = maps.Clone(s.seenIDs)
 	c.seenEnc = maps.Clone(s.seenEnc)
+	c.rotations = slices.Clone(s.rotations)
 	return &c
 }
 
@@ -472,6 +506,7 @@ func (s *State) checkEnroll(b *Body) error {
 
 // commit applies a link that check accepted.
 func (s *State) commit(l Link, b *Body) {
+	hash := l.Hash()
 	// Each map on its own: a Clone of the zero State has some of them.
 	if s.entries == nil {
 		s.entries = make(map[devicekey.ID]*Entry)
@@ -510,6 +545,7 @@ func (s *State) commit(l Link, b *Body) {
 		e.EncHash = *b.EncHash
 		e.KeySince = b.Time
 		s.seenEnc[*b.EncHash] = struct{}{}
+		s.rotations = append(s.rotations, rotation{b.Signer, Rotation{Seq: b.Seq, Time: b.Time, EncHash: *b.EncHash, LinkHash: hash}})
 	case TypeEnroll:
 		id := devicekey.IDFromSignKey(b.Enroll.Key)
 		s.enrollments[id] = &enrollment{
@@ -518,7 +554,7 @@ func (s *State) commit(l Link, b *Body) {
 		}
 		s.seenIDs[id] = struct{}{}
 	}
-	s.hashes = append(s.hashes, l.Hash())
+	s.hashes = append(s.hashes, hash)
 	s.last = b.Time
 	s.size += l.size()
 }

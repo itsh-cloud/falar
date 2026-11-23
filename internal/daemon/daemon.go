@@ -43,6 +43,7 @@ const (
 // They are stored apart from alarms so they cannot evict them.
 var relayDriven = map[string]bool{
 	warnBadEnvelope: true, warnBadSignature: true, warnHeldFull: true, warnSendRefused: true, warnSessionsInval: true,
+	warnKeyUnavailable: true, warnControlRefused: true,
 }
 
 // config is what a daemon runs with. Zero durations and nil functions take
@@ -52,6 +53,7 @@ type config struct {
 	relay      *relay.Client
 	creds      paths.Credentials
 	keys       keystore.Keys
+	keySaver   keySaver
 	log        *slog.Logger
 	transports []relay.Transport // nil: the relay client's order
 	now        func() time.Time
@@ -60,6 +62,14 @@ type config struct {
 	retryBase  time.Duration // first outbox backoff
 	tick       time.Duration // outbox poll interval
 	waitRetry  time.Duration // first chain sync after a Wait verdict
+	// rotateEvery is the encryption key rotation interval.
+	rotateEvery   time.Duration
+	ackEvery      time.Duration // acknowledgement flush interval
+	detectEvery   time.Duration // uptime tick, and the most one tick adds
+	announceDelay time.Duration // from an own link's acceptance to its announcement
+
+	// tokenRefused reads the refused-token mark; nil: the store's.
+	tokenRefused func() (store.TokenRefusal, bool, error)
 }
 
 // daemon is the running state of one device's daemon.
@@ -69,7 +79,6 @@ type daemon struct {
 	relay   *relay.Client
 	chain   *ChainMgr
 	signer  *devicekey.Signer
-	keys    keystore.Keys
 	account string
 	self    devicekey.ID
 	log     *slog.Logger
@@ -83,6 +92,17 @@ type daemon struct {
 	sessMu    sync.Mutex    // serialises session registration
 	approveMu sync.Mutex    // one approval step at a time
 	readMu    sync.Mutex    // hands each message out once across read and wait
+	rotateMu  sync.Mutex    // one key store writer: rotation or pruning
+
+	// tokenMu orders the writes of the refused-token mark.
+	tokenMu      sync.Mutex
+	tokenRefused bool // the relay refused this daemon's token
+	tokenChecked bool // the mark was checked against this daemon's token
+
+	announceWake chan struct{} // asks for an announcement
+
+	keyMu sync.Mutex
+	keys  keystore.Keys
 
 	mu           sync.Mutex
 	state        string
@@ -95,9 +115,17 @@ type daemon struct {
 	recent       map[[sha256.Size]byte]time.Time
 	senderSyncs  map[devicekey.ID]time.Time
 	approvals    map[string]*approval
-	warnLogged   map[string]time.Time // kind to its last log line
+	offering     bool                 // an approve is under way
+	warnLogged   map[string]time.Time // kind or logThrottled message to its last log line
 	waitBackoff  time.Duration        // next delay of a sync after a Wait verdict
 	waitPending  bool                 // a sync after a Wait verdict is scheduled
+	// raised maps kind and subject to the last record raise made.
+	raised     map[string]raisedWarning
+	lastTick   time.Time // the previous uptime tick
+	lastAnswer time.Time // the relay client's answer time at that tick
+	// keyRetry maps a device to the earliest next fetch of its key for
+	// its acknowledgements.
+	keyRetry map[devicekey.ID]time.Time
 }
 
 func newDaemon(cfg config) (*daemon, error) {
@@ -110,6 +138,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	if cfg.waitTimer == nil {
 		cfg.waitTimer = time.After
 	}
+	if cfg.tokenRefused == nil {
+		cfg.tokenRefused = cfg.store.TokenRefused
+	}
 	if cfg.retryBase == 0 {
 		cfg.retryBase = 2 * time.Second
 	}
@@ -118,6 +149,21 @@ func newDaemon(cfg config) (*daemon, error) {
 	}
 	if cfg.waitRetry == 0 {
 		cfg.waitRetry = 30 * time.Second
+	}
+	if cfg.rotateEvery == 0 {
+		cfg.rotateEvery = rotateEvery
+	}
+	if cfg.ackEvery == 0 {
+		cfg.ackEvery = ackFlushEvery
+	}
+	if cfg.detectEvery == 0 {
+		cfg.detectEvery = detectEvery
+	}
+	if cfg.announceDelay == 0 {
+		cfg.announceDelay = announceDelay
+	}
+	if cfg.keySaver == nil {
+		return nil, errors.New("daemon: no key store")
 	}
 	if cfg.log == nil {
 		cfg.log = slog.New(slog.DiscardHandler)
@@ -136,24 +182,58 @@ func newDaemon(cfg config) (*daemon, error) {
 	if cm.State().Account() != cfg.creds.Account {
 		return nil, errors.New("the stored login is for another account, not the one this device's chain belongs to; run falar login")
 	}
-	return &daemon{
+	d := &daemon{
 		cfg: cfg, store: cfg.store, relay: cfg.relay, chain: cm, signer: signer, keys: cfg.keys,
 		account: cfg.creds.Account, self: signer.ID(), log: cfg.log, now: cfg.now,
-		revoked: make(chan struct{}), wake: make(chan struct{}, 1), chainWake: make(chan struct{}, 1), state: StateRunning, arrived: make(chan struct{}),
+		revoked: make(chan struct{}), wake: make(chan struct{}, 1), chainWake: make(chan struct{}, 1), announceWake: make(chan struct{}, 1),
+		state: StateRunning, arrived: make(chan struct{}),
 		recent: map[[sha256.Size]byte]time.Time{}, senderSyncs: map[devicekey.ID]time.Time{},
-		approvals: map[string]*approval{}, warnLogged: map[string]time.Time{},
-	}, nil
+		approvals: map[string]*approval{}, warnLogged: map[string]time.Time{}, raised: map[string]raisedWarning{},
+		keyRetry: map[devicekey.ID]time.Time{},
+	}
+	cm.beforeResend = d.reuploadKey
+	cm.onAccepted = d.requestAnnounce
+	return d, nil
 }
 
 // markRevoked records that the relay refused the device token.
 func (d *daemon) markRevoked() {
+	d.tokenMu.Lock()
+	d.tokenRefused = true
+	if err := d.store.SetTokenRefused(d.cfg.creds.DeviceToken, d.now()); err != nil {
+		d.log.Error("cannot record the refused token", "err", err)
+	}
+	d.tokenMu.Unlock()
 	d.setState(StateTokenRevoked)
 	d.revokeOne.Do(func() { close(d.revoked) })
 }
 
+// tokenAccepted clears the refused-token mark after a successful sync,
+// unless the mark names this daemon's own token or this daemon saw its
+// token refused. The mark is kept on disk so isolation counts it from a
+// restart's first tick, and only a success with another token clears it,
+// so a relay that takes the refused token back for a while cannot. A
+// daemon runs with one token, so one check is enough.
+func (d *daemon) tokenAccepted() {
+	d.tokenMu.Lock()
+	defer d.tokenMu.Unlock()
+	if d.tokenRefused || d.tokenChecked {
+		return
+	}
+	r, ok, err := d.cfg.tokenRefused()
+	if err == nil && ok && r.Mark != store.TokenMark(d.cfg.creds.DeviceToken) {
+		err = d.store.DeleteMeta(store.MetaTokenRefused)
+	}
+	if err != nil {
+		d.log.Error("cannot clear the refused token", "err", err)
+		return
+	}
+	d.tokenChecked = true
+}
+
 // run serves the relay side until ctx ends or the relay refuses the token:
-// the delivery stream, the outbox, and the periodic sync, session check
-// and purge.
+// the delivery stream, the outbox, acknowledgements, announcements, key
+// rotation, and the periodic sync, session check and purge.
 func (d *daemon) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -169,7 +249,24 @@ func (d *daemon) run(ctx context.Context) {
 	wg.Go(func() { d.senderLoop(ctx) })
 	wg.Go(func() { d.maintain(ctx) })
 	wg.Go(func() { d.chainSyncLoop(ctx) })
+	wg.Go(func() { d.rotationLoop(ctx) })
+	wg.Go(func() { d.ackLoop(ctx) })
+	wg.Go(func() { d.announceLoop(ctx) })
 	wg.Wait()
+}
+
+// tickEvery runs fn every interval until ctx ends.
+func tickEvery(ctx context.Context, interval time.Duration, fn func()) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			fn()
+		}
+	}
 }
 
 // scheduleWaitSync schedules a chain sync after a Wait verdict, waiting
@@ -248,18 +345,29 @@ func (d *daemon) maintenance(ctx context.Context) {
 		d.log.Warn("chain sync failed", "err", err)
 	}
 	d.reRegister(ctx)
-	if err := d.store.Purge(d.now()); err != nil {
+	var active []devicekey.ID
+	for _, e := range d.chain.State().Devices() {
+		active = append(active, e.ID)
+	}
+	if err := d.store.Purge(d.now(), active); err != nil {
 		d.log.Warn("purge failed", "err", err)
+	}
+	if err := d.store.ExpireSigned(d.now()); err != nil {
+		d.log.Warn("cannot expire messages", "err", err)
 	}
 }
 
-// syncChain syncs the chain, then retries held envelopes and resumes a
-// paused stream once nothing stops it.
+// syncChain syncs the chain, then clears the warnings about revoked
+// devices, retries held envelopes, seals held text and resumes a paused
+// stream once nothing stops it.
 func (d *daemon) syncChain(ctx context.Context) error {
 	if err := d.chain.Sync(ctx); err != nil {
 		return err
 	}
+	d.tokenAccepted() // a sync reads the chain with the token
+	d.clearRevoked()
 	d.retryHeld(ctx)
+	d.flushHeld(ctx)
 	d.checkLateAdd()
 	d.mu.Lock()
 	skipping, cancel := d.skipping, d.cancelStream
@@ -333,6 +441,22 @@ func (d *daemon) warn(kind, subject, detail string) {
 	}
 }
 
+// logThrottled logs msg with err at most once per warnLogGap, for failures
+// that repeat at a loop's pace.
+func (d *daemon) logThrottled(msg string, err error) {
+	now := d.now()
+	d.mu.Lock()
+	last, logged := d.warnLogged[msg]
+	show := !logged || now.Sub(last) >= warnLogGap
+	if show {
+		d.warnLogged[msg] = now
+	}
+	d.mu.Unlock()
+	if show {
+		d.log.Error(msg, "err", err)
+	}
+}
+
 // userError is an error the local APIs show as is.
 type userError struct {
 	status int
@@ -395,6 +519,9 @@ func (d *daemon) status() Status {
 			out.Warnings = append(out.Warnings, Warning{Kind: w.Kind, Subject: w.Subject, Count: w.Count,
 				FirstAt: w.FirstAt, LastAt: w.LastAt, Detail: w.Detail})
 		}
+	}
+	if n, err := d.store.WarningCount(); err == nil {
+		out.MoreWarnings = max(n-len(out.Warnings), 0)
 	}
 	if live, err := d.store.ListSessions(); err == nil {
 		for _, ls := range live {
@@ -469,13 +596,31 @@ func Run(ctx context.Context, dirs paths.Dirs) error {
 		case err == nil:
 			log.Info("daemon running", "device", d.self.String())
 			sv.core.Store(d)
-			d.run(ctx)
+			// Detection and key pruning run outside run, so they go on
+			// while the relay refuses the token.
+			dctx, dcancel := context.WithCancel(ctx)
+			var detect sync.WaitGroup
+			detect.Go(func() { d.detectLoop(dctx) })
+			detect.Go(func() { d.pruneLoop(dctx) })
+			// A login that stores another token ends run as well: the
+			// relay then refuses the old token on every request, while a
+			// stream opened with it may stay up.
+			rctx, rcancel := context.WithCancel(ctx)
+			go func() {
+				waitNewToken(rctx, dirs, d.cfg.creds.DeviceToken)
+				rcancel()
+			}()
+			d.run(rctx)
+			rcancel()
 			if ctx.Err() == nil {
-				// The token was refused: keep answering with that state until
-				// a login stores another token, then start over with it.
+				// The token was refused or replaced: keep answering with that
+				// state until a login stores another token, then start over
+				// with it.
 				waitNewToken(ctx, dirs, d.cfg.creds.DeviceToken)
 			}
 			sv.core.Store(nil)
+			dcancel()
+			detect.Wait()
 			if err := st.Close(); err != nil || ctx.Err() != nil {
 				return err
 			}
@@ -493,8 +638,11 @@ func Run(ctx context.Context, dirs paths.Dirs) error {
 // waitNewToken returns once the stored credentials hold a token other than
 // old, or ctx ends.
 func waitNewToken(ctx context.Context, dirs paths.Dirs, old string) {
-	for sleepCtx(ctx, setupPoll) {
+	for {
 		if c, err := paths.LoadCredentials(dirs); err == nil && c.DeviceToken != old {
+			return
+		}
+		if !sleepCtx(ctx, setupPoll) {
 			return
 		}
 	}
@@ -513,7 +661,8 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 	if env := os.Getenv("FALAR_RELAY"); env != "" && env != creds.Relay {
 		return nil, nil, fmt.Errorf("FALAR_RELAY is %s, but this device logged in to %s", env, creds.Relay)
 	}
-	keys, err := keystore.FileStore{Path: dirs.KeysFile()}.Load()
+	ks := keystore.FileStore{Path: dirs.KeysFile()}
+	keys, err := ks.Load()
 	if errors.Is(err, keystore.ErrNotFound) {
 		return nil, nil, errNotReady
 	}
@@ -531,12 +680,17 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 		}
 		return nil, nil, err
 	}
+	rotation, err := rotationInterval(creds.Relay, os.Getenv(envRotation))
+	if err != nil {
+		_ = st.Close()
+		return nil, nil, err
+	}
 	rc, err := relay.New(creds.Relay, creds.DeviceToken, nil)
 	if err != nil {
 		_ = st.Close()
 		return nil, nil, err
 	}
-	d, err := newDaemon(config{store: st, relay: rc, creds: creds, keys: keys, log: log})
+	d, err := newDaemon(config{store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, log: log, rotateEvery: rotation})
 	if err != nil {
 		_ = st.Close()
 		return nil, nil, err

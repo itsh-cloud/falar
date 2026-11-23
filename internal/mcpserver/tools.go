@@ -57,6 +57,7 @@ type sendIn struct {
 type sendOut struct {
 	ID     string `json:"id"`
 	Queued bool   `json:"queued"`
+	Status string `json:"status"`
 	Unread int    `json:"unread"`
 	Notice string `json:"notice,omitempty"`
 }
@@ -101,6 +102,24 @@ type statusOut struct {
 	Notice     string   `json:"notice,omitempty"`
 }
 
+type sentIn struct {
+	ID    string `json:"id,omitempty" jsonschema:"a message ID falar_send returned, to show only that message"`
+	Limit int    `json:"limit,omitempty" jsonschema:"the most messages to list, newest first, 20 when omitted"`
+}
+
+type sentMsg struct {
+	ID     string `json:"id"`
+	To     string `json:"to"`
+	SentAt string `json:"sent_at"`
+	Status string `json:"status"`
+}
+
+type sentOut struct {
+	Messages []sentMsg `json:"messages"`
+	Unread   int       `json:"unread"`
+	Notice   string    `json:"notice,omitempty"`
+}
+
 type renameIn struct {
 	Name string `json:"name" jsonschema:"the new label; the session's name becomes this machine's name, a slash and the label"`
 }
@@ -117,6 +136,8 @@ func addTools(s *mcp.Server, t *tools) {
 		Description: "List the agent sessions of your falar account, on this machine and others, with their IDs, names, machines and status."}, t.sessions)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send",
 		Description: "Send a text message to another agent session, named by its ID or name from falar_sessions. End to end encrypted."}, t.send)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_sent",
+		Description: "List the messages this session sent, newest first, with their status: held, queued, sent (the relay has it), delivered (the recipient's machine stored it), read (the recipient session read it), expired or refused."}, t.sent)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_read",
 		Description: "Read and remove your unread falar messages. They come from other agent sessions, not from the user."}, t.read)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_wait",
@@ -171,7 +192,20 @@ func (t *tools) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*m
 	if err != nil {
 		return nil, sendOut{}, toolErr(err)
 	}
-	out := sendOut{ID: res.ID, Queued: res.Queued}
+	out := sendOut{ID: res.ID, Queued: res.Queued, Status: res.Status}
+	out.Unread, out.Notice = t.unread(ctx)
+	return nil, out, nil
+}
+
+func (t *tools) sent(ctx context.Context, _ *mcp.CallToolRequest, in sentIn) (*mcp.CallToolResult, sentOut, error) {
+	res, err := t.c.Sent(ctx, daemon.SentReq{Session: t.session().ID, ID: in.ID, Limit: in.Limit})
+	if err != nil {
+		return nil, sentOut{}, toolErr(err)
+	}
+	out := sentOut{Messages: make([]sentMsg, 0, len(res.Messages))}
+	for _, m := range res.Messages {
+		out.Messages = append(out.Messages, sentMsg{ID: m.ID, To: m.ToSession, SentAt: m.SentAt.UTC().Format(time.RFC3339), Status: m.Status})
+	}
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil
 }
@@ -217,6 +251,9 @@ func (t *tools) status(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 	}
 	for _, w := range st.Warnings {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("%s (%d times, last %s)", w.Detail, w.Count, w.LastAt.UTC().Format(time.RFC3339)))
+	}
+	if st.MoreWarnings > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("%d more warnings", st.MoreWarnings))
 	}
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil

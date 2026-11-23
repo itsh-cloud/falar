@@ -28,6 +28,7 @@ type fakeDaemon struct {
 	unread   int
 	sendErr  error
 	lastRead daemon.ReadReq
+	sentReqs []daemon.SentReq
 }
 
 func (f *fakeDaemon) Peers(context.Context) ([]daemon.Peer, error) {
@@ -41,7 +42,7 @@ func (f *fakeDaemon) Send(_ context.Context, r daemon.SendReq) (daemon.SendRes, 
 	if f.sendErr != nil {
 		return daemon.SendRes{}, f.sendErr
 	}
-	return daemon.SendRes{ID: "m1", Queued: true}, nil
+	return daemon.SendRes{ID: "m1", Queued: true, Status: daemon.SendHeld}, nil
 }
 
 func (f *fakeDaemon) Read(_ context.Context, r daemon.ReadReq) (daemon.ReadRes, error) {
@@ -62,7 +63,7 @@ func (f *fakeDaemon) Wait(ctx context.Context, r daemon.WaitReq) (daemon.ReadRes
 
 func (f *fakeDaemon) Status(context.Context) (daemon.Status, error) {
 	return daemon.Status{State: daemon.StateRunning, DeviceName: "alpha", Connected: true, Transport: "ws",
-		Stops: daemon.Stops{Self: true}}, nil
+		Stops: daemon.Stops{Self: true}, MoreWarnings: 6}, nil
 }
 
 func (f *fakeDaemon) Rename(_ context.Context, r daemon.RenameReq) (daemon.LocalSession, error) {
@@ -70,6 +71,15 @@ func (f *fakeDaemon) Rename(_ context.Context, r daemon.RenameReq) (daemon.Local
 	defer f.mu.Unlock()
 	f.renames = append(f.renames, r)
 	return daemon.LocalSession{ID: r.Session, Name: "alpha/" + r.Name}, nil
+}
+
+func (f *fakeDaemon) Sent(_ context.Context, r daemon.SentReq) (daemon.SentRes, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sentReqs = append(f.sentReqs, r)
+	at := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
+	return daemon.SentRes{Messages: []daemon.SentMessage{{ID: "m1", ToSession: "s1", ToDevice: devicekey.ID{2}, SentAt: at, Status: "read",
+		DeliveredAt: at, ReadAt: at}}}, nil
 }
 
 func (f *fakeDaemon) Unread(context.Context, string) (int, error) {
@@ -126,7 +136,7 @@ func TestToolsListed(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"falar_read", "falar_rename", "falar_send", "falar_sessions", "falar_status", "falar_wait"}
+	want := []string{"falar_read", "falar_rename", "falar_send", "falar_sent", "falar_sessions", "falar_status", "falar_wait"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools %v", names)
 	}
@@ -145,7 +155,7 @@ func TestSendForwards(t *testing.T) {
 	if res := callTool(t, cs, "falar_send", map[string]any{"to": "beta/api", "text": "hi"}, &out); res.IsError {
 		t.Fatalf("error %+v", res.Content)
 	}
-	if out.ID != "m1" || !out.Queued {
+	if out.ID != "m1" || !out.Queued || out.Status != daemon.SendHeld {
 		t.Fatalf("out %+v", out)
 	}
 	if len(f.sends) != 1 || f.sends[0] != (daemon.SendReq{FromSession: self.ID, To: "beta/api", Text: "hi"}) {
@@ -163,8 +173,23 @@ func TestSendForwards(t *testing.T) {
 	}
 	var st statusOut
 	callTool(t, cs, "falar_status", nil, &st)
-	if st.DeviceName != "alpha" || st.Session != "alpha/reviewer" || len(st.Alarms) != 1 {
+	if st.DeviceName != "alpha" || st.Session != "alpha/reviewer" || len(st.Alarms) != 1 || !slices.Equal(st.Warnings, []string{"6 more warnings"}) {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+func TestSentListsOwnSession(t *testing.T) {
+	f := &fakeDaemon{}
+	cs := connect(t, f)
+	var out sentOut
+	if res := callTool(t, cs, "falar_sent", map[string]any{"id": "m1", "limit": 5}, &out); res.IsError {
+		t.Fatalf("error %+v", res.Content)
+	}
+	if len(f.sentReqs) != 1 || f.sentReqs[0] != (daemon.SentReq{Session: self.ID, ID: "m1", Limit: 5}) {
+		t.Fatalf("requests %+v", f.sentReqs)
+	}
+	if len(out.Messages) != 1 || out.Messages[0] != (sentMsg{ID: "m1", To: "s1", SentAt: "2026-11-23T10:00:00Z", Status: "read"}) {
+		t.Fatalf("out %+v", out)
 	}
 }
 

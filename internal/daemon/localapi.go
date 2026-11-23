@@ -14,7 +14,9 @@ import (
 
 	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/envelope"
 )
 
 // Caps for the bodies of the local sockets. A send carries up to
@@ -53,7 +55,9 @@ type Status struct {
 	ChainSeq   uint64       `json:"chain_seq"`
 	Stops      Stops        `json:"stops"`
 	Warnings   []Warning    `json:"warnings"`
-	Unread     int          `json:"unread"`
+	// MoreWarnings counts the stored warnings Warnings leaves out.
+	MoreWarnings int `json:"more_warnings,omitempty"`
+	Unread       int `json:"unread"`
 }
 
 // Register is daemon POST /sessions/register.
@@ -88,12 +92,21 @@ type SendReq struct {
 	Text        string `json:"text"`
 }
 
-// SendRes answers a send. Queued reports that the message waits in the
-// outbox for the relay.
+// SendRes answers a send. Queued reports that the relay does not hold the
+// message yet; Status says why: it waits in the outbox, or for a usable
+// key of its recipient.
 type SendRes struct {
 	ID     string `json:"id"`
 	Queued bool   `json:"queued"`
+	Status string `json:"status"`
 }
+
+// Send statuses.
+const (
+	SendSent   = "sent"   // the relay accepted it
+	SendQueued = "queued" // sealed, waiting in the outbox
+	SendHeld   = "held"   // not sealed until the recipient's key can be used
+)
 
 // ReadReq is daemon POST /read.
 type ReadReq struct {
@@ -126,6 +139,31 @@ type InMessage struct {
 	SentAt          time.Time    `json:"sent_at"`
 }
 
+// SentReq is daemon POST /sent: the text messages Session sent, newest
+// first, or only the one ID names.
+type SentReq struct {
+	Session string `json:"session"`
+	ID      string `json:"id,omitempty"`
+	Limit   int    `json:"limit"`
+}
+
+// SentRes answers a sent listing.
+type SentRes struct {
+	Messages []SentMessage `json:"messages"`
+}
+
+// SentMessage is a text message a session sent. Status is held, queued,
+// sent, delivered, read, expired or refused.
+type SentMessage struct {
+	ID          string       `json:"id"`
+	ToSession   string       `json:"to_session"`
+	ToDevice    devicekey.ID `json:"to_device"`
+	SentAt      time.Time    `json:"sent_at"`
+	Status      string       `json:"status"`
+	DeliveredAt time.Time    `json:"delivered_at,omitzero"`
+	ReadAt      time.Time    `json:"read_at,omitzero"`
+}
+
 // UnreadReq is daemon POST /unread.
 type UnreadReq struct {
 	Session string `json:"session"`
@@ -143,15 +181,85 @@ type RenameReq struct {
 	Name    string `json:"name"`
 }
 
-// DeviceInfo is one entry of admin GET /devices.
+// DeviceInfo is one entry of admin GET /devices. SeenAt, Seq and AckAt
+// are the newest position this device took from the entry's verified
+// envelopes; SeenAt is zero when none arrived. MissingRevokes lists the
+// revoke links the entry's position is still below an hour after their
+// time.
 type DeviceInfo struct {
-	ID         devicekey.ID `json:"id"`
-	Name       string       `json:"name"`
-	Kind       string       `json:"kind"`
-	Restricted bool         `json:"restricted"`
-	AddedSeq   uint64       `json:"added_seq"`
-	AddedAt    time.Time    `json:"added_at"`
-	Self       bool         `json:"self"`
+	ID             devicekey.ID `json:"id"`
+	Name           string       `json:"name"`
+	Kind           string       `json:"kind"`
+	Restricted     bool         `json:"restricted"`
+	AddedSeq       uint64       `json:"added_seq"`
+	AddedAt        time.Time    `json:"added_at"`
+	Self           bool         `json:"self"`
+	KeySince       time.Time    `json:"key_since,omitzero"`
+	Rotations      int          `json:"rotations"`
+	SeenAt         time.Time    `json:"seen_at,omitzero"`
+	Seq            uint64       `json:"seq"`
+	AckAt          time.Time    `json:"ack_at,omitzero"`
+	MissingRevokes []uint64     `json:"missing_revokes,omitempty"`
+}
+
+// RotationsReq is admin POST /devices/rotations.
+type RotationsReq struct {
+	Device devicekey.ID `json:"device"`
+}
+
+// RotationInfo is a rotate link of the device a rotations listing names.
+// SignedHere marks, for this device's own listing, a link in its own link
+// record; NotAccepted marks an own rotate link the chain does not hold.
+type RotationInfo struct {
+	Seq         uint64            `json:"seq"`
+	Time        time.Time         `json:"time"`
+	EncHash     devicekey.EncHash `json:"enc_hash"`
+	LinkHash    chain.Hash        `json:"link_hash"`
+	SignedHere  bool              `json:"signed_here"`
+	NotAccepted bool              `json:"not_accepted"`
+}
+
+// ActivityReq is admin POST /devices/activity. Days is the range of the
+// entries, 1 to 30, 0 meaning 30; a non-zero From starts it there instead,
+// at most 30 days back.
+type ActivityReq struct {
+	Device  devicekey.ID `json:"device"`
+	Entries bool         `json:"entries"`
+	Days    int          `json:"days"`
+	From    time.Time    `json:"from,omitzero"`
+}
+
+// ActivityReport is what this device (Device) recorded signing to and
+// accepting from Peer. Its records were read at AsOf and are complete from
+// SentSince; Entries start at From.
+type ActivityReport struct {
+	Device    devicekey.ID    `json:"device"`
+	Peer      devicekey.ID    `json:"peer"`
+	SentSince time.Time       `json:"sent_since"`
+	AsOf      time.Time       `json:"as_of"`
+	From      time.Time       `json:"from"`
+	Days      []ActivityDay   `json:"days"`
+	Entries   []ActivityEntry `json:"entries,omitempty"`
+}
+
+// ActivityDay counts one UTC day's envelopes; Incomplete marks a day on
+// or before SentSince.
+type ActivityDay struct {
+	Day          time.Time `json:"day"`
+	SignedTo     int       `json:"signed_to"`
+	AcceptedFrom int       `json:"accepted_from"`
+	Incomplete   bool      `json:"incomplete"`
+}
+
+// ActivityEntry is one envelope signed to or accepted from the peer; Dir is
+// store.DirSigned or store.DirAccepted.
+type ActivityEntry struct {
+	Dir     string           `json:"dir"`
+	SentAt  time.Time        `json:"sent_at"`
+	Lane    string           `json:"lane"`
+	Form    string           `json:"form"`
+	ID      string           `json:"id"`
+	SigHash envelope.SigHash `json:"sig_hash"`
 }
 
 // Approving answers admin POST /pairings/{id}/approve.
@@ -248,8 +356,10 @@ func (sv *server) handler(admin bool) http.Handler {
 	mux := http.NewServeMux()
 	if admin {
 		mux.HandleFunc("GET /devices", route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]DeviceInfo, error) {
-			return d.devices(), nil
+			return d.devices()
 		}))
+		mux.HandleFunc("POST /devices/rotations", route(sv, (*daemon).rotations))
+		mux.HandleFunc("POST /devices/activity", route(sv, (*daemon).activity))
 		mux.HandleFunc("GET /pairings", route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]api.PairingSummary, error) {
 			return d.pairings(ctx)
 		}))
@@ -283,6 +393,7 @@ func (sv *server) handler(admin bool) http.Handler {
 	mux.HandleFunc("POST /wait", route(sv, (*daemon).wait))
 	mux.HandleFunc("POST /rename", route(sv, (*daemon).rename))
 	mux.HandleFunc("POST /unread", route(sv, (*daemon).unread))
+	mux.HandleFunc("POST /sent", route(sv, (*daemon).sent))
 	return mux
 }
 
@@ -349,6 +460,8 @@ func (sv *server) fail(w http.ResponseWriter, err error) {
 		status, text = ue.status, ue.text
 	case errors.As(err, &ae):
 		status, text = http.StatusBadGateway, ae.Error()
+	case errors.Is(err, ErrRotateRefused):
+		status, text = http.StatusConflict, ErrRotateRefused.Error()
 	case errors.Is(err, ErrRefused):
 		status, text = http.StatusConflict, ErrRefused.Error()
 	case errors.Is(err, ErrPending):

@@ -50,7 +50,8 @@ var queuedRefusals = map[string]bool{
 	api.CodeForbidden: true, api.CodeLimitReached: true,
 }
 
-// send seals a message to the session r.To names and queues it. The first
+// send seals a message to the session r.To names and queues it, or holds
+// it unsealed while the recipient's current key cannot be used. The first
 // message to a device with nothing queued is posted within the request.
 func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 	if d.chain.Stops().Any() {
@@ -78,13 +79,9 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 	if !ok || entry.Kind != chain.KindDevice {
 		return SendRes{}, userErr(http.StatusConflict, "recipient device revoked")
 	}
-	if entry.EncHash != entry.InitialEnc.Hash() {
-		return SendRes{}, userErr(http.StatusConflict, "recipient key rotated by a newer client")
-	}
 
-	now := d.nowSecond()
 	dup := sha256.Sum256([]byte(from.ID + "\x00" + to.ID + "\x00" + r.Text))
-	if !d.reserve(dup, now) {
+	if !d.reserve(dup, d.nowSecond()) {
 		return SendRes{}, userErr(http.StatusConflict, "duplicate message: the same text went to this session less than 30 seconds ago")
 	}
 	id, err := envelope.NewID()
@@ -92,52 +89,81 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 		d.release(dup)
 		return SendRes{}, err
 	}
-	var env envelope.Envelope
-	var counter uint64
-	inline := false
-	err = d.store.Update(func(tx *store.Tx) error {
-		queued, err := tx.HasQueued(to.DeviceID)
-		if err != nil {
-			return err
-		}
-		inline = !queued
-		if counter, err = tx.NextOutCounter(to.DeviceID); err != nil {
-			return err
-		}
-		h := envelope.Header{ID: id, Account: d.account, FromSession: from.ID, ToSession: to.ID, Counter: counter,
-			ChainSeq: st.Seq(), ChainHead: envelope.Hash(st.Head()), SentAt: now}
-		if env, err = envelope.Seal(d.signer, to.DeviceID, entry.InitialEnc, h, envelope.Message{Text: r.Text}); err != nil {
-			return err
-		}
-		next := now
-		if inline {
-			next = now.Add(inlineHold)
-		}
-		return tx.QueueOut(store.Outgoing{ID: id, ToDevice: to.DeviceID, ToSession: to.ID, Counter: counter,
-			Envelope: env, CreatedAt: now, NextTry: next})
-	})
+	key, reason, err := d.textKey(ctx, entry)
 	if err != nil {
 		d.release(dup)
 		return SendRes{}, err
 	}
-	if !inline {
+	// The key fetch can be slow, so the stops and the recipient's entry
+	// are read again right before sealing.
+	st = d.chain.State()
+	if err := d.stillSealable(st, entry, reason == ""); err != nil {
+		d.release(dup)
+		return SendRes{}, err
+	}
+	msg := store.HeldOut{ID: id, FromSession: from.ID, ToDevice: to.DeviceID, ToSession: to.ID, Text: r.Text, Reason: reason}
+	// sent_at is stamped after the key is fetched, right before queuing.
+	now := d.nowSecond()
+	var out store.Outgoing
+	inline := false
+	err = d.updateHeld(func(tx *store.Tx) error {
+		if reason != "" {
+			if err := tx.ExpireHeldOut(now); err != nil {
+				return err
+			}
+			msg.CreatedAt = now
+			return tx.HoldOut(msg)
+		}
+		// Only the text lane: a control envelope waiting in its own lane
+		// does not hold this message back.
+		queued, err := tx.HasQueued(to.DeviceID)
+		if err != nil {
+			return err
+		}
+		// Text held for this recipient goes ahead of this message.
+		held, err := d.sealHeld(tx, st, to.DeviceID, key, now)
+		if err != nil {
+			return err
+		}
+		inline = !queued && held == 0
+		next := now
+		if inline {
+			next = now.Add(inlineHold)
+		}
+		out, err = d.sealText(tx, st, key, msg, now, next)
+		return err
+	})
+	switch {
+	case errors.Is(err, store.ErrHeldOutFull):
+		d.release(dup)
+		return SendRes{}, userErr(http.StatusConflict, "%d messages or %d MiB of text are already held for device %s until its encryption key can be used; this message was not sent",
+			store.MaxHeldOut, store.MaxHeldOutBytes>>20, to.DeviceID)
+	case err != nil:
+		d.release(dup)
+		return SendRes{}, err
+	case reason != "":
+		return SendRes{ID: id, Queued: true, Status: SendHeld}, nil
+	case !inline:
 		d.wakeSender()
-		return SendRes{ID: id, Queued: true}, nil
+		return SendRes{ID: id, Queued: true, Status: SendQueued}, nil
 	}
 
-	pctx, cancel := context.WithTimeout(ctx, postTimeout)
-	_, perr := d.relay.Send(pctx, env)
-	cancel()
+	perr := d.post(ctx, id, out.Envelope)
 	if perr == nil {
-		return SendRes{ID: id}, d.store.DeleteOut(id)
+		if err := d.store.DeleteOut(id); err != nil {
+			return SendRes{}, err
+		}
+		d.setStatus(id, store.SignedSent)
+		return SendRes{ID: id, Status: SendSent}, nil
 	}
 	if inlineRefusals[relay.ErrorCode(perr)] {
 		if err := d.store.DeleteOut(id); err != nil {
 			return SendRes{}, err
 		}
-		if err := d.store.ReleaseOutCounter(to.DeviceID, counter); err != nil {
+		if err := d.store.ReleaseOutCounter(to.DeviceID, out.Counter); err != nil {
 			return SendRes{}, err
 		}
+		d.setStatus(id, store.SignedRefused)
 		d.release(dup)
 		return SendRes{}, userErr(http.StatusConflict, "%s", perr.Error())
 	}
@@ -146,7 +172,7 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 		return SendRes{}, err
 	}
 	d.wakeSender()
-	return SendRes{ID: id, Queued: true}, nil
+	return SendRes{ID: id, Queued: true, Status: SendQueued}, nil
 }
 
 // reserve records a send for duplicate suppression and reports whether the
@@ -245,19 +271,31 @@ func (d *daemon) flushOutbox(ctx context.Context) {
 	}
 }
 
-// postOut posts o and reports whether its row is gone.
+// postOut posts o and reports whether its row is gone. A text envelope the
+// relay refuses is dropped and gives its counter back; a control envelope
+// stays at the head of its lane (dropControl, controlFailed).
 func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
-	pctx, cancel := context.WithTimeout(ctx, postTimeout)
-	_, err := d.relay.Send(pctx, o.Envelope)
-	cancel()
+	control := o.Lane == store.LaneControl
+	if control && d.dropControl(o) {
+		return true
+	}
+	err := d.post(ctx, o.ID, o.Envelope)
 	if err == nil {
 		if err := d.store.DeleteOut(o.ID); err != nil {
 			d.log.Error("cannot delete a sent message", "id", o.ID, "err", err)
 			return false
 		}
+		d.setStatus(o.ID, store.SignedSent)
+		if control {
+			d.clearWarning(warnControlRefused, o.ToDevice)
+		}
 		return true
 	}
 	if ctx.Err() != nil {
+		return false
+	}
+	if control {
+		d.controlFailed(o, err)
 		return false
 	}
 	now := d.now()
@@ -272,18 +310,24 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 		if err := d.store.ReleaseOutCounter(o.ToDevice, o.Counter); err != nil {
 			d.log.Error("cannot release a counter", "err", err)
 		}
+		d.setStatus(o.ID, store.SignedRefused)
 		d.warn(warnSendRefused, o.ToDevice.String(), fmt.Sprintf("a queued message to device %s was refused: %s", o.ToDevice, err))
 		return true
 	case (code == api.CodeRateLimited || code == api.CodeUnavailable) && errors.As(err, &ae) && ae.RetryAfter > 0:
 		err = d.store.MarkRetry(o.ID, ceilSecond(now.Add(ae.RetryAfter)))
 	default:
-		wait := min(d.cfg.retryBase<<min(o.Attempts, 20), maxBackoff)
-		err = d.store.MarkRetry(o.ID, ceilSecond(now.Add(wait)))
+		err = d.store.MarkRetry(o.ID, ceilSecond(now.Add(d.backoff(o.Attempts))))
 	}
 	if err != nil {
 		d.log.Error("cannot reschedule a message", "id", o.ID, "err", err)
 	}
 	return false
+}
+
+// backoff is the wait before the next post of an envelope already tried
+// attempts times.
+func (d *daemon) backoff(attempts int) time.Duration {
+	return min(d.cfg.retryBase<<min(attempts, 20), maxBackoff)
 }
 
 // ceilSecond rounds t up to a whole second, since the outbox keeps seconds
@@ -444,6 +488,13 @@ func (d *daemon) deliver(ctx context.Context, h envelope.Header, e envelope.Enve
 		d.warn(warnBadSignature, h.FromDevice.String(), fmt.Sprintf("an envelope claiming device %s did not verify and was dropped", h.FromDevice))
 		return true
 	}
+	// A key holder can date an envelope before the sender was added, below
+	// any record that sender's acknowledgements are checked against.
+	if e, ok := d.chain.State().Device(h.FromDevice); ok && h.SentAt.Before(e.AddedAt.Add(-envelope.MaxSkew)) {
+		d.warn(warnBadControl, h.FromDevice.String(), fmt.Sprintf("device %s signed an envelope dated %s, before it was added to the device list at %s; it was dropped",
+			h.FromDevice, h.SentAt.Format(time.RFC3339), e.AddedAt.Format(time.RFC3339)))
+		return true
+	}
 	v := d.judge(ctx, h)
 	switch v {
 	case Wait:
@@ -458,25 +509,36 @@ func (d *daemon) deliver(ctx context.Context, h envelope.Header, e envelope.Enve
 		return false
 	}
 	st := d.chain.State()
-	opened, m, err := envelope.Open(e, d.now(), d.self, d.account, st.MessageSender, d.keys.Lookup)
-	if err != nil {
+	opened, m, err := envelope.Open(e, d.now(), d.self, d.account, st.MessageSender, d.lookupKey)
+	switch {
+	case errors.Is(err, envelope.ErrBadForm):
+		// The signature verified before the message was decrypted.
+		d.warn(warnBadControl, h.FromDevice.String(),
+			fmt.Sprintf("device %s sent an envelope whose content does not match its sessions; it was dropped", h.FromDevice))
+		return true
+	case err != nil:
 		d.warn(warnOpenFailed, h.FromDevice.String(), fmt.Sprintf("an envelope from device %s could not be opened and was dropped", h.FromDevice))
 		return true
 	}
 	h = opened
-	gap, err := d.store.CheckInCounter(h.FromDevice, h.Counter)
+	d.notePeer(h, m.IsAck())
+	lane := store.LaneText
+	if envelope.IsControl(h) {
+		lane = store.LaneControl
+	}
+	gap, err := d.store.CheckInCounter(h.FromDevice, lane, h.Counter)
 	if err != nil {
 		d.log.Error("cannot record a counter", "err", err)
 		return false
 	}
 	if gap > 0 {
-		d.warn(warnCounterGap, h.FromDevice.String(), fmt.Sprintf("%d messages from device %s may be missing", gap, h.FromDevice))
+		d.warnGap(lane, gap, h.FromDevice)
 	}
-	if m.Text == "" {
-		return true // a control message
+	if lane == store.LaneControl {
+		return d.consumeControl(h, envelope.SigHashOf(e), m)
 	}
 	stored, err := d.store.StoreIn(store.Incoming{ID: h.ID, ToSession: h.ToSession, FromSession: h.FromSession,
-		FromDevice: h.FromDevice, SentAt: h.SentAt, ReceivedAt: d.nowSecond(), Text: m.Text})
+		FromDevice: h.FromDevice, SentAt: h.SentAt, ReceivedAt: d.nowSecond(), Text: m.Text, SigHash: envelope.SigHashOf(e)})
 	if err != nil {
 		d.log.Error("cannot store a message", "err", err)
 		return false
@@ -597,7 +659,7 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 			res.Messages = append(res.Messages, im)
 			rows[i] = m.Row
 		}
-		if err := d.store.TakeRead(rows); err != nil {
+		if err := d.store.TakeRead(rows, d.nowSecond()); err != nil {
 			return ReadRes{}, err
 		}
 	}

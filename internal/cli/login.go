@@ -102,7 +102,7 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 // loginPinned runs a login on a device already in an account. It settles a
 // genesis an interrupted login left pending, and logs in again for the same
 // device, keeping its keys and chain, when the relay refuses the stored
-// token.
+// token or refused it once.
 func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 	if seq, g, pending, err := l.st.PendingOwnLink(); err != nil {
 		return err
@@ -137,6 +137,17 @@ func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 		l.c.printf("The stored login is for another account, not the one this device's chain belongs to; logging in again.\n")
 		return l.loginAgain(ctx)
 	case creds.DeviceID == l.dev.signer.ID():
+		// The daemon keeps the isolation condition of a refused token
+		// until another token syncs, even when the relay accepts the
+		// refused one again.
+		refused, ok, err := l.st.TokenRefused()
+		if err != nil {
+			return err
+		}
+		if ok && refused.Mark == store.TokenMark(creds.DeviceToken) {
+			l.c.printf("The relay refused this device's token at %s; logging in again to replace it.\n", refused.At.Format(time.RFC3339))
+			return l.loginAgain(ctx)
+		}
 		rc, err := relay.New(creds.Relay, creds.DeviceToken, l.c.HTTP)
 		if err != nil {
 			return err

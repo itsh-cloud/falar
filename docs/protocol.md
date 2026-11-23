@@ -6,7 +6,7 @@ falar lets agent sessions on a user's devices message each other and hand over s
 
 - `a || b` is concatenation. `u32(n)` and `u64(n)` are big-endian unsigned integers of 4 and 8 bytes. `lp(x)` is `u32(len(x)) || x`.
 - `D(domain, x)` is `domain || 0x00 || x`, where `domain` is an ASCII string from section 12.
-- Every signature and every hash input starts with a domain string ending in `-v1` followed by a 0x00 byte. Exceptions, each listed in section 12: the signing key derivation and the pairing SAS use their domain string as an HKDF parameter, file encryption uses its domain string as AEAD associated data, and the file reference digest (section 7) is a plain SHA-256 of the ciphertext with no domain.
+- Every signature and every hash input starts with a domain string ending in `-v1` followed by a 0x00 byte. Exceptions, each listed in section 12: the signing key derivation and the pairing SAS use their domain string as an HKDF parameter, file encryption uses its domain string as AEAD associated data, and the file reference digest (section 7) and an acknowledgement's `sig_hash` (section 6.2) are plain SHA-256 digests with no domain.
 - Inside signed or hashed byte strings, variable-length fields carry a `u32` length prefix; fixed-size fields do not.
 - SHA-256 is FIPS 180-4. HKDF is RFC 5869 with SHA-256. Ed25519 is RFC 8032 (pure Ed25519, no context).
 - HPKE is RFC 9180 in base mode with KEM `0x647a` (MLKEM768-X25519, also called X-Wing, from draft-ietf-hpke-pq), KDF `0x0001` (HKDF-SHA256) and AEAD `0x0003` (ChaCha20-Poly1305). Every use is single-shot: one `Seal` with empty associated data at sequence number 0. The output `sealed` is the 1120-byte encapsulated key followed by the ciphertext, which is 16 bytes longer than the plaintext.
@@ -31,17 +31,22 @@ Visible to the relay:
 - the whole device chain: account name, device IDs, signing keys, encryption keys and their hashes, device names, link times, enrollment keys and their limits;
 - every envelope header field: message ID, account, sending and receiving session, sending and receiving device, recipient key ID, counter, the sender's chain position and the send time;
 - envelope and file ciphertext sizes and upload times, and file blob IDs;
+- which envelopes are control envelopes (acknowledgements and announcements, section 6.2), and the encryption keys each device uploads ahead of a rotation (section 14.13);
 - pairing commitments, offers and reveals (identities and nonces), so the relay can compute the SAS once the reveal is sent; the SAS is not secret, and the commitment is what limits a relay in the middle to one guess per attempt;
 - what the client reports to the relay's session registry: session names, harness, working directory basename and status (section 14.9).
 
 Known limits:
 
 - Any unrestricted device can revoke every other device. A thief who acts first can lock the owner out of the account.
-- A key store kept in a file can be read by every process running as the same OS user, including agents. Use the OS keychain where one exists.
+- The reference client keeps its keys in a file readable only by its OS user (mode 0600), so every process running as that user, agents included, can read them. On macOS a keychain item can be limited to one signed binary, which the reference client does not use yet. On Linux the desktop keyrings hand an item to any process of the same user, so they protect the keys no better than the file.
 - Any process running as the same OS user can approve and revoke devices through the client daemon's admin socket, which checks only that its peer runs as that user.
 - Filesystem snapshots and backups can keep retired encryption keys and so extend how much past ciphertext a stolen key opens.
-- Each device rotates its encryption key every 7 days and deletes retired keys 7 days later, so a stolen key opens about two weeks of stored ciphertext. A device that is offline for longer than 7 days does not rotate and extends its own exposure window; senders hold messages for a recipient whose current key is older than 8 days.
-- A rotate link is about 350 bytes of payload and signature, so the 16 MiB chain cap holds about 48,000 rotations: about 900 device-years at one rotation per device per week. v1 accounts are therefore limited to 100 active devices, enforced by the relay when a device is added (the chain rules do not count devices). A checkpoint mechanism must exist before that limit is raised or enrollment keys are issued for unattended joins.
+- Each device rotates its encryption key every 7 days and deletes a retired key once no sender may seal to it and no envelope sealed to it, control envelopes included, can still be fresh (section 10.7): about 15 days after the key was set, or about 7 days after its rotation lands when that is later, so a stolen key opens about two weeks of stored ciphertext. A device that is offline for longer than 7 days does not rotate and extends its own exposure window; senders hold messages for a recipient whose current key is older than 8 days.
+- Weekly rotations give a malicious relay validly signed conflicting links on demand: it can refuse a device's rotate link, accept another device's link at the same seq, and later serve the refused link in a conflicting chain. A proven fork stops a device until it pairs again (section 10.4).
+- The conflicting-acknowledgement alarm and the activity check (section 10.10) show that a key is being misused, but cannot prevent it. The signing key never rotates, so a copied key file keeps working for envelopes until the device is revoked.
+- In the first week after a device upgrades its store, envelopes a key holder dates before that device's `sent_since` escape the acknowledgement checks and the activity compare (section 10.10).
+- An envelope the relay refused is never owed an acknowledgement, so a relay can refuse an envelope and deliver it anyway. Its acknowledgement then still conflicts or has to be hidden, which the rules of section 10.10 catch.
+- A rotate link is about 360 bytes of payload and signature. Rotations grow every chain by that much per device per week: about 1.9 MB a year at 100 devices, which fills the 16 MiB chain cap in under 9 years. v1 accounts are therefore limited to 100 active devices, enforced by the relay when a device is added (the chain rules do not count devices). Chain checkpoints must exist before a chain reaches the cap, and before that limit is raised or enrollment keys are issued for unattended joins.
 - A recovered view of the chain has no freshness anchor (section 5.7).
 
 ## 3. Encodings
@@ -76,6 +81,7 @@ Parsers accept only the canonical text: they decode, re-encode and compare, so w
 | Key ID | 8 | 16 characters of lowercase hex |
 | File key, pairing nonce, pairing commitment | 32 | standard base64, 44 characters |
 | Message ID | 16 | 32 characters of lowercase hex (a JSON string) |
+| Signature hash (`sig_hash`) | 16 | 32 characters of lowercase hex |
 
 Signing keys, signatures, encryption public keys and the byte fields of links, envelopes and grants are byte strings (section 3.1).
 
@@ -261,19 +267,41 @@ The header is signed by the sender and readable by the relay. Fields in order:
 | `v` | integer | 1 |
 | `id` | message ID | 16 random bytes as 32 lowercase hex characters |
 | `account` | token | |
-| `from_session` | token | |
-| `to_session` | token | |
+| `from_session` | token | `device` in a control envelope (section 6.2) |
+| `to_session` | token | `device` in a control envelope |
 | `from_device` | device ID | |
 | `to_device` | device ID | |
 | `to_key` | key ID | the recipient encryption key this envelope is sealed to |
-| `counter` | integer | per (`from_device`, `to_device`), starting at 1 |
+| `counter` | integer | per (`from_device`, `to_device`, lane), starting at 1 in each lane |
 | `chain_seq` | integer | the sender's relay-accepted chain head when sealing |
 | `chain_head` | hash | the link hash at `chain_seq` |
 | `sent_at` | time | UTC, whole seconds |
 
+An envelope whose `from_session` and `to_session` are both `device` is a control envelope; every other envelope is a session envelope. Session IDs are hex (section 14.2), so `device` never names a session. The lane of a counter is `control` for control envelopes and `text` for session envelopes.
+
 ### 6.2 Message
 
-The encrypted payload. Fields in order: `text` (string, omitted when empty) and `files` (list of file references, section 7, omitted when empty). `text` is valid UTF-8 of at most 64 KiB; a message carries at most 5 files; each reference must be valid (section 7). Receivers decode the message strictly but do not byte-compare it (section 3.1). A sender never writes a key twice or a key that differs from a field name only in case; a receiver may reject a message that does. A message with no text and no files (`{}`) is a control message that announces the sender's chain position; it is never shown to an agent.
+The encrypted payload. Fields in order: `text` (string, omitted when empty), `files` (list of file references, section 7, omitted when empty) and `acks` (list of acknowledgements, omitted when empty). `text` is valid UTF-8 of at most 64 KiB; a message carries at most 5 files; each reference must be valid (section 7). Receivers decode the message strictly but do not byte-compare it (section 3.1). A sender never writes a key twice or a key that differs from a field name only in case; a receiver may reject a message that does.
+
+An acknowledgement confirms one envelope the acking device accepted. Fields in order:
+
+| Field | Type | |
+|---|---|---|
+| `from_device` | device ID | the sender of the acknowledged envelope, never zero |
+| `id` | message ID | its `id` |
+| `sent_at` | time | its `sent_at`, UTC, whole seconds |
+| `kind` | string | `delivered` (the acking device stored it) or `read` (an agent saw its full text) |
+| `sig_hash` | signature hash | the first 16 bytes of SHA-256 over its `sig` |
+
+Ed25519 signatures are deterministic, so any other header or ciphertext under the same ID gives another `sig_hash`. A message carries at most 256 acknowledgements, never two with the same `from_device`, `id` and `kind`, and no text or files beside them.
+
+A message takes one of three forms:
+
+- text or files: `text`, `files` or both, for an agent;
+- an announcement: the empty message `{}`, which announces the sender's chain position (section 10.5);
+- an acknowledgement message: `acks` only.
+
+A control envelope carries an announcement or an acknowledgement message, and a session envelope carries text or files. Control envelopes never reach an agent.
 
 ### 6.3 Envelope
 
@@ -285,7 +313,7 @@ The envelope is the JSON object `header`, `sealed`, `sig` (all byte strings), wh
 
 `len(header) + len(sealed) + len(sig)` is at most 448 KiB. That holds 64 KiB of text in which every character needs a 6-byte JSON escape, plus 5 file references with 255-byte names. The cap applies to the decoded byte fields; the envelope's JSON text is about 4/3 of that.
 
-A sender fails rather than emit an envelope the recipient would refuse: it applies the message limits, checks the header tokens, and checks its own header and message bytes with the receiver's decoders.
+A sender fails rather than emit an envelope the recipient would refuse: it applies the message limits, checks the header tokens, checks its own header and message bytes with the receiver's decoders, and checks the form: both sessions are `device` or neither is, and the message has the form its envelope kind calls for (section 6.2).
 
 ### 6.4 Opening
 
@@ -301,6 +329,7 @@ A receiving device checks in this order and stops at the first failure:
 8. The receiver holds the private key whose key ID is `to_key`: its current key or a retired one it still keeps (`ErrUnknownKey`).
 9. HPKE opens `sealed` with that key and the same `info` (`ErrDecrypt`).
 10. The plaintext decodes strictly to a message within the limits of section 6.2 (`ErrBadMessage`).
+11. Both sessions are `device` or neither is, and the message has the form the envelope kind calls for (section 6.2) (`ErrBadForm`, an `ErrBadMessage`).
 
 Replay suppression, counter gaps and acting on the chain position are client rules (section 10).
 
@@ -392,7 +421,7 @@ sig    = approver's signature over T || sealed in domain falar-pair-grant-sig-v1
 
 1. Start, on a Commit: its identity must carry its own signing key and it must be an active unrestricted entry of its chain (`ErrBadIdentity`). It picks `nA` and sends an Offer with its current genesis, head seq and head.
 2. On the reveal: check the joiner identity, with a required encryption key (`ErrBadIdentity`), and that `C` recomputed from the reveal equals the commitment (`ErrCommitMismatch`). Compute `T` and show the SAS.
-3. After the user confirms on the approver that the joiner accepted the SAS: build the add link for the revealed identity and upload it.
+3. After the user confirms on the approver that the joiner accepted the SAS: build the add link for the revealed identity and upload it. The joiner accepts only an add link that directly follows the offered head (section 8.3), so the add fails and the attempt ends when the chain moved since the offer.
 4. After the relay accepted the link: build the grant from the chain as accepted. It must verify against the approver's pin from step 1 and end with exactly the link from step 3. Send the grant.
 
 Each side runs each step once and in order. A step called out of order, a second call, or any call after an error fails with `ErrState`; every error ends the attempt for good. A new attempt starts from step 1 with new nonces, and only from a new user action (section 10.8).
@@ -457,31 +486,35 @@ The byte comparison of section 3.1 applies to the signed and hashed bytes inside
 ### 10.4 Chain positions and stop states
 
 - On every received envelope the device relates `(chain_seq, chain_head)` to its state (section 5.6). For Ahead it fetches and verifies the chain up to that head before it trusts the message.
+- A Fork claim is checked against the relay's chain first: the device syncs and relates the claim again, and enters the claim stop only if it is still Fork.
+- A sync whose relay link at the pinned seq differs from the pin, under the pinned genesis, reads the relay's whole chain and, at the first seq `k >= 1` where the relay's link differs from its own, tries a fork proof (section 5.8) with the relay's links from `k`; failing that, it tries one with the links served from the pinned seq. Past the first page, the whole chain is read at most once per 10 minutes and not again for an unchanged relay head. A read takes at most 64 pages and stays within the chain caps. A chain not read in full is proven only from the pinned seq. After a proof fails, no proof is tried for 10 minutes, whatever links the relay then serves, so a relay that changes a link on every sync cannot have the whole local chain verified each time. A proof that failed for a link timed ahead is tried again after that. Once the Fork stop is set, a mismatching sync reads nothing further.
 - Fork stop: entered only on a fork proof (section 5.8) over links the relay supplied. It clears only when the user pairs the device again. Its alarm says that a proven fork means the relay misbehaved or a device key was misused, not necessarily that this device's key is compromised.
 - Claim stop: a head claim the device cannot verify, either Fork without a proof or Ahead with a head the relay cannot supply links for. It names the device that advertised the head and clears when the relay supplies a consistent chain or that device is revoked.
-- In either stop no incoming message from any sender reaches an agent, nothing new is sealed except to announce a revoke, every session shows the alarm, and appending a revoke stays possible.
+- In either stop no incoming message from any sender reaches an agent, every session shows the alarm, and appending a revoke stays possible. The only thing the device seals is the announcement of a revoke it appended: no text, no acknowledgements, no held messages and no rotation. Queued acknowledgements stay queued, subject to their age limit (section 10.10).
 
 ### 10.5 Announcing changes
 
-After its append is accepted, a device sends an empty message (section 6.2) to every other active device, so every chain change reaches every device through a signed header. The weekly rotate links make this a heartbeat.
+After its append is accepted, a device sends an announcement (the empty message, section 6.2) in a control envelope to every other active device, so every chain change reaches every device through a signed header. The weekly rotate links make this a heartbeat.
 
-Not yet implemented: the reference client does not send these announcements. Until it does, devices learn of chain changes only from the relay's `chain` events and their periodic syncs (section 14.7), which a relay can withhold.
+- The write that records an own link as accepted, whether from the append's answer or from a later sync, also records in the same transaction that link's seq as the position to announce.
+- The device keeps, per peer, the last position announced to it. It announces at start and 2 seconds after the position to announce changes, to every other active device whose last announced position is below it; a device added at or after that position has the link in its chain already. One transaction seals those announcements and records the position as announced to each recipient, so a restart neither loses nor repeats them, and several quick appends give one announcement per peer. A recipient whose current key cannot be had is skipped, with the relay-driven warning `key_unavailable` naming it, and tried again a minute later, so a withheld key holds up no other recipient.
+- In a stop (section 10.4) it announces only an accepted revoke.
+- Each recipient acknowledges an announcement once, as delivered (section 10.10).
 
 ### 10.6 Messages
 
-- Receivers deduplicate on `(from_device, id)`. They keep each accepted envelope's ID on durable storage until `now > sent_at + 7 days + 1 hour`, when the freshness check (section 6.4) refuses the envelope anyway, so a restart does not reopen the window. They report gaps in `counter` as possible drops.
-- A sender seals to the recipient's current key from the chain: the key whose hash is the entry's current encryption key hash. The full key is the one in the link that added the device, or after a rotation the key fetched from the relay, accepted only if its hash matches.
-- A sender holds messages for a recipient whose `KeySince` is more than 8 days old.
-
-Not yet implemented: the reference client does not apply the 8-day hold. Since it does not rotate keys either (section 10.7), it refuses to seal to a recipient whose current key hash is not that of the key in the link that added it.
+- Each device keeps two lanes toward every other device: `control` for control envelopes and `text` for session envelopes (section 6.1). Each lane has its own counter, starting at 1, and its own outgoing queue, so a refused or rate-limited envelope in one lane never holds up the other.
+- A receiver drops an envelope whose `sent_at` is earlier than 5 minutes before the time of the link that added its sender, once its signature verified, and raises `bad_control`, an alarm whose subject is the signer.
+- Receivers deduplicate on `(from_device, id)`. They keep each accepted envelope's ID on durable storage until `now > sent_at + 7 days + 1 hour`, when the freshness check (section 6.4) refuses the envelope anyway, so a restart does not reopen the window. They track counters per (`from_device`, lane) and report gaps as possible drops; section 10.10 words a gap in the control lane.
+- A sender seals to the recipient's current key from the chain: the key whose hash is the entry's current encryption key hash. The full key is the one in the link that added the device, or after a rotation the key fetched from the relay by its hash (section 14.13). A fetched key is accepted only if the hash of the bytes received equals the hash in the chain (section 4.3); any other answer is refused.
+- A sender holds text unsealed for a recipient whose `KeySince` is more than 8 days old, or whose current key it cannot fetch yet. Held text gets its message ID when it is held. It is sealed to the recipient's current key once the chain names one that is at most 8 days old and the sender holds it, with the header's `sent_at` set at sealing. Held text that is not sealed within 7 days of being sent expires. Text is held only while the recipient's key cannot be used. Once it can, the held text is sealed ahead of new text in one transaction, so text to a recipient keeps its order. A sender holds at most 256 messages or 16 MiB of text per recipient. The sender sees each message as held, then as sent or expired.
 
 ### 10.7 Keys
 
-- A device rotates its encryption key every 7 days, in this order: generate the new key, save the key store, upload the full public key to the relay, then append the rotate link. The chain therefore never names a key whose private half is lost or that senders cannot fetch.
-- A device deletes retired private keys 7 days after their retirement.
+- A device rotates its encryption key every 7 days from its `KeySince`, and at start when a rotation is overdue, in this order: generate the new key, save the key store, upload the full public key to the relay (section 14.13), then append the rotate link through its own-link record (section 10.3). A device interrupted at any step resumes with the same key at the next step, without waiting for the next rotation to fall due. If another link names that key first, the rotate can never be appended: the device retires the key, raises the alarm `key_squatted` and rotates to a fresh key. Only the device and the relay held the key, and on the device any process running as the same user can read the key file, so the relay or such a process passed it on. The alarm names the signer of a rotate, whose key is then in other hands, or the device an add link adds, not the device that approved it. The chain therefore never names a key whose private half is lost or that senders cannot fetch. While the device approves a pairing, from its offer until the add is confirmed or the pairing ends, its rotation waits and runs at the next check after that (section 8.4).
+- Before any resend of a rotate link, the device uploads the key it names again. The upload is idempotent.
+- A device keeps every retired private key until the chain no longer names it as the device's current key and `now >= max(KeySince(key) + 8 days, replaced) + 7 days 1 hour + 5 minutes`, where `KeySince(key)` is the time of the link that set that key and `replaced` is when the device first saw its chain name a newer key for itself, kept across restarts. Senders seal text to a key for up to 8 days after its `KeySince` (section 10.6) but control envelopes to the current key at any age, so until a late rotation lands a sender may still seal to the key, and an envelope sealed to it may still be fresh (section 6.4) for 7 days 1 hour and 5 minutes after. For a key no link names yet, the bound is the time it was retired + 8 days + 7 days 1 hour + 5 minutes, since only a rotate built while it was current can name it. The device then deletes the key, also while the relay refuses its token.
 - The key store has a single writer: one process on the device saves it, so no two saves interleave and a save never removes another's temporary file.
-
-Not yet implemented: the reference client does not rotate its encryption key, so the two-week exposure bound of section 2 does not hold for it yet.
 
 ### 10.8 Pairing
 
@@ -504,9 +537,106 @@ A v1 client never creates `enroll` links, and the rules below bound what one tha
 
 Enrollment semantics beyond these rules, including fork proofs that involve expired enrollment keys, are left to a later revision of this specification, which must come before clients issue enrollment keys for unattended joins.
 
-### 10.10 Acknowledgements
+### 10.10 Acknowledgements and detection
 
-Signed acknowledgements and the rules built on them (peer confirmation of a device's own appends, the isolation warning, checking acknowledgements like envelopes, the sent-envelope check, and the chain positions shown for each device) are left to a later revision of this specification.
+Devices confirm each other's state with signed acknowledgements. They live inside the sealed message of a control envelope (section 6.2), not in a structure of their own: the envelope signature and the HPKE info, which binds `to_session`, give them domain separation, and no other structure carries them. An acknowledgement therefore gets every check an envelope gets: chain position, signature, freshness, counter, deduplication and the stop states. On top of them a device notices when it is cut off, when a peer goes silent, and when its own key or a peer's key signs envelopes the device holding it did not send.
+
+The alarms `ack_conflict`, `bad_control` and `key_squatted` rest on signed evidence of a misused key. Status lists them before every other warning, says how many warnings it leaves out, and a full warning store evicts every other alarm before them.
+
+#### Sending acknowledgements
+
+- An envelope that fails the form check (section 6.4, step 11) passed the signature check, so the device drops it and raises `bad_control`, an alarm whose subject is the signer.
+- A device acknowledges each text envelope it accepts as `delivered` once it has stored it, and as `read` once an agent has seen its full text. It acknowledges each announcement once, as `delivered`; deduplication (section 10.6) keeps a replay from being acknowledged again. It never acknowledges an acknowledgement message.
+- Acknowledgements are queued per recipient device and flushed every 2 seconds, at most 256 per control envelope. A recipient whose control lane still holds an unsent envelope gets none until that one is sent, so its acknowledgements coalesce in the queue. Queued acknowledgements older than 7 days are dropped. In a stop none are sealed (section 10.4). When the recipient's current key cannot be had, its acknowledgements wait in the queue, the device raises `key_unavailable` naming the recipient, as it does for an announcement (section 10.5), and it fetches that key again no sooner than a minute later.
+
+#### Records
+
+- Before uploading any envelope it signs, a device records `(id, to_device, to_session, lane, form, sent_at, sig_hash)` in the transaction that queues it, `form` being `text`, `announcement` or `ack`. It sets `first_post_at` locally, to the time the attempt began, once a post attempt ends that reached the relay: its request headers were written after the TLS handshake, the relay answered it, or the relay answered anything else (an HTTP answer or a stream frame) while it ran. Request headers are not subject to HTTP/2 flow control, so a relay that holds the request body back, for instance by never opening a flow-control window, starts the clock even while it sends this device nothing else. An attempt that never connects while nothing arrives from the relay starts nothing. Held text (section 10.6) is recorded when it is sealed, with the sealed header's `sent_at`.
+- Every envelope the device accepts is recorded as `(from_device, id, lane, form, sent_at, sig_hash)`.
+- Both records are kept 30 days after `sent_at`. `sent_since` is the time the device started keeping the signed record, plus 5 minutes when that start upgraded a store that already held messages, since envelopes signed just before the upgrade may still be in flight; a store created with the record has no such envelopes and takes the creation time. The signed record is complete from `sent_since` on.
+
+#### Checking acknowledgements
+
+- The check window is `sent_at >= max(sent_since, now - 29 days)`. It has no upper bound: an honest acknowledgement carries a `sent_at` this device stamped.
+- An entry is considered only when its `from_device` is this device and its `sent_at` lies inside the check window; other entries are ignored.
+- A considered entry applies when its `id` is in the signed record, the acknowledgement envelope's sender is that record's `to_device`, and the `sig_hash` matches. It then moves a text message's status forward through `queued`, `sent`, `delivered` and `read` (`expired` and `refused` may still move to `delivered` or `read`), or marks an announcement acknowledged. A matching acknowledgement of an acknowledgement envelope changes nothing.
+- A text message with no `delivered` acknowledgement by `sent_at + 7 days` shows as `expired` to its sender; a later acknowledgement still moves it to `delivered` or `read`.
+- Every other considered entry raises `ack_conflict`. No honest device produces one: `to_device` is signed, so only the recipient can open an envelope, and every ID is signed once.
+
+`ack_conflict` is an alarm whose subject is the acking device; it lists up to 8 of the IDs. It does not stop the device: the acknowledgement is the acking device's claim, and the envelope it acknowledges cannot be forwarded to anyone else. Its text says that this device's key or the acking device's key signed an envelope this device did not send, and gives the activity check. It clears when the acking device is revoked.
+
+#### Missing acknowledgements
+
+- A text or announcement envelope sent to peer P is owed an acknowledgement once this device accepts any envelope from P whose header `sent_at` lies between 1 hour and 6 days after the owed envelope's `first_post_at`, inside the relay's 7-day retention. Acknowledgement envelopes and envelopes the relay refused are never owed.
+- Owed acknowledgements still missing after 24 hours of reachable uptime raise `ack_missing`, an alarm whose subject is P. The clock starts when an acknowledgement from P first becomes owed and runs while any is owed. Its text says that a relay dropping this device's envelopes or P's acknowledgements can hide this device's key being used toward P, and gives the activity check.
+- A counter gap in P's control lane raises `control_gap`, an alarm whose subject is P, kept apart from gaps in P's text lane so neither replaces the other. It is worded as possibly suppressed acknowledgements, or acknowledgements that expired while this device was offline, and points to the same check.
+
+#### Uptime clocks
+
+A device keeps two clocks on durable storage:
+
+- process uptime, advanced while the device's client process runs, including while the relay refuses its token;
+- reachable uptime, advanced the same way but only while the relay has answered anything (an HTTP answer or a stream frame) within the last 6 hours.
+
+Each 30-second tick adds at most 30 seconds, so waking from sleep does not make either clock jump. The isolation warning counts process uptime; `silent_peer` and `ack_missing` count reachable uptime, so a device without network stops counting them after 6 hours. Both clocks start at zero when the device starts keeping them.
+
+#### Control lane refusals
+
+- No relay answer drops a control envelope or releases its counter. A refused control envelope stays at the head of its lane and is retried after the relay's `retry_after`, at least 1 minute and at most 1 hour apart, while acknowledgements keep coalescing behind it. A control envelope refused 1 hour or more after its `sent_at` raises the warning `control_refused`, whose subject is the recipient. The relay can cause it at will, so it is kept apart from alarms; it clears once the lane posts again or the envelope is dropped.
+- It is dropped, its counter kept, at `sent_at + 7 days` or once the synced chain shows the recipient revoked, so the recipient sees a gap.
+- Take device Q acknowledging to device D an envelope that D's key signed but D did not send. A relay that wants to hide that acknowledgement from D has three choices. It delivers it, and D raises `ack_conflict`. It accepts and then drops it, and D sees a gap in Q's control lane. Or it keeps refusing it, which stalls Q's control lane: D then raises `ack_missing` once text that Q sent at least an hour after one of D's envelopes to Q reaches D, and otherwise `silent_peer` within a day of applying Q's next own link.
+
+#### Peer positions and confirmation
+
+- A device takes a peer's position only from verified headers whose chain position passed the checks of section 10.4. A peer's stored seq and head change only to a higher seq. Its `seen_at` (newest header `sent_at` of any of its envelopes) and `ack_at` (newest header `sent_at` of its acknowledgement envelopes) never move back.
+- An own link at seq `s` is confirmed when an active `device` entry other than this device (never the recovery entry) has a stored position at or past `s`.
+- `falar devices` flags a peer whose stored position is still below the seq of a revoke link that came after the peer's own add link, 1 hour after that revoke link's time.
+
+#### Isolation
+
+While another active `device` entry exists, a device warns `isolated` (an alarm) after 24 hours of process uptime in any of these conditions:
+
+- an own accepted link is unconfirmed, counting only links above the chain seq the device held when it started keeping peer positions (0 for a device set up with them), since peers reported no positions for earlier links;
+- an own link is pending or refused;
+- a rotation has been due without a confirmed rotate link;
+- the relay refused this device's token while the pinned chain lists it as active. The condition holds from the first refusal of a token until a chain sync succeeds with a different token. The refused token and the time of its first refusal are kept on durable storage, so the condition holds across restarts, and a relay that accepts the refused token again does not end it. The warning names that time and tells the user to run `falar login`, which logs in again and stores a new token whenever the stored token is the refused one, even while the relay accepts it. A login the relay then refuses with `forbidden` (section 14.3) stores no new token, so the condition holds through it.
+
+The uptime clock for it is kept on durable storage and runs only while a condition holds, for as long as the client process runs, including while the relay refuses its token. The warning names each silent peer with its last `seen_at` and position, and the last time this device was connected to the relay. A relay cutting a device off and a takeover of its key look the same from that device alone, so the warning gives two checks that decide between them:
+
+- `falar devices rotations <this device>` on another device, compared here by (seq, link hash);
+- `falar devices activity compare <that device>` here, fed with the output of `falar devices activity <this device> --entries` on the other device.
+
+It clears when the condition ends.
+
+#### Silent peers
+
+When a device applies a link signed by an active `device` entry P at seq `s`, and no verified envelope from P reaches a position at or past `s` within 24 hours of reachable uptime, the device warns `silent_peer` (an alarm whose subject is P). The text says that P may be offline, or that a relay may be dropping P's traffic, which can hide this device's key being used toward P, and gives the activity check with P. The warning clears when such an envelope arrives or P is revoked. A later link of P applied while the clock runs moves the clock to that link's seq and keeps its start.
+
+P announces every own link, so a relay that drops P's traffic to this device is noticed within 24 hours of reachable uptime after this device applies P's next link. The relay can hold that link back until this device's own next append, up to 7 days. Counted from P's append, the warning therefore comes after about 8 days at worst. Counted from the moment the relay starts dropping P's traffic, it comes after about 15 days at worst: up to 7 days until P's next link, up to 7 more while the link is held back, and 24 hours of reachable uptime.
+
+#### Activity check
+
+- `falar devices activity <id>` prints, per UTC day, the number of envelopes signed to and accepted from that device, marking days on or before `sent_since` as incomplete.
+- `falar devices activity <id> --entries [--days N]` (N from 1 to 30, default 30) prints a block of:
+  - a version line;
+  - the printing device, the peer, the printing device's `sent_since`, the as-of time and the range start;
+  - the number of signed and of accepted entries;
+  - one line per entry, `signed|accepted sent_at lane form id sig_hash`, with the full RFC 3339 `sent_at`;
+  - an end line.
+
+  Entries that would take more than the local socket's 16 MiB are refused with a pointer to `--days`.
+- The user copies the block from the other device's own terminal, never through falar, since falar messages from a device whose key is in question can be forged. Every warning that gives the activity check says so, and so does the comparison's output.
+- `falar devices activity compare <id>` reads such a block, printed on device `<id>`, from standard input (at most 16 MiB). It refuses, giving no verdict, any input that:
+  - names devices other than `<id>` and this device;
+  - has counts that do not match its lines;
+  - lacks the end line;
+  - has a line it cannot parse (it reports how many, and never echoes them).
+- It reads this device's own entries only from the block's range start on, so a block printed with `--days` compares even when 30 days of entries would not fit.
+- It judges only entries whose `sent_at` lies from `max(both sent_since, both range starts, now - 30 days + 1 hour, as_of - 30 days + 1 hour)` to the block's `as_of` minus 60 seconds. The 60 seconds cover whole-second stamps and an envelope recorded in the second of printing, or committed after it. Unmatched entries outside that window are listed with no verdict. When the window is empty, it says that nothing could be compared and gives no verdict.
+- Verdicts, each attributed to the other device's block:
+  - an envelope the block lists as accepted from this device that this device never signed, or signed with another `sig_hash`: if the block came unaltered from the other device, this device's key signed envelopes this device did not send;
+  - an envelope this device accepted from the other device that the block does not list as signed, or lists with another `sig_hash`: the other device's key is in other hands;
+  - envelopes signed but not accepted: listed as dropped or not yet delivered, with no verdict on keys.
 
 ## 11. Limits
 
@@ -526,14 +656,32 @@ Signed acknowledgements and the rules built on them (peer confirmation of a devi
 | Envelope (header, sealed and signature bytes) | 448 KiB (458,752 bytes) | `envelope.MaxEnvelope` |
 | Message text | 64 KiB (65,536 bytes) of UTF-8 | `envelope.MaxText` |
 | Files per message | 5 | `envelope.MaxFiles` |
+| Acknowledgements per message | 256 | `envelope.MaxAcks` |
+| Control envelope (header, sealed and signature bytes) | 96 KiB (98,304 bytes) | `api.MaxControlEnvelope` |
 | Envelope freshness | 7 days + 1 hour | `envelope.Freshness` |
 | File plaintext | 25 MiB (26,214,400 bytes) | `filecrypt.MaxSize` |
 | File name | 255 bytes | |
 | Grant plaintext | 28,835,156 bytes | `pairing.MaxGrant` |
 | Grant `sealed` | 28,835,156 + 1,136 bytes | |
-| Encryption key rotation interval | 7 days | client rule |
-| Retired key retention | 7 days | client rule |
+| Encryption key rotation interval | 7 days from `KeySince` | client rule |
+| Retired private key | kept until the chain no longer names it and `max(KeySince(key) + 8 days, replaced) + 7 days 1 hour + 5 minutes` | client rule |
 | Failed approvals | 3 per hour per device | client rule |
+| Acknowledgement flush | every 2 seconds per recipient device; queued acknowledgements dropped after 7 days | client rule |
+| Envelope records | 30 days after `sent_at`; the signed record is complete from `sent_since` | client rule |
+| Acknowledgement check window | `sent_at >= max(sent_since, now - 29 days)` | client rule |
+| Text expiry seen by senders | no `delivered` acknowledgement by `sent_at + 7 days` | client rule |
+| Held text | expires 7 days after it was sent; at most 256 messages or 16 MiB per recipient | client rule |
+| Isolation warning | 24 hours of process uptime in an isolation condition | client rule |
+| Silent peer warning | 24 hours of reachable uptime | client rule |
+| Missing acknowledgements | owed after a peer envelope 1 hour to 6 days after the first post attempt; alarm after 24 hours of reachable uptime | client rule |
+| Refused control envelope | retried at least 1 minute and at most 1 hour apart; warning after 1 hour; dropped at `sent_at + 7 days` | client rule |
+| Activity compare input | 16 MiB; `--days` 1 to 30 | client rule |
+| Revocation not acknowledged | flagged 1 hour after the revoke link's time | client rule |
+| Relay chain fetch for fork proofs | past the first page, at most once per 10 minutes, and not again for an unchanged relay head; at most 64 pages | client rule |
+| Fork proof attempts | none for 10 minutes after a failed attempt | client rule |
+| Uploaded keys not yet named by a rotate link | 2 per device; deleted 24 hours after upload | relay |
+| Minimum rotate interval | 6 days after the later of the signer's `KeySince` and one week before the account's creation, by default; 1 second to 6.5 days | relay setting |
+| Control envelopes | per device a burst of 20, then 60 per minute; 50,000 per account per day by default | relay setting |
 
 ## 12. Domain strings
 
@@ -555,7 +703,7 @@ Signed acknowledgements and the rules built on them (peer confirmation of a devi
 | `falar-pair-grant-sig-v1` | grant signature | `D(domain, T \|\| sealed)` |
 | `falar-relay-login-v1` | device login proof | `D(domain, SHA-256(credential))`; section 14.3 |
 
-The file reference digest `sha256` (section 7) uses no domain string.
+The file reference digest `sha256` (section 7) and an acknowledgement's `sig_hash` (section 6.2) use no domain string.
 
 ## 13. Test vectors
 
@@ -586,8 +734,9 @@ Byte strings in the file are standard base64 and hashes lowercase hex, as on the
 - `login_proof`: device A's login proof (section 14.3) for a GitHub login with the token `gho_test`: the token, the credential, A's signing key and the proof.
 - `file`: a plaintext, its ciphertext and its reference.
 - `envelope`: an envelope from A to B, sealed to B's key, at chain position 3, carrying the file's reference with a `blob_id` and a text that holds every character class the encoder escapes (control characters, `"`, `\`, `<`, `>`, `&`, U+2028, U+2029) as well as U+007F and other non-ASCII characters, which it writes raw. It gives the header as text, the message plaintext, B's private key (`open_key`) and the envelope.
+- `ack_message`: B's control envelope to A, sealed to A's rotated key, at chain position 3 with counter 1, acknowledging the `envelope` vector as `delivered` and as `read` with its `sig_hash`. It gives the header as text, the message plaintext, A's rotated private key (`open_key`) and the envelope.
 
-Every value except the file and envelope ciphertexts follows from the inputs and must be reproduced exactly. The file and envelope use fresh randomness each time `vectors.json` is generated; an implementation checks that they decrypt and verify, opening the envelope with `now` set to the fixed time.
+Every value except the file, envelope and acknowledgement ciphertexts and the `sig_hash` that follows from the envelope's ciphertext follows from the inputs and must be reproduced exactly. The file and both envelopes use fresh randomness each time `vectors.json` is generated; an implementation checks that they decrypt and verify, opening the envelopes with `now` set to the fixed time.
 
 ## 14. Wire protocol
 
@@ -612,6 +761,7 @@ A device is *registered* once it has logged in, and *active* while it is an acti
 | Device ID | section 3.2 |
 | Device token | `fdt_` followed by 32 random bytes in unpadded base64url (RFC 4648 section 5), 43 characters |
 | Message ID | the envelope header's `id` (section 6.1) |
+| Encryption key hash in a path | section 3.2 |
 
 The relay stores device tokens only as their SHA-256 hash. An account ID is also the `account` field of the chain (section 5.2) and of envelope headers (section 6.1).
 
@@ -646,6 +796,8 @@ Both answer `LoginResult`: the account ID, the device ID (derived from the hello
 | PUT `/v1/sessions/{id}` | active | `SessionUpdate` | `Session` |
 | GET `/v1/sessions` | active | | `SessionList` |
 | POST `/v1/messages` | active | `Send` | `Sent` |
+| PUT `/v1/keys` | active | `KeyUpload` | none |
+| GET `/v1/keys/{hash}` | active | | `KeyAnswer` |
 | GET `/v1/stream?after=S` | active | WebSocket (section 14.7) | |
 | GET `/v1/events?after=S` | active | server-sent events (section 14.7) | |
 | GET `/v1/poll?after=S&wait=W` | active | | `Poll` |
@@ -681,6 +833,8 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 | `SessionList` | `sessions` (list of `Session`) |
 | `Send` | `envelope` (envelope) |
 | `Sent` | `id` (message ID), `duplicate` (boolean) |
+| `KeyUpload` | `enc` (byte string, encryption public key) |
+| `KeyAnswer` | `enc` (byte string, encryption public key) |
 | `Event` | `type` (string), then, each omitted when empty: `seq` (integer), `envelope` (envelope), `chain_seq` (integer), `chain_head` (hash), `pairing_id` (ID) |
 | `Poll` | `events` (list of `Event`) |
 | `Ack` | `up_to` (integer) |
@@ -710,6 +864,7 @@ A receiver refuses a body larger than its cap before decoding it; the relay answ
 | `Send` | `MaxSendBody` = 448 KiB × 4/3 + 4 KiB | 615,765 |
 | `PairingStart`, `PairingOffer`, `PairingReveal`, abort | `MaxPairingBody` | 8,192 |
 | `Ack`, as a body or a WebSocket frame | `MaxAckFrame` | 1,024 |
+| `KeyUpload`, `KeyAnswer` | `MaxKeyBody` | 8,192 |
 | `ChainPage` | `MaxChainPage` | 2,097,152 |
 | `SessionList` | `MaxSessionList` | 4,194,304 |
 | `PairingList` | `MaxPairingList` | 65,536 |
@@ -762,7 +917,10 @@ Only envelopes are queued. Other events reach the streams and polls open when th
 - for a genesis, the account has no chain, the link's `account` is the account ID and its first device is the caller; otherwise the caller is active and is the link's signer;
 - it is not an `enroll` link and not an `add` signed by an enrollment key, both refused in v1 with `forbidden`;
 - it applies to the relay's chain by the rules of section 5.5 (else `bad_request`);
-- after an `add`, the account's active `device` entries stay within the account's device limit, which is at most 100 (else `limit_reached`).
+- after an `add`, the account's active `device` entries stay within the account's device limit, which is at most 100 (else `limit_reached`);
+- for a `rotate`, the relay holds a key uploaded by the signer whose hash is `enc_hash` (section 14.13), and the link's `time` is at least the minimum rotate interval after the later of the signer's `KeySince` and one week before the relay created the account (else `bad_request`). Link times are the account's own, so the account's creation time is what bounds how many rotates fit into its age. The interval is a relay setting from 1 second to 6.5 days, 6 days by default, so a device rotating every 7 days is never refused, even with a clock that lagged by up to about 8 days when it set its first key. Accepting the rotate marks that key named.
+
+The relay keeps a byte budget per account for its chain, which counts every link except rotates: a rotate is never refused for the budget. The relay's storage limits still count every link.
 
 The relay stores the link's bytes exactly as decoded and sends `chain` to the account's active devices. A link that makes a device active clears its 1-hour token expiry (section 14.3). A `revoke` of a device revokes its token, closes its streams and polls and deletes its queue.
 
@@ -774,11 +932,11 @@ The relay stores the link's bytes exactly as decoded and sends `chain` to the ac
 
 1. The caller is active (`device_not_active`).
 2. The envelope's size, header and signature verify under the caller's signing key, as in `envelope.VerifySender` (`bad_request`).
-3. The header's `account` and `from_device` are the caller's, and `from_session` is a session of the caller's device (`bad_request`).
-4. `to_session` is a session of `to_device` in the account, and `to_device` is active (`not_found`).
+3. The header's `account` and `from_device` are the caller's, and either both `from_session` and `to_session` are `device` (a control envelope, section 6.1), or neither is and `from_session` is a session of the caller's device. A control envelope is at most 96 KiB (`MaxControlEnvelope`, counted like the 448 KiB of section 6.3). Anything else is `bad_request`.
+4. `to_device` is an active device of the account and, for a session envelope, `to_session` is one of its sessions (`not_found`).
 5. `sent_at` is no more than 7 days and 1 hour in the past and no more than 5 minutes in the future (`bad_request`).
 6. An envelope with the same `id` from the same device that the relay still holds answers `Sent` with `duplicate` true and queues nothing.
-7. Rate limits per session, device and account, daily message and byte caps per account, and queued bytes per recipient device and per account (`rate_limited` with `retry_after`); relay-wide storage limits (`unavailable` with `retry_after`).
+7. Rate limits per session, device and account, daily message and byte caps per account, and queued bytes per recipient device and per account (`rate_limited` with `retry_after`); relay-wide storage limits (`unavailable` with `retry_after`). Control envelopes are limited apart from text: by a per-device control limit (a burst of 20, then 60 per minute) and a daily control cap per account (50,000 by default) instead of the session, device and account rate limits and the daily message cap, so they never use up the limits text envelopes need. They still count toward the daily byte cap and the queued-byte limits.
 
 It then queues the envelope with the recipient's next seq and sends `message` to the recipient's open stream or poll.
 
@@ -818,3 +976,18 @@ A failure answers an HTTP status and an error body (section 14.5).
 | `internal` | 500 | the relay failed |
 
 Clients act on the code and show a fixed text of their own for it; they never show `message`. It is free text from the relay, which a client writes only to its log, stripped of control and format characters and cut to 200 bytes. A client reads an unknown code as `internal`, and caps `retry_after` at one hour.
+
+### 14.13 Keys
+
+A device uploads each new encryption public key before it appends the rotate link that names it (section 10.7), and senders fetch a rotated device's full key by its hash (section 10.6). A device's first key travels in the link that added it (section 5.2) and is not uploaded.
+
+`PUT /v1/keys` stores the caller's key and answers 204:
+
+- `enc` must be a valid encryption public key (section 4.3), else `bad_request`;
+- a key whose hash another device already uploaded is `conflict`;
+- a device holds at most 2 uploaded keys that no rotate link names yet; a third is `limit_reached`;
+- a key the caller uploaded before answers 204 again, whether a rotate link names it or not, and stores no new key; for a key no rotate link names yet, it restarts the 24 hours below.
+
+`GET /v1/keys/{hash}` answers `KeyAnswer` for an uploaded key whose hash is the current encryption key hash of an active device of the caller's account. Any other hash, such as a retired key or one no rotate link names yet, is `not_found`. The caller checks the hash of the bytes it received (section 10.6).
+
+An uploaded key that no rotate link names is deleted 24 hours after its latest upload. A named key that is no longer the current key of an active device is deleted within the hour. Both endpoints are rate limited per device (`rate_limited` with `retry_after`).

@@ -60,6 +60,7 @@ type vectors struct {
 	LoginProof loginProofVector `json:"login_proof"`
 	File       fileVector       `json:"file"`
 	Envelope   envelopeVector   `json:"envelope"`
+	AckMessage envelopeVector   `json:"ack_message"`
 }
 
 type deviceVector struct {
@@ -213,6 +214,18 @@ func (f *fixture) header(t *testing.T) envelope.Header {
 	}
 }
 
+// ackHeader is device B's control envelope to device A, sealed to A's
+// rotated key.
+func (f *fixture) ackHeader(t *testing.T) envelope.Header {
+	t.Helper()
+	return envelope.Header{
+		V: envelope.Version, ID: "101112131415161718191a1b1c1d1e1f", Account: vectorAccount,
+		FromSession: "device", ToSession: "device",
+		FromDevice: f.b.ID(), ToDevice: f.a.ID(), ToKey: f.encA2.Public().KeyID(),
+		Counter: 1, ChainSeq: f.state.Seq(), ChainHead: envelope.Hash(f.state.Head()), SentAt: vectorTime,
+	}
+}
+
 // deterministic returns every vector that follows from the fixed inputs.
 func (f *fixture) deterministic(t *testing.T) vectors {
 	t.Helper()
@@ -337,6 +350,24 @@ func (f *fixture) sealed(t *testing.T, v *vectors) {
 		t.Fatal(err)
 	}
 	v.Envelope = envelopeVector{HeaderText: string(e.Header), Plaintext: string(plain), OpenKey: key, Envelope: e}
+
+	h := f.header(t)
+	sig := envelope.SigHashOf(e)
+	am := envelope.Message{Acks: []envelope.Ack{
+		{FromDevice: f.a.ID(), ID: h.ID, SentAt: h.SentAt, Kind: envelope.AckDelivered, SigHash: sig},
+		{FromDevice: f.a.ID(), ID: h.ID, SentAt: h.SentAt, Kind: envelope.AckRead, SigHash: sig},
+	}}
+	ae, err := envelope.Seal(f.b, f.a.ID(), f.encA2.Public(), f.ackHeader(t), am)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err = json.Marshal(am); err != nil {
+		t.Fatal(err)
+	}
+	if key, err = f.encA2.Bytes(); err != nil {
+		t.Fatal(err)
+	}
+	v.AckMessage = envelopeVector{HeaderText: string(ae.Header), Plaintext: string(plain), OpenKey: key, Envelope: ae}
 }
 
 // TestVectors checks testdata/vectors.json against the packages. With
@@ -381,6 +412,7 @@ func TestVectors(t *testing.T) {
 	checkPairingLive(t, f)
 	checkFile(t, &got)
 	checkEnvelope(t, f, &got)
+	checkAckMessage(t, f, &got)
 }
 
 func loadVectors(t *testing.T) vectors {
@@ -667,6 +699,60 @@ func checkEnvelope(t *testing.T, f *fixture, v *vectors) {
 	plain, err := hpke.Open(key.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), withDomain("falar-envelope-v1", e.Header), e.Sealed)
 	if err != nil || string(plain) != ev.Plaintext || len(e.Sealed) != 1120+len(plain)+16 {
 		t.Errorf("envelope HPKE layout: %v", err)
+	}
+}
+
+// checkAckMessage opens B's acknowledgement of the envelope vector and
+// rebuilds its plaintext and sig_hash from section 6.2.
+func checkAckMessage(t *testing.T, f *fixture, v *vectors) {
+	t.Helper()
+	av := v.AckMessage
+	e := av.Envelope
+	wantHeader, _ := json.Marshal(f.ackHeader(t))
+	if string(e.Header) != av.HeaderText || !bytes.Equal(e.Header, wantHeader) {
+		t.Errorf("ack header:\n got %s\nwant %s", e.Header, wantHeader)
+	}
+	sum := sha256.Sum256(v.Envelope.Envelope.Sig)
+	ack := func(kind string) string {
+		return `{"from_device":"` + f.a.ID().String() + `","id":"000102030405060708090a0b0c0d0e0f","sent_at":"2026-01-01T00:00:00Z","kind":"` +
+			kind + `","sig_hash":"` + hex.EncodeToString(sum[:16]) + `"}`
+	}
+	wantPlain := `{"acks":[` + ack("delivered") + `,` + ack("read") + `]}`
+	if av.Plaintext != wantPlain {
+		t.Errorf("ack plaintext:\n got %s\nwant %s", av.Plaintext, wantPlain)
+	}
+	key, err := devicekey.ParseEncKey(av.OpenKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.Public().KeyID() != f.encA2.Public().KeyID() {
+		t.Error("open_key is not device A's rotated key")
+	}
+	links := make([]chain.Link, len(v.Chain))
+	for i, lv := range v.Chain {
+		links[i] = lv.Link
+	}
+	s, err := chain.Verify(links, chain.Pin{Genesis: links[0].Hash()}, v.Time)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := func(id devicekey.KeyID) (*devicekey.EncKey, bool) { return key, key.Public().KeyID() == id }
+	h, m, err := envelope.Open(e, v.Time, f.a.ID(), v.Account, s.MessageSender, keys)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if !envelope.IsControl(h) || !m.IsAck() || len(m.Acks) != 2 {
+		t.Fatalf("opened %+v, %+v", h, m)
+	}
+	if mb, _ := json.Marshal(m); string(mb) != wantPlain {
+		t.Errorf("opened message %s", mb)
+	}
+	if !ed25519.Verify(f.b.PublicKey(), withDomain("falar-envelope-sig-v1", u32(len(e.Header)), e.Header, e.Sealed), e.Sig) {
+		t.Error("ack envelope signature layout")
+	}
+	plain, err := hpke.Open(key.HPKE(), hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), withDomain("falar-envelope-v1", e.Header), e.Sealed)
+	if err != nil || string(plain) != wantPlain {
+		t.Errorf("ack envelope HPKE layout: %v", err)
 	}
 }
 

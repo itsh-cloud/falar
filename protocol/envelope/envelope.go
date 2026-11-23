@@ -63,7 +63,7 @@ type Header struct {
 	FromDevice  devicekey.ID    `json:"from_device"`
 	ToDevice    devicekey.ID    `json:"to_device"`
 	ToKey       devicekey.KeyID `json:"to_key"`
-	Counter     uint64          `json:"counter"`   // per (FromDevice, ToDevice), starts at 1
+	Counter     uint64          `json:"counter"`   // per (FromDevice, ToDevice, lane), starts at 1
 	ChainSeq    uint64          `json:"chain_seq"` // sender's relay-accepted chain head when sealing
 	ChainHead   Hash            `json:"chain_head"`
 	SentAt      time.Time       `json:"sent_at"` // UTC, second precision
@@ -88,7 +88,8 @@ func NewID() (string, error) {
 
 // Seal fills in the header's version, devices and recipient key, encrypts m
 // to toKey and signs the result. It fails rather than produce an envelope
-// Open would refuse.
+// Open would refuse, including one whose message does not have the form its
+// sessions call for (CheckForm).
 func Seal(from *devicekey.Signer, toDevice devicekey.ID, toKey devicekey.EncPublic, h Header, m Message) (Envelope, error) {
 	if err := m.validate(); err != nil {
 		return Envelope{}, err
@@ -121,6 +122,9 @@ func Seal(from *devicekey.Signer, toDevice devicekey.ID, toKey devicekey.EncPubl
 		return Envelope{}, fmt.Errorf("%w: %w", ErrBadMessage, err)
 	}
 	if _, err := decodeMessage(plain); err != nil {
+		return Envelope{}, err
+	}
+	if err := CheckForm(h, m); err != nil {
 		return Envelope{}, err
 	}
 	sealed, err := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wire.Domain(infoDomain, header), plain)
@@ -170,6 +174,9 @@ func Open(e Envelope, now time.Time, self devicekey.ID, account string,
 	}
 	m, err := decodeMessage(plain)
 	if err != nil {
+		return Header{}, Message{}, err
+	}
+	if err := CheckForm(h, m); err != nil {
 		return Header{}, Message{}, err
 	}
 	return h, m, nil

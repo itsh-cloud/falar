@@ -489,6 +489,23 @@ func TestHeartbeatKeepsWSAlive(t *testing.T) {
 	}
 }
 
+func TestFramesCountAsAnswers(t *testing.T) {
+	for _, tr := range []Transport{TransportWS, TransportSSE} {
+		t.Run(string(tr), func(t *testing.T) {
+			f := newFakeRelay()
+			s := startStream(t, f, 0, tr)
+			if ev := <-s.Events(); ev.Type != api.EventReady {
+				t.Fatalf("got %+v, want ready", ev)
+			}
+			at := s.c.LastAnswer()
+			if at.IsZero() {
+				t.Fatal("no answer after ready")
+			}
+			eventually(t, "a heartbeat counted", func() bool { return s.c.LastAnswer().After(at) })
+		})
+	}
+}
+
 func TestSilentTransportAbandoned(t *testing.T) {
 	f := newFakeRelay()
 	f.heartbeat = 0

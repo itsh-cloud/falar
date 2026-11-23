@@ -44,6 +44,9 @@ func (c *CLI) status(ctx context.Context) error {
 	for _, w := range st.Warnings {
 		c.printf("Warning: %s (%d times, last %s)\n", escape(w.Detail), w.Count, w.LastAt.Local().Format(time.DateTime))
 	}
+	if st.MoreWarnings > 0 {
+		c.printf("%d more warnings\n", st.MoreWarnings)
+	}
 	c.printf("Unread messages: %d\n", st.Unread)
 	return nil
 }
