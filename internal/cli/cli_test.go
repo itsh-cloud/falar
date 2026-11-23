@@ -19,6 +19,7 @@ import (
 	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/internal/paths"
 	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
 )
 
@@ -48,6 +49,10 @@ type fakeAdmin struct {
 	aborted   []string
 	devices   []daemon.DeviceInfo
 	abortErr  error
+
+	rotations    []daemon.RotationInfo
+	activity     daemon.ActivityReport
+	activityReqs []daemon.ActivityReq
 }
 
 func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }
@@ -74,6 +79,15 @@ func (f *fakeAdmin) Abort(_ context.Context, id string) error {
 }
 func (f *fakeAdmin) Revoke(context.Context, devicekey.ID) (daemon.Revoked, error) {
 	return daemon.Revoked{Seq: 4}, nil
+}
+func (f *fakeAdmin) Rotations(context.Context, devicekey.ID) ([]daemon.RotationInfo, error) {
+	return f.rotations, nil
+}
+func (f *fakeAdmin) Activity(_ context.Context, r daemon.ActivityReq) (daemon.ActivityReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.activityReqs = append(f.activityReqs, r)
+	return f.activity, nil
 }
 
 type fakeDaemon struct {
@@ -456,6 +470,10 @@ func TestCLIEscapesRelayStrings(t *testing.T) {
 	if code != 0 || strings.ContainsAny(out, "\x1b\x07") {
 		t.Fatalf("exit %d, output %q", code, out)
 	}
+	h.daemon.st.MoreWarnings = 6
+	if code, out := h.run(nil, "status"); code != 0 || !strings.Contains(out, "\n6 more warnings\n") {
+		t.Fatalf("more warnings: exit %d, output %q", code, out)
+	}
 	h.daemon.peers = []daemon.Peer{{ID: "id\x1b", Name: "n", Machine: "m", Status: "active\x1b", Harness: "codex"}}
 	if code, out := h.run(nil, "sessions"); code != 0 || strings.Contains(out, "\x1b") {
 		t.Fatalf("sessions: exit %d, output %q", code, out)
@@ -566,6 +584,57 @@ func TestLoginPinnedDeviceTokenRefused(t *testing.T) {
 		r.mu.Unlock()
 		if code, out := h.run(nil, "login"); code != 1 || !strings.Contains(out, "refused this device's login") {
 			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		if creds, err := paths.LoadCredentials(h.dirs); err != nil || creds != old {
+			t.Fatalf("credentials changed: %v", err)
+		}
+	})
+}
+
+func TestLoginReplacesTokenRefusedOnce(t *testing.T) {
+	setup := func(t *testing.T, refused string) (*cliRelay, *harness, paths.Credentials) {
+		r := newCLIRelay(t)
+		h := newHarness(t, r)
+		if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 0 {
+			t.Fatalf("first login: %d\n%s", code, out)
+		}
+		creds, err := paths.LoadCredentials(h.dirs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refused == "" {
+			refused = creds.DeviceToken
+		}
+		st, err := store.Open(h.dirs.StateDB())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		if err := st.SetTokenRefused(refused, time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		return r, h, creds
+	}
+	t.Run("stored token", func(t *testing.T) {
+		r, h, old := setup(t, "")
+		starts := h.starts
+		code, out := h.run(nil, "login")
+		if code != 0 || r.loginCount() != 2 || h.starts != starts+1 ||
+			!strings.Contains(out, "The relay refused this device's token at 2026-11-20T09:00:00Z; logging in again to replace it.") {
+			t.Fatalf("exit %d, %d logins, %d daemon starts:\n%s", code, r.loginCount(), h.starts-starts, out)
+		}
+		creds, err := paths.LoadCredentials(h.dirs)
+		if err != nil || creds.DeviceID != old.DeviceID || creds.DeviceToken == old.DeviceToken {
+			t.Fatalf("credentials %v: same device %v, new token %v", err, creds.DeviceID == old.DeviceID, creds.DeviceToken != old.DeviceToken)
+		}
+		if !h.pinned() {
+			t.Fatal("the pin was lost")
+		}
+	})
+	t.Run("another token", func(t *testing.T) {
+		r, h, old := setup(t, "fdt_other")
+		if code, out := h.run(nil, "login"); code != 1 || !strings.Contains(out, "already set up") || r.loginCount() != 1 {
+			t.Fatalf("exit %d, %d logins:\n%s", code, r.loginCount(), out)
 		}
 		if creds, err := paths.LoadCredentials(h.dirs); err != nil || creds != old {
 			t.Fatalf("credentials changed: %v", err)
@@ -830,4 +899,110 @@ func newSigner(t *testing.T) *devicekey.Signer {
 		t.Fatal(err)
 	}
 	return devicekey.NewSigner(seed)
+}
+
+func TestDevicesListShowsPositions(t *testing.T) {
+	h := newHarness(t, nil)
+	at := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
+	self, peer := devicekey.ID{1}, devicekey.ID{2}
+	h.admin.devices = []daemon.DeviceInfo{
+		{ID: self, Name: "laptop", Kind: "device", Self: true, AddedAt: at, KeySince: at, Rotations: 2},
+		{ID: peer, Name: "desk\x1b[2Jtop\u202e", Kind: "device", AddedAt: at, KeySince: at, Rotations: 1,
+			SeenAt: at.Add(time.Hour), Seq: 7, AckAt: at.Add(2 * time.Hour), MissingRevokes: []uint64{9}},
+		{ID: devicekey.ID{3}, Name: "phone", Kind: "device", AddedAt: at, KeySince: at},
+	}
+	code, out := h.run(nil, "devices")
+	if code != 0 || strings.ContainsAny(out, "\x1b\u202e") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+	for _, want := range []string{
+		"key since 2026-11-23 10:00:00, 2 rotations",
+		"last heard from 2026-11-23 11:00:00 at chain position 7, last acknowledgement 2026-11-23 12:00:00",
+		"has not shown the revoke at chain position 9",
+		"not heard from yet",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestActivityCommands(t *testing.T) {
+	h := newHarness(t, nil)
+	at := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
+	self, peer := devicekey.ID{1}, devicekey.ID{2}
+	h.admin.devices = []daemon.DeviceInfo{{ID: self, Self: true, Kind: "device"}, {ID: peer, Kind: "device"}}
+	h.admin.rotations = []daemon.RotationInfo{{Seq: 3, Time: at, LinkHash: chain.Hash{7}}, {Seq: 5, Time: at, NotAccepted: true, SignedHere: true}}
+	code, out := h.run(nil, "devices", "rotations", self.String())
+	if code != 0 || !strings.Contains(out, "seq 3") || !strings.Contains(out, "NOT signed by this device") ||
+		!strings.Contains(out, "signed here, not in the chain") {
+		t.Fatalf("rotations: exit %d:\n%s", code, out)
+	}
+
+	h.admin.activity = daemon.ActivityReport{Device: self, Peer: peer, SentSince: at.Add(-48 * time.Hour), AsOf: at, From: at.Add(-24 * time.Hour),
+		Days: []daemon.ActivityDay{{Day: at.Truncate(24 * time.Hour), SignedTo: 3, AcceptedFrom: 2}}}
+	code, out = h.run(nil, "devices", "activity", peer.String())
+	if code != 0 || !strings.Contains(out, "2026-11-23  signed to it 3  accepted from it 2") {
+		t.Fatalf("activity: exit %d:\n%s", code, out)
+	}
+	if code, out := h.run(nil, "devices", "activity", peer.String(), "--entries", "--days", "31"); code != 2 {
+		t.Fatalf("--days 31: exit %d:\n%s", code, out)
+	}
+	code, out = h.run(nil, "devices", "activity", peer.String(), "--entries", "--days", "1")
+	if code != 0 || !strings.HasPrefix(out, "falar activity 1\n") || !strings.HasSuffix(out, "end\n") {
+		t.Fatalf("entries: exit %d:\n%s", code, out)
+	}
+	if r := h.admin.activityReqs[len(h.admin.activityReqs)-1]; !r.Entries || r.Days != 1 || r.Device != peer {
+		t.Fatalf("request %+v", r)
+	}
+
+	// A block printed by the peer for this device, with one line that
+	// cannot be read: refused without echoing it.
+	block := strings.Replace(out, "device "+self.String(), "device "+peer.String(), 1)
+	block = strings.Replace(block, "peer "+peer.String(), "peer "+self.String(), 1)
+	bad := strings.Replace(block, "end\n", "signed \x1b[2J hidden\nend\n", 1)
+	code, out = h.run(strings.NewReader(bad), "devices", "activity", "compare", peer.String())
+	if code != 1 || !strings.Contains(out, "1 lines of the block cannot be read") || strings.Contains(out, "hidden") {
+		t.Fatalf("compare of a bad block: exit %d:\n%q", code, out)
+	}
+	h.admin.activity.Entries = nil
+	code, out = h.run(strings.NewReader(block), "devices", "activity", "compare", peer.String())
+	if code != 0 || !strings.Contains(out, "No sign of a misused key") {
+		t.Fatalf("compare: exit %d:\n%s", code, out)
+	}
+	if r := h.admin.activityReqs[len(h.admin.activityReqs)-1]; !r.Entries || r.Days != 0 || !r.From.Equal(at.Add(-24*time.Hour)) {
+		t.Fatalf("compare asked for %+v, not the block's range", r)
+	}
+	const copyNote = "Copy the block from the other device's own terminal yourself, never through falar, " +
+		"since falar messages from a device whose key is in question can be forged."
+	if !strings.Contains(out, copyNote) {
+		t.Fatalf("compare does not say how the block travels:\n%s", out)
+	}
+
+	// The peer's block lists an envelope as accepted from this device that
+	// this device never signed.
+	var buf strings.Builder
+	err := daemon.WriteActivityBlock(&buf, daemon.ActivityReport{Device: peer, Peer: self, SentSince: at.Add(-48 * time.Hour), AsOf: at,
+		From: at.Add(-24 * time.Hour), Entries: []daemon.ActivityEntry{{Dir: "accepted", SentAt: at.Add(-time.Hour), Lane: "text", Form: "text",
+			ID: "0123456789abcdef0123456789abcdef"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out = h.run(strings.NewReader(buf.String()), "devices", "activity", "compare", peer.String())
+	verdict := "Device " + peer.String() + "'s block lists envelopes as accepted from this device that this device never signed (or signed differently); " +
+		"if the block came unaltered from device " + peer.String() + ", this device's key signed envelopes this device did not send."
+	if code != 1 || !strings.Contains(out, verdict) || !strings.Contains(out, copyNote) {
+		t.Fatalf("compare with an envelope this device never signed: exit %d:\n%s", code, out)
+	}
+
+	h.admin.activity.SentSince = at
+	code, out = h.run(strings.NewReader(block), "devices", "activity", "compare", peer.String())
+	if code != 1 || !strings.Contains(out, "nothing could be compared") || strings.Contains(out, "No sign") {
+		t.Fatalf("compare over an empty range: exit %d:\n%s", code, out)
+	}
+	h.admin.activity.SentSince = at.Add(-48 * time.Hour)
+	code, out = h.run(strings.NewReader(block), "devices", "activity", "compare", devicekey.ID{3}.String())
+	if code != 1 || !strings.Contains(out, "no verdict") {
+		t.Fatalf("compare with another device: exit %d:\n%s", code, out)
+	}
 }

@@ -749,6 +749,76 @@ func TestRotateByOtherDeviceRejected(t *testing.T) {
 	}
 }
 
+func TestEncReservedAfterRotate(t *testing.T) {
+	c, first, _ := newAccount(t)
+	initial := c.entry(first.ID()).EncHash
+	next := newEnc(t).Hash()
+	if !c.s.EncReserved(initial) || c.s.EncReserved(next) {
+		t.Fatal("before the rotate")
+	}
+	c.append(first, rotateBody(next))
+	if !c.s.EncReserved(initial) || !c.s.EncReserved(next) {
+		t.Fatal("after the rotate")
+	}
+	b, encB := c.addDevice(first)
+	c.append(first, revokeBody(b.ID()))
+	if !c.s.EncReserved(encB.Hash()) {
+		t.Fatal("a revoked device's key is not reserved")
+	}
+	if c.s.Clone().EncReserved(newEnc(t).Hash()) || !c.s.Clone().EncReserved(next) {
+		t.Fatal("Clone")
+	}
+}
+
+func TestRotationsList(t *testing.T) {
+	c, first, _ := newAccount(t)
+	b, _ := c.addDevice(first)
+	type rot struct {
+		by   *devicekey.Signer
+		hash devicekey.EncHash
+		link chain.Link
+		at   time.Time
+	}
+	var all []rot
+	for i, by := range []*devicekey.Signer{first, b, first} {
+		c.now = t0.Add(time.Duration(i+1) * 7 * 24 * time.Hour)
+		h := newEnc(t).Hash()
+		all = append(all, rot{by, h, c.append(by, rotateBody(h)), c.now})
+	}
+	want := func(by *devicekey.Signer) []chain.Rotation {
+		var out []chain.Rotation
+		for i, r := range all {
+			if r.by == by {
+				out = append(out, chain.Rotation{Seq: uint64(i + 2), Time: r.at, EncHash: r.hash, LinkHash: r.link.Hash()})
+			}
+		}
+		return out
+	}
+	check := func(name string, s *chain.State) {
+		t.Helper()
+		for _, by := range []*devicekey.Signer{first, b} {
+			if got := s.Rotations(by.ID()); !slices.Equal(got, want(by)) {
+				t.Errorf("%s: Rotations = %+v, want %+v", name, got, want(by))
+			}
+		}
+		if got := s.Rotations(newSigner(t).ID()); len(got) != 0 {
+			t.Errorf("%s: unknown device has rotations %+v", name, got)
+		}
+	}
+	check("applied", c.s)
+	v, err := chain.Verify(c.links, c.pin(), c.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("verified", v)
+	check("clone", c.s.Clone())
+
+	// The result is a copy, and a revoke keeps the revoked device's history.
+	c.s.Rotations(first.ID())[0].Seq = 99
+	c.append(first, revokeBody(b.ID()))
+	check("after revoke", c.s)
+}
+
 // Enrollment
 
 func TestEnrollmentAddsUntilMax(t *testing.T) {

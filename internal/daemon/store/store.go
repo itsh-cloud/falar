@@ -1,16 +1,23 @@
 // Package store is the daemon's local SQLite database: the verified chain
 // and its pin, the record of this device's own links, sessions, message
-// counters, the outbox, envelopes held for a sync, received messages and
-// warnings.
+// counters, the outbox, envelopes held for a sync, received messages,
+// warnings, the records of envelopes this device signed and accepted, text
+// held for a recipient's key, the acknowledgement queue, fetched peer keys
+// and peer positions.
 package store
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,10 +39,60 @@ const (
 	MaxRelayWarnings = 20
 	// UnreadRetention is how long an unread message is kept after it arrived.
 	UnreadRetention = 7 * 24 * time.Hour
+	// RecordRetention is how long the signed and accepted records keep an
+	// envelope after its sent_at.
+	RecordRetention = 30 * 24 * time.Hour
+	// AckQueueAge is how long an acknowledgement waits in the queue.
+	AckQueueAge = 7 * 24 * time.Hour
+	// SignedExpiry is how long a text message waits for its delivered
+	// acknowledgement before its sender sees it as expired.
+	SignedExpiry = 7 * 24 * time.Hour
+	// HeldOutExpiry is how long text waits for its recipient's key.
+	HeldOutExpiry = 7 * 24 * time.Hour
+	// MaxHeldOut and MaxHeldOutBytes bound the text held per recipient.
+	MaxHeldOut      = 256
+	MaxHeldOutBytes = 16 << 20
+	// OwedAfter and OwedWithin bound when an envelope from a peer makes it
+	// owe an acknowledgement: from OwedAfter to OwedWithin after the owed
+	// envelope's first post attempt.
+	OwedAfter  = time.Hour
+	OwedWithin = 6 * 24 * time.Hour
+)
+
+// Lanes: each has its own counter and outgoing queue per device.
+const (
+	LaneText    = "text"
+	LaneControl = "control"
+)
+
+// Forms of a signed or accepted envelope.
+const (
+	FormText         = "text"
+	FormAnnouncement = "announcement"
+	FormAck          = "ack"
+)
+
+// Meta keys of the detection state. Uptimes are decimal seconds, times
+// decimal unix seconds.
+const (
+	MetaSentSince       = "sent_since"
+	MetaProcessUptime   = "process_uptime"
+	MetaReachableUptime = "reachable_uptime"
+	MetaRelayAnsweredAt = "relay_answered_at"
+	MetaIsolationSince  = "isolation_since"
+	MetaAnnounceSeq     = "announce_seq"
+	// MetaConfirmFromSeq is the chain seq when migration 2 ran: own links
+	// up to it were accepted before peers reported positions.
+	MetaConfirmFromSeq = "confirm_from_seq"
+	// MetaTokenRefused is the device token the relay refused: its
+	// TokenMark, a space, and the time of its first refusal.
+	MetaTokenRefused = "token_refused"
 )
 
 var (
 	ErrHeldFull       = errors.New("store: held envelopes at their limit")
+	ErrHeldOutFull    = errors.New("store: text held for this recipient at its limit")
+	ErrSeen           = errors.New("store: envelope already seen")
 	ErrOwnLinkPending = errors.New("store: an own link is still pending")
 	ErrOwnLinkRefused = errors.New("store: an own link the relay refused still holds its seq")
 	ErrOwnSeqUsed     = errors.New("store: an own link was already signed at this seq")
@@ -111,10 +168,18 @@ func (s *Store) migrate() error {
 	if v > len(migrations) {
 		return fmt.Errorf("store: database schema %d is newer than this build (%d)", v, len(migrations))
 	}
+	fresh := v == 0
 	for i := v; i < len(migrations); i++ {
 		err := s.tx(func(tx *sql.Tx) error {
 			if _, err := tx.Exec(migrations[i]); err != nil {
 				return err
+			}
+			// The margin on sent_since covers envelopes signed before the
+			// upgrade; a database this open created has none.
+			if fresh && i == sentSinceMigration {
+				if _, err := tx.Exec("UPDATE meta SET value = CAST(unixepoch() AS TEXT) WHERE key = ?", MetaSentSince); err != nil {
+					return err
+				}
 			}
 			_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", i+1))
 			return err
@@ -149,10 +214,18 @@ func (s *Store) exec(query string, args ...any) error {
 	return nil
 }
 
+// conn is what *sql.DB and *sql.Tx share, for queries that run in or out
+// of a transaction.
+type conn interface {
+	Exec(string, ...any) (sql.Result, error)
+	Query(string, ...any) (*sql.Rows, error)
+	QueryRow(string, ...any) *sql.Row
+}
+
 // queryAll runs query and turns each row into a T with scan, whose errors
 // are returned as they are.
-func queryAll[T any](db *sql.DB, scan func(*sql.Rows) (T, error), query string, args ...any) ([]T, error) {
-	rows, err := db.Query(query, args...)
+func queryAll[T any](q conn, scan func(*sql.Rows) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
@@ -185,12 +258,35 @@ func unix(t time.Time) int64 { return t.Unix() }
 
 func fromUnix(n int64) time.Time { return time.Unix(n, 0).UTC() }
 
+func fromNullUnix(n sql.NullInt64) time.Time {
+	if !n.Valid {
+		return time.Time{}
+	}
+	return fromUnix(n.Int64)
+}
+
+func sigHash(b []byte) (envelope.SigHash, error) {
+	var h envelope.SigHash
+	if len(b) != len(h) {
+		return h, fmt.Errorf("store: stored sig_hash is %d bytes", len(b))
+	}
+	return envelope.SigHash(b), nil
+}
+
 func parseID(s string) (devicekey.ID, error) {
 	id, err := devicekey.ParseID(s)
 	if err != nil {
 		return devicekey.ID{}, fmt.Errorf("store: stored device ID %q: %w", s, err)
 	}
 	return id, nil
+}
+
+func scanDeviceID(rows *sql.Rows) (devicekey.ID, error) {
+	var s string
+	if err := rows.Scan(&s); err != nil {
+		return devicekey.ID{}, fmt.Errorf("store: %w", err)
+	}
+	return parseID(s)
 }
 
 // GetMeta returns the value stored under key.
@@ -389,6 +485,52 @@ func (s *Store) SetOwnLinkStatus(h chain.Hash, st OwnStatus) error {
 	return nil
 }
 
+// AcceptOwnLink marks the own link with hash h accepted and, in the same
+// transaction, raises meta announce_seq to its seq.
+func (s *Store) AcceptOwnLink(h chain.Hash) error {
+	return s.tx(func(tx *sql.Tx) error {
+		var seq int64
+		err := tx.QueryRow("UPDATE own_links SET status = 'accepted' WHERE hash = ? RETURNING seq", h[:]).Scan(&seq)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoOwnLink
+		}
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		_, err = tx.Exec(`INSERT INTO meta (key, value) VALUES (?1, CAST(?2 AS TEXT))
+			ON CONFLICT (key) DO UPDATE SET value = CAST(max(CAST(value AS INTEGER), ?2) AS TEXT)`, MetaAnnounceSeq, seq)
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		return nil
+	})
+}
+
+// OwnLink is a link this device signed, as its record holds it.
+type OwnLink struct {
+	Seq    uint64
+	Link   chain.Link
+	Status OwnStatus
+}
+
+// OwnLinks returns the own link record in seq order.
+func (s *Store) OwnLinks() ([]OwnLink, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (OwnLink, error) {
+		var o OwnLink
+		var b []byte
+		var st string
+		if err := rows.Scan(&o.Seq, &b, &st); err != nil {
+			return OwnLink{}, fmt.Errorf("store: %w", err)
+		}
+		l, err := decodeLink(b)
+		if err != nil {
+			return OwnLink{}, err
+		}
+		o.Link, o.Status = l, OwnStatus(st)
+		return o, nil
+	}, "SELECT seq, link, status FROM own_links ORDER BY seq")
+}
+
 // IsOwnLink reports whether this device recorded the link with hash h,
 // whatever its status.
 func (s *Store) IsOwnLink(h chain.Hash) (bool, error) {
@@ -482,6 +624,7 @@ type Outgoing struct {
 	ID        string
 	ToDevice  devicekey.ID
 	ToSession string
+	Lane      string
 	Counter   uint64
 	Envelope  envelope.Envelope
 	CreatedAt time.Time
@@ -492,20 +635,39 @@ type Outgoing struct {
 // Tx is a write transaction for the send path: the counter an envelope is
 // sealed with and its outbox row commit together or not at all.
 type Tx struct {
-	tx *sql.Tx
+	tx      *sql.Tx
+	cleared bool // held text was deleted or cleared
 }
 
-// Update runs fn in one transaction, committed when fn returns nil.
+// Update runs fn in one transaction, committed when fn returns nil. When
+// the transaction deleted or cleared held text, it then checkpoints, as
+// TakeRead does, so the text leaves the WAL too. A failed checkpoint is
+// not reported; UpdateHeld reports it.
 func (s *Store) Update(fn func(*Tx) error) error {
-	return s.tx(func(tx *sql.Tx) error { return fn(&Tx{tx: tx}) })
+	err, _ := s.UpdateHeld(fn)
+	return err
 }
 
-// NextOutCounter allocates the next counter for envelopes to peer, starting
-// at 1.
-func (t *Tx) NextOutCounter(peer devicekey.ID) (uint64, error) {
+// UpdateHeld is Update that also returns the error of the checkpoint
+// after the commit. err is the transaction's own result: the transaction
+// has committed whatever checkpointErr is.
+func (s *Store) UpdateHeld(fn func(*Tx) error) (err, checkpointErr error) {
+	t := &Tx{}
+	if err := s.tx(func(tx *sql.Tx) error { t.tx = tx; return fn(t) }); err != nil {
+		return err, nil
+	}
+	if t.cleared {
+		return nil, s.checkpoint()
+	}
+	return nil, nil
+}
+
+// NextOutCounter allocates the next counter for envelopes to peer in lane,
+// starting at 1.
+func (t *Tx) NextOutCounter(peer devicekey.ID, lane string) (uint64, error) {
 	var n uint64
-	err := t.tx.QueryRow(`INSERT INTO counters (peer, dir, last) VALUES (?, 'out', 1)
-		ON CONFLICT (peer, dir) DO UPDATE SET last = last + 1 RETURNING last`, peer.String()).Scan(&n)
+	err := t.tx.QueryRow(`INSERT INTO counters (peer, dir, lane, last) VALUES (?, 'out', ?, 1)
+		ON CONFLICT (peer, dir, lane) DO UPDATE SET last = last + 1 RETURNING last`, peer.String(), lane).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("store: %w", err)
 	}
@@ -518,50 +680,53 @@ func (t *Tx) QueueOut(o Outgoing) error {
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
-	_, err = t.tx.Exec(`INSERT INTO outbox (id, to_device, to_session, counter, envelope, created_at, attempts, next_try)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.ID, o.ToDevice.String(), o.ToSession, o.Counter, env, unix(o.CreatedAt), o.Attempts, unix(o.NextTry))
+	_, err = t.tx.Exec(`INSERT INTO outbox (id, to_device, to_session, lane, counter, envelope, created_at, attempts, next_try)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		o.ID, o.ToDevice.String(), o.ToSession, o.Lane, o.Counter, env, unix(o.CreatedAt), o.Attempts, unix(o.NextTry))
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 	return nil
 }
 
-// HasQueued reports whether the outbox holds an envelope to device.
+// HasQueued reports whether the outbox holds a text envelope to device.
 func (t *Tx) HasQueued(device devicekey.ID) (bool, error) {
-	return hasQueued(t.tx, device)
+	return hasQueued(t.tx, device, LaneText)
 }
 
-// HasQueued reports whether the outbox holds an envelope to device.
+// HasQueued reports whether the outbox holds a text envelope to device.
 func (s *Store) HasQueued(device devicekey.ID) (bool, error) {
-	return hasQueued(s.db, device)
+	return hasQueued(s.db, device, LaneText)
 }
 
-func hasQueued(q interface {
-	QueryRow(string, ...any) *sql.Row
-}, device devicekey.ID) (bool, error) {
+// ControlPending reports whether the outbox holds a control envelope to to.
+func (s *Store) ControlPending(to devicekey.ID) (bool, error) {
+	return hasQueued(s.db, to, LaneControl)
+}
+
+func hasQueued(q conn, device devicekey.ID, lane string) (bool, error) {
 	var n int
-	if err := q.QueryRow("SELECT count(*) FROM outbox WHERE to_device = ?", device.String()).Scan(&n); err != nil {
+	if err := q.QueryRow("SELECT count(*) FROM outbox WHERE to_device = ? AND lane = ?", device.String(), lane).Scan(&n); err != nil {
 		return false, fmt.Errorf("store: %w", err)
 	}
 	return n > 0, nil
 }
 
-// ReleaseOutCounter gives counter n for peer back, only while n is still
-// the latest one allocated, so a refused envelope leaves no gap for the
-// recipient to report.
+// ReleaseOutCounter gives text counter n for peer back, only while n is
+// still the latest one allocated, so a refused envelope leaves no gap for
+// the recipient to report. Control counters are never released.
 func (s *Store) ReleaseOutCounter(peer devicekey.ID, n uint64) error {
-	return s.exec("UPDATE counters SET last = last - 1 WHERE peer = ? AND dir = 'out' AND last = ?", peer.String(), n)
+	return s.exec("UPDATE counters SET last = last - 1 WHERE peer = ? AND dir = 'out' AND lane = 'text' AND last = ?", peer.String(), n)
 }
 
-// CheckInCounter records counter n received from peer and returns how many
-// counters were skipped since the highest one seen. Counters at or below
-// that one return 0.
-func (s *Store) CheckInCounter(peer devicekey.ID, n uint64) (uint64, error) {
+// CheckInCounter records counter n received from peer in lane and returns
+// how many counters were skipped since the highest one seen. Counters at or
+// below that one return 0.
+func (s *Store) CheckInCounter(peer devicekey.ID, lane string, n uint64) (uint64, error) {
 	var gap uint64
 	err := s.tx(func(tx *sql.Tx) error {
 		var last uint64
-		err := tx.QueryRow("SELECT last FROM counters WHERE peer = ? AND dir = 'in'", peer.String()).Scan(&last)
+		err := tx.QueryRow("SELECT last FROM counters WHERE peer = ? AND dir = 'in' AND lane = ?", peer.String(), lane).Scan(&last)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("store: %w", err)
 		}
@@ -569,8 +734,8 @@ func (s *Store) CheckInCounter(peer devicekey.ID, n uint64) (uint64, error) {
 			return nil
 		}
 		gap = n - last - 1
-		_, err = tx.Exec(`INSERT INTO counters (peer, dir, last) VALUES (?, 'in', ?)
-			ON CONFLICT (peer, dir) DO UPDATE SET last = excluded.last`, peer.String(), n)
+		_, err = tx.Exec(`INSERT INTO counters (peer, dir, lane, last) VALUES (?, 'in', ?, ?)
+			ON CONFLICT (peer, dir, lane) DO UPDATE SET last = excluded.last`, peer.String(), lane, n)
 		return err
 	})
 	if err != nil {
@@ -579,16 +744,17 @@ func (s *Store) CheckInCounter(peer devicekey.ID, n uint64) (uint64, error) {
 	return gap, nil
 }
 
-// DueOut returns, for each recipient device, the oldest queued envelope if
-// it is due at now. A later envelope to the same device is never returned
-// before the ones queued ahead of it are gone, so sends never overtake.
+// DueOut returns, for each recipient device and lane, the oldest queued
+// envelope if it is due at now. A later envelope in the same lane is never
+// returned before the ones queued ahead of it are gone, so sends never
+// overtake, and a head waiting in one lane never holds up the other.
 func (s *Store) DueOut(now time.Time) ([]Outgoing, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (Outgoing, error) {
 		var o Outgoing
 		var to string
 		var env []byte
 		var created, next int64
-		err := rows.Scan(&o.ID, &to, &o.ToSession, &o.Counter, &env, &created, &o.Attempts, &next)
+		err := rows.Scan(&o.ID, &to, &o.ToSession, &o.Lane, &o.Counter, &env, &created, &o.Attempts, &next)
 		if err != nil {
 			return Outgoing{}, fmt.Errorf("store: %w", err)
 		}
@@ -600,9 +766,9 @@ func (s *Store) DueOut(now time.Time) ([]Outgoing, error) {
 		}
 		o.CreatedAt, o.NextTry = fromUnix(created), fromUnix(next)
 		return o, nil
-	}, `SELECT id, to_device, to_session, counter, envelope, created_at, attempts, next_try
+	}, `SELECT id, to_device, to_session, lane, counter, envelope, created_at, attempts, next_try
 		FROM outbox o
-		WHERE counter = (SELECT min(counter) FROM outbox WHERE to_device = o.to_device) AND next_try <= ?
+		WHERE counter = (SELECT min(counter) FROM outbox WHERE to_device = o.to_device AND lane = o.lane) AND next_try <= ?
 		ORDER BY created_at, rowid`, unix(now))
 }
 
@@ -658,13 +824,7 @@ func (s *Store) Hold(h HeldEnvelope) error {
 // HeldSenders returns the senders of held envelopes without reading the
 // envelopes.
 func (s *Store) HeldSenders() ([]devicekey.ID, error) {
-	return queryAll(s.db, func(rows *sql.Rows) (devicekey.ID, error) {
-		var sender string
-		if err := rows.Scan(&sender); err != nil {
-			return devicekey.ID{}, fmt.Errorf("store: %w", err)
-		}
-		return parseID(sender)
-	}, "SELECT DISTINCT sender FROM held ORDER BY sender")
+	return queryAll(s.db, scanDeviceID, "SELECT DISTINCT sender FROM held ORDER BY sender")
 }
 
 // Held returns the held envelopes in the order they were held.
@@ -715,27 +875,65 @@ type Incoming struct {
 	SentAt      time.Time
 	ReceivedAt  time.Time
 	Text        string
+	SigHash     envelope.SigHash // of the envelope that carried it
+}
+
+// markSeen records (from, id) as seen until expires and reports whether it
+// was new.
+func markSeen(tx *sql.Tx, from devicekey.ID, id string, expires time.Time) (bool, error) {
+	r, err := tx.Exec("INSERT INTO seen (from_device, id, expires_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+		from.String(), id, unix(expires))
+	if err != nil {
+		return false, fmt.Errorf("store: %w", err)
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: %w", err)
+	}
+	return n > 0, nil
+}
+
+func recordAccepted(tx *sql.Tx, from devicekey.ID, id, lane, form string, sentAt time.Time, h envelope.SigHash) error {
+	_, err := tx.Exec(`INSERT INTO accepted (from_device, id, lane, form, sent_at, sig_hash) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING`, from.String(), id, lane, form, unix(sentAt), h[:])
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
+}
+
+func queueAck(tx *sql.Tx, a envelope.Ack, queuedAt time.Time) error {
+	_, err := tx.Exec(`INSERT INTO ack_out (to_device, id, sent_at, kind, sig_hash, queued_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING`, a.FromDevice.String(), a.ID, unix(a.SentAt), string(a.Kind), a.SigHash[:], unix(queuedAt))
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
 }
 
 // StoreIn stores m unless (m.FromDevice, m.ID) was seen before, and reports
 // whether it did. The ID stays seen until m.SentAt + envelope.Freshness,
-// after which the freshness check refuses the envelope anyway.
+// after which the freshness check refuses the envelope anyway. A stored
+// message is recorded as accepted and its delivered acknowledgement queued.
 func (s *Store) StoreIn(m Incoming) (bool, error) {
 	stored := false
 	err := s.tx(func(tx *sql.Tx) error {
-		r, err := tx.Exec("INSERT INTO seen (from_device, id, expires_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-			m.FromDevice.String(), m.ID, unix(m.SentAt.Add(envelope.Freshness)))
-		if err != nil {
-			return fmt.Errorf("store: %w", err)
-		}
-		if n, err := r.RowsAffected(); err != nil || n == 0 {
+		fresh, err := markSeen(tx, m.FromDevice, m.ID, m.SentAt.Add(envelope.Freshness))
+		if err != nil || !fresh {
 			return err
 		}
-		_, err = tx.Exec(`INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			m.ID, m.ToSession, m.FromSession, m.FromDevice.String(), unix(m.SentAt), unix(m.ReceivedAt), m.Text)
+		_, err = tx.Exec(`INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, sig_hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			m.ID, m.ToSession, m.FromSession, m.FromDevice.String(), unix(m.SentAt), unix(m.ReceivedAt), m.Text, m.SigHash[:])
 		if err != nil {
 			return fmt.Errorf("store: %w", err)
+		}
+		if err := recordAccepted(tx, m.FromDevice, m.ID, LaneText, FormText, m.SentAt, m.SigHash); err != nil {
+			return err
+		}
+		ack := envelope.Ack{FromDevice: m.FromDevice, ID: m.ID, SentAt: m.SentAt, Kind: envelope.AckDelivered, SigHash: m.SigHash}
+		if err := queueAck(tx, ack, m.ReceivedAt); err != nil {
+			return err
 		}
 		stored = true
 		return nil
@@ -762,11 +960,19 @@ func (s *Store) Unread(session string, limit int) ([]Incoming, error) {
 		FROM inbox WHERE to_session = ? ORDER BY row LIMIT ?`, session, limit)
 }
 
-// TakeRead deletes the inbox rows once their messages were handed out, and
-// checkpoints so the text leaves the WAL too. Their IDs stay seen.
-func (s *Store) TakeRead(rows []int64) error {
+// TakeRead deletes the inbox rows once their messages were handed out,
+// queues their read acknowledgements at now, and checkpoints so the text
+// leaves the WAL too. Their IDs stay seen. Rows stored before the
+// signed-envelope record existed carry no sig_hash and queue none.
+func (s *Store) TakeRead(rows []int64, now time.Time) error {
 	err := s.tx(func(tx *sql.Tx) error {
 		for _, r := range rows {
+			_, err := tx.Exec(`INSERT INTO ack_out (to_device, id, sent_at, kind, sig_hash, queued_at)
+				SELECT from_device, id, sent_at, 'read', sig_hash, ? FROM inbox WHERE row = ? AND sig_hash IS NOT NULL
+				ON CONFLICT DO NOTHING`, unix(now), r)
+			if err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
 			if _, err := tx.Exec("DELETE FROM inbox WHERE row = ?", r); err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
@@ -789,8 +995,12 @@ func (s *Store) UnreadCount(session string) (int, error) {
 }
 
 // Purge deletes unread messages received more than UnreadRetention before
-// now, seen IDs and held envelopes past their expiry, then checkpoints.
-func (s *Store) Purge(now time.Time) error {
+// now, seen IDs and held envelopes past their expiry, records past
+// RecordRetention, and acknowledgements queued longer than AckQueueAge or
+// to a device not in active. Held text past HeldOutExpiry loses its text
+// and is deleted after RecordRetention. It then checkpoints, so deleted
+// text leaves the WAL.
+func (s *Store) Purge(now time.Time, active []devicekey.ID) error {
 	err := s.tx(func(tx *sql.Tx) error {
 		for _, q := range []struct {
 			sql string
@@ -799,8 +1009,25 @@ func (s *Store) Purge(now time.Time) error {
 			{"DELETE FROM inbox WHERE received_at < ?", unix(now.Add(-UnreadRetention))},
 			{"DELETE FROM seen WHERE expires_at < ?", unix(now)},
 			{"DELETE FROM held WHERE until < ?", unix(now)},
+			{"DELETE FROM signed WHERE purge_at < ?", unix(now)},
+			{"DELETE FROM accepted WHERE sent_at < ?", unix(now.Add(-RecordRetention))},
+			{"DELETE FROM ack_out WHERE queued_at < ?", unix(now.Add(-AckQueueAge))},
+			{expireHeldOut, unix(now.Add(-HeldOutExpiry))},
+			{"DELETE FROM held_out WHERE created_at < ?", unix(now.Add(-RecordRetention))},
 		} {
 			if _, err := tx.Exec(q.sql, q.arg); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+		targets, err := queryAll(tx, scanDeviceID, "SELECT DISTINCT to_device FROM ack_out")
+		if err != nil {
+			return err
+		}
+		for _, id := range targets {
+			if slices.Contains(active, id) {
+				continue
+			}
+			if _, err := tx.Exec("DELETE FROM ack_out WHERE to_device = ?", id.String()); err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
 		}
@@ -829,11 +1056,19 @@ func (s *Store) AddWarning(kind, subject, detail string, at time.Time) error {
 	return err
 }
 
+// EvidenceKinds are the alarm kinds that rest on signed evidence of a
+// misused key. They are listed before the other warnings, and eviction
+// removes every other alarm before them.
+var EvidenceKinds = []string{"ack_conflict", "bad_control", "key_squatted"}
+
+// evidenceFirst orders evidence alarms before other rows.
+var evidenceFirst = "kind IN ('" + strings.Join(EvidenceKinds, "', '") + "') DESC"
+
 // RecordWarning counts an occurrence of kind for subject and reports
 // whether it created the row. Relay-driven warnings, which an
 // unauthenticated relay can cause at will, keep their MaxRelayWarnings most
-// recent rows and evict only each other; alarms keep MaxWarnings. A kind
-// is always recorded with the same class.
+// recent rows and evict only each other; alarms keep MaxWarnings, evidence
+// alarms first. A kind is always recorded with the same class.
 func (s *Store) RecordWarning(relayDriven bool, kind, subject, detail string, at time.Time) (bool, error) {
 	created := false
 	err := s.tx(func(tx *sql.Tx) error {
@@ -851,7 +1086,7 @@ func (s *Store) RecordWarning(relayDriven bool, kind, subject, detail string, at
 			limit = MaxRelayWarnings
 		}
 		_, err = tx.Exec(`DELETE FROM warnings WHERE relay = ? AND rowid NOT IN
-			(SELECT rowid FROM warnings WHERE relay = ? ORDER BY last_at DESC, rowid DESC LIMIT ?)`, relayDriven, relayDriven, limit)
+			(SELECT rowid FROM warnings WHERE relay = ? ORDER BY `+evidenceFirst+`, last_at DESC, rowid DESC LIMIT ?)`, relayDriven, relayDriven, limit)
 		if err != nil {
 			return fmt.Errorf("store: %w", err)
 		}
@@ -860,8 +1095,8 @@ func (s *Store) RecordWarning(relayDriven bool, kind, subject, detail string, at
 	return created, err
 }
 
-// Warnings returns up to limit warnings: alarms first, each class most
-// recent first.
+// Warnings returns up to limit warnings: evidence alarms, other alarms,
+// then relay-driven warnings, each most recent first.
 func (s *Store) Warnings(limit int) ([]Warning, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (Warning, error) {
 		var w Warning
@@ -872,5 +1107,729 @@ func (s *Store) Warnings(limit int) ([]Warning, error) {
 		w.FirstAt, w.LastAt = fromUnix(first), fromUnix(last)
 		return w, nil
 	}, `SELECT kind, subject, first_at, last_at, count, detail
-		FROM warnings ORDER BY relay, last_at DESC, rowid DESC LIMIT ?`, limit)
+		FROM warnings ORDER BY relay, `+evidenceFirst+`, last_at DESC, rowid DESC LIMIT ?`, limit)
+}
+
+// WarningCount returns how many warnings are stored.
+func (s *Store) WarningCount() (int, error) {
+	var n int
+	if err := s.db.QueryRow("SELECT count(*) FROM warnings").Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: %w", err)
+	}
+	return n, nil
+}
+
+// SentSince returns meta sent_since: the signed record is complete from
+// then on.
+func (s *Store) SentSince() (time.Time, error) {
+	n, ok, err := s.metaInt(MetaSentSince)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !ok {
+		return time.Time{}, errors.New("store: sent_since is not set")
+	}
+	return fromUnix(n), nil
+}
+
+// TokenMark is the refused-token mark of a device token: its hex SHA-256.
+func TokenMark(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
+}
+
+// TokenRefusal is a device token the relay refused.
+type TokenRefusal struct {
+	Mark string    // the token's TokenMark
+	At   time.Time // the relay's first refusal of the token
+}
+
+// SetTokenRefused records that the relay refused token at at. A record of
+// the same token keeps the time of its first refusal.
+func (s *Store) SetTokenRefused(token string, at time.Time) error {
+	mark := TokenMark(token)
+	return s.exec(`INSERT INTO meta (key, value) VALUES (?1, ?2)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE substr(value, 1, ?3) != ?4`,
+		MetaTokenRefused, mark+" "+strconv.FormatInt(at.Unix(), 10), len(mark), mark)
+}
+
+// TokenRefused returns the recorded refused token. Older builds wrote a
+// bare mark, which is read with no time, or a value that is no mark, which
+// is read as a refusal naming no token, so the next successful sync clears
+// it.
+func (s *Store) TokenRefused() (TokenRefusal, bool, error) {
+	v, ok, err := s.GetMeta(MetaTokenRefused)
+	if err != nil || !ok {
+		return TokenRefusal{}, false, err
+	}
+	mark, at, _ := strings.Cut(v, " ")
+	if b, err := hex.DecodeString(mark); err != nil || len(b) != sha256.Size {
+		return TokenRefusal{}, true, nil
+	}
+	r := TokenRefusal{Mark: mark}
+	if n, err := strconv.ParseInt(at, 10, 64); err == nil {
+		r.At = fromUnix(n)
+	}
+	return r, true, nil
+}
+
+// metaInt returns the decimal integer stored under key.
+func (s *Store) metaInt(key string) (int64, bool, error) {
+	v, ok, err := s.GetMeta(key)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("store: stored %s: %w", key, err)
+	}
+	return n, true, nil
+}
+
+// ClearWarning removes the warning kind for subject.
+func (s *Store) ClearWarning(kind, subject string) error {
+	return s.exec("DELETE FROM warnings WHERE kind = ? AND subject = ?", kind, subject)
+}
+
+// SignedStatus is what the sender knows of an envelope it signed.
+type SignedStatus string
+
+const (
+	SignedQueued    SignedStatus = "queued"
+	SignedSent      SignedStatus = "sent"      // the relay accepted it
+	SignedDelivered SignedStatus = "delivered" // acknowledged as stored, or an announcement acknowledged
+	SignedRead      SignedStatus = "read"      // acknowledged as read
+	SignedExpired   SignedStatus = "expired"   // no delivered acknowledgement within SignedExpiry
+	SignedRefused   SignedStatus = "refused"   // the relay refused it
+	// SignedHeld is listed for text held for its recipient's key, which is
+	// not signed yet.
+	SignedHeld SignedStatus = "held"
+)
+
+// statusFrom lists, for each status a row can move to, the statuses it may
+// move from. A status only moves forward; expired and refused may still
+// move to delivered or read.
+var statusFrom = map[SignedStatus]string{
+	SignedSent:      "'queued'",
+	SignedExpired:   "'queued', 'sent'",
+	SignedRefused:   "'queued', 'sent', 'expired'",
+	SignedDelivered: "'queued', 'sent', 'expired', 'refused'",
+	SignedRead:      "'queued', 'sent', 'expired', 'refused', 'delivered'",
+}
+
+// SignedRow records an envelope this device signed. Text held for its
+// recipient's key is listed with the same fields: SentAt is when it was
+// held, and it has no SigHash.
+type SignedRow struct {
+	ID          string
+	Lane        string
+	Form        string
+	FromSession string
+	ToDevice    devicekey.ID
+	ToSession   string
+	SentAt      time.Time
+	FirstPostAt time.Time // zero until a post attempt reached the relay
+	SigHash     envelope.SigHash
+	Status      SignedStatus
+	DeliveredAt time.Time
+	ReadAt      time.Time
+}
+
+// RecordSigned records r as queued, kept until RecordRetention after its
+// SentAt. It belongs in the transaction that queues the envelope.
+func (t *Tx) RecordSigned(r SignedRow) error {
+	_, err := t.tx.Exec(`INSERT INTO signed (id, lane, form, from_session, to_device, to_session, sent_at, sig_hash, status, purge_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
+		r.ID, r.Lane, r.Form, r.FromSession, r.ToDevice.String(), r.ToSession, unix(r.SentAt), r.SigHash[:],
+		unix(r.SentAt.Add(RecordRetention)))
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
+}
+
+// advance moves the signed envelope id to st at at, if that is forward.
+func advance(q conn, id string, st SignedStatus, at time.Time) error {
+	from, ok := statusFrom[st]
+	if !ok {
+		return fmt.Errorf("store: a signed envelope cannot move to status %q", st)
+	}
+	_, err := q.Exec(`UPDATE signed SET status = ?1,
+		delivered_at = CASE WHEN ?1 IN ('delivered', 'read') THEN coalesce(delivered_at, ?2) ELSE delivered_at END,
+		read_at = CASE WHEN ?1 = 'read' THEN ?2 ELSE read_at END
+		WHERE id = ?3 AND status IN (`+from+`)`, string(st), unix(at), id)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
+}
+
+// SetSignedStatus moves the signed envelope id to st at at, only forward.
+// A move backward, or for an ID not recorded, changes nothing.
+func (s *Store) SetSignedStatus(id string, st SignedStatus, at time.Time) error {
+	return advance(s.db, id, st, at)
+}
+
+// MarkPostAttempt sets first_post_at of the signed envelope id to at unless
+// it is already set.
+func (s *Store) MarkPostAttempt(id string, at time.Time) error {
+	return s.exec("UPDATE signed SET first_post_at = ? WHERE id = ? AND first_post_at IS NULL", unix(at), id)
+}
+
+// ExpireSigned marks text messages with no delivered acknowledgement
+// SignedExpiry after their sent_at as expired.
+func (s *Store) ExpireSigned(now time.Time) error {
+	return s.exec("UPDATE signed SET status = 'expired' WHERE form = 'text' AND status IN ('queued', 'sent') AND sent_at < ?",
+		unix(now.Add(-SignedExpiry)))
+}
+
+// signedUnion lists signed text and held text in the columns of scanSigned,
+// filtered by one column of both tables.
+const signedUnion = `SELECT id, lane, form, from_session, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at
+		FROM signed WHERE form = 'text' AND %[1]s = ?1
+	UNION ALL
+	SELECT id, 'text', 'text', from_session, to_device, to_session, created_at, NULL, NULL, status, NULL, NULL
+		FROM held_out WHERE %[1]s = ?1`
+
+func scanSigned(rows *sql.Rows) (SignedRow, error) {
+	var r SignedRow
+	var to string
+	var sent int64
+	var posted, delivered, read sql.NullInt64
+	var h []byte
+	err := rows.Scan(&r.ID, &r.Lane, &r.Form, &r.FromSession, &to, &r.ToSession, &sent, &posted, &h, &r.Status, &delivered, &read)
+	if err != nil {
+		return SignedRow{}, fmt.Errorf("store: %w", err)
+	}
+	if r.ToDevice, err = parseID(to); err != nil {
+		return SignedRow{}, err
+	}
+	if h != nil {
+		if r.SigHash, err = sigHash(h); err != nil {
+			return SignedRow{}, err
+		}
+	}
+	r.SentAt, r.FirstPostAt = fromUnix(sent), fromNullUnix(posted)
+	r.DeliveredAt, r.ReadAt = fromNullUnix(delivered), fromNullUnix(read)
+	return r, nil
+}
+
+// Signed returns up to limit text messages sent from session fromSession,
+// signed or held, newest first.
+func (s *Store) Signed(fromSession string, limit int) ([]SignedRow, error) {
+	return queryAll(s.db, scanSigned, fmt.Sprintf(signedUnion, "from_session")+" ORDER BY 7 DESC, 1 LIMIT ?2", fromSession, limit)
+}
+
+// SignedByID returns the text message id, signed or held, or the control
+// envelope id.
+func (s *Store) SignedByID(id string) (SignedRow, bool, error) {
+	rows, err := queryAll(s.db, scanSigned, fmt.Sprintf(signedUnion, "id")+
+		` UNION ALL SELECT id, lane, form, from_session, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at
+		FROM signed WHERE form != 'text' AND id = ?1`, id)
+	if err != nil || len(rows) == 0 {
+		return SignedRow{}, false, err
+	}
+	return rows[0], true, nil
+}
+
+// HeldOut is text held unsealed until its recipient's key can be used.
+type HeldOut struct {
+	ID          string
+	FromSession string
+	ToDevice    devicekey.ID
+	ToSession   string
+	Text        string // empty once expired
+	CreatedAt   time.Time
+	Reason      string // HeldKeyAge or HeldKeyUnavailable
+	Status      string // HeldOutHeld or HeldOutExpired
+}
+
+// Reasons text is held, and the states of held text.
+const (
+	HeldKeyAge         = "key_age"         // the recipient's key is overdue for rotation
+	HeldKeyUnavailable = "key_unavailable" // the recipient's current key cannot be fetched yet
+	HeldOutHeld        = "held"
+	HeldOutExpired     = "expired"
+)
+
+// HoldOut holds h. It refuses with ErrHeldOutFull once MaxHeldOut messages
+// or MaxHeldOutBytes of text are held for h.ToDevice.
+func (t *Tx) HoldOut(h HeldOut) error {
+	n, size, err := heldCount(t.tx, h.ToDevice)
+	if err != nil {
+		return err
+	}
+	if n >= MaxHeldOut || size+int64(len(h.Text)) > MaxHeldOutBytes {
+		return ErrHeldOutFull
+	}
+	_, err = t.tx.Exec(`INSERT INTO held_out (id, from_session, to_device, to_session, text, created_at, reason, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'held')`,
+		h.ID, h.FromSession, h.ToDevice.String(), h.ToSession, h.Text, unix(h.CreatedAt), h.Reason)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
+}
+
+// TakeHeldOut removes and returns the text still held for to, oldest first.
+func (t *Tx) TakeHeldOut(to devicekey.ID) ([]HeldOut, error) {
+	held, err := queryAll(t.tx, func(rows *sql.Rows) (HeldOut, error) {
+		var h HeldOut
+		var dev string
+		var created int64
+		err := rows.Scan(&h.ID, &h.FromSession, &dev, &h.ToSession, &h.Text, &created, &h.Reason, &h.Status)
+		if err != nil {
+			return HeldOut{}, fmt.Errorf("store: %w", err)
+		}
+		if h.ToDevice, err = parseID(dev); err != nil {
+			return HeldOut{}, err
+		}
+		h.CreatedAt = fromUnix(created)
+		return h, nil
+	}, `SELECT id, from_session, to_device, to_session, text, created_at, reason, status
+		FROM held_out WHERE to_device = ? AND status = 'held' ORDER BY created_at, rowid`, to.String())
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range held {
+		if err := t.DropHeldOut(h.ID); err != nil {
+			return nil, err
+		}
+	}
+	return held, nil
+}
+
+// ExpireHeldOut expires the text held longer than HeldOutExpiry before now,
+// so the send path never seals it or queues behind it.
+func (t *Tx) ExpireHeldOut(now time.Time) error {
+	res, err := t.tx.Exec(expireHeldOut, unix(now.Add(-HeldOutExpiry)))
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		t.cleared = true
+	}
+	return nil
+}
+
+const expireHeldOut = "UPDATE held_out SET text = '', status = 'expired' WHERE status = 'held' AND created_at < ?"
+
+// DropHeldOut removes the held text id.
+func (t *Tx) DropHeldOut(id string) error {
+	if _, err := t.tx.Exec("DELETE FROM held_out WHERE id = ?", id); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	t.cleared = true
+	return nil
+}
+
+// HeldCount returns how many messages, and how many bytes of text, are held
+// for to.
+func (s *Store) HeldCount(to devicekey.ID) (int, int64, error) {
+	return heldCount(s.db, to)
+}
+
+func heldCount(q conn, to devicekey.ID) (int, int64, error) {
+	var n int
+	var size int64
+	err := q.QueryRow("SELECT count(*), coalesce(sum(length(CAST(text AS BLOB))), 0) FROM held_out WHERE to_device = ? AND status = 'held'",
+		to.String()).Scan(&n, &size)
+	if err != nil {
+		return 0, 0, fmt.Errorf("store: %w", err)
+	}
+	return n, size, nil
+}
+
+// TakeAcks removes and returns up to limit acknowledgements queued for to,
+// oldest first.
+func (t *Tx) TakeAcks(to devicekey.ID, limit int) ([]envelope.Ack, error) {
+	type queued struct {
+		rowid int64
+		ack   envelope.Ack
+	}
+	rows, err := queryAll(t.tx, func(rows *sql.Rows) (queued, error) {
+		q := queued{ack: envelope.Ack{FromDevice: to}}
+		var sent int64
+		var kind string
+		var h []byte
+		if err := rows.Scan(&q.rowid, &q.ack.ID, &sent, &kind, &h); err != nil {
+			return queued{}, fmt.Errorf("store: %w", err)
+		}
+		var err error
+		if q.ack.SigHash, err = sigHash(h); err != nil {
+			return queued{}, err
+		}
+		q.ack.SentAt, q.ack.Kind = fromUnix(sent), envelope.AckKind(kind)
+		return q, nil
+	}, "SELECT rowid, id, sent_at, kind, sig_hash FROM ack_out WHERE to_device = ? ORDER BY queued_at, rowid LIMIT ?",
+		to.String(), limit)
+	if err != nil {
+		return nil, err
+	}
+	acks := make([]envelope.Ack, len(rows))
+	for i, q := range rows {
+		if _, err := t.tx.Exec("DELETE FROM ack_out WHERE rowid = ?", q.rowid); err != nil {
+			return nil, fmt.Errorf("store: %w", err)
+		}
+		acks[i] = q.ack
+	}
+	return acks, nil
+}
+
+// AckTargets returns the devices with queued acknowledgements.
+func (s *Store) AckTargets() ([]devicekey.ID, error) {
+	return queryAll(s.db, scanDeviceID, "SELECT DISTINCT to_device FROM ack_out ORDER BY to_device")
+}
+
+// ConsumeControl records the control envelope h from from as seen until
+// expires and as accepted. ack is the delivered acknowledgement of an
+// announcement, queued at now; it is nil for an acknowledgement envelope,
+// which is never acknowledged. It returns ErrSeen, writing nothing, when
+// (from, h.ID) was seen before.
+func (t *Tx) ConsumeControl(from devicekey.ID, h envelope.Header, sig envelope.SigHash, expires time.Time, ack *envelope.Ack, now time.Time) error {
+	fresh, err := markSeen(t.tx, from, h.ID, expires)
+	if err != nil {
+		return err
+	}
+	if !fresh {
+		return ErrSeen
+	}
+	form := FormAck
+	if ack != nil {
+		form = FormAnnouncement
+	}
+	if err := recordAccepted(t.tx, from, h.ID, LaneControl, form, h.SentAt, sig); err != nil {
+		return err
+	}
+	if ack == nil {
+		return nil
+	}
+	return queueAck(t.tx, *ack, now)
+}
+
+// ApplyAcks applies the acknowledgements acks that device from sent. An
+// entry is considered only when it names self and inWindow accepts its
+// sent_at. A considered entry applies when its ID is recorded as signed to
+// from with the same sig_hash: it moves a text message's status forward at
+// now, or marks an announcement delivered; for an acknowledgement envelope
+// it changes nothing. The other considered entries are returned.
+func (t *Tx) ApplyAcks(self, from devicekey.ID, acks []envelope.Ack, inWindow func(time.Time) bool, now time.Time) ([]envelope.Ack, error) {
+	var conflicts []envelope.Ack
+	for _, a := range acks {
+		if a.FromDevice != self || !inWindow(a.SentAt) {
+			continue
+		}
+		var to, form string
+		var h []byte
+		err := t.tx.QueryRow("SELECT to_device, form, sig_hash FROM signed WHERE id = ?", a.ID).Scan(&to, &form, &h)
+		if errors.Is(err, sql.ErrNoRows) {
+			conflicts = append(conflicts, a)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("store: %w", err)
+		}
+		if to != from.String() || !bytes.Equal(h, a.SigHash[:]) {
+			conflicts = append(conflicts, a)
+			continue
+		}
+		if form == FormAck {
+			continue
+		}
+		st := SignedDelivered
+		if form == FormText && a.Kind == envelope.AckRead {
+			st = SignedRead
+		}
+		if err := advance(t.tx, a.ID, st, now); err != nil {
+			return nil, err
+		}
+	}
+	return conflicts, nil
+}
+
+// OwedAcks counts the text and announcement envelopes sent to peer that owe
+// an acknowledgement and have none: not refused, and peer sent an accepted
+// envelope from OwedAfter to OwedWithin after their first post attempt.
+func (s *Store) OwedAcks(peer devicekey.ID) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM signed s
+		WHERE s.to_device = ?1 AND s.form IN ('text', 'announcement') AND s.status NOT IN ('refused', 'delivered', 'read')
+			AND s.first_post_at IS NOT NULL
+			AND EXISTS (SELECT 1 FROM accepted a WHERE a.from_device = ?1
+				AND a.sent_at BETWEEN s.first_post_at + ?2 AND s.first_post_at + ?3)`,
+		peer.String(), int64(OwedAfter/time.Second), int64(OwedWithin/time.Second)).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("store: %w", err)
+	}
+	return n, nil
+}
+
+// PutPeerKey stores a peer's encryption key under its hash.
+func (s *Store) PutPeerKey(k devicekey.EncPublic) error {
+	h := k.Hash()
+	return s.exec("INSERT INTO peer_keys (hash, key) VALUES (?, ?) ON CONFLICT DO NOTHING", h[:], []byte(k))
+}
+
+// PeerKey returns the stored encryption key with hash h.
+func (s *Store) PeerKey(h devicekey.EncHash) (devicekey.EncPublic, bool, error) {
+	return peerKey(s.db, h)
+}
+
+// PeerKey returns the stored encryption key with hash h.
+func (t *Tx) PeerKey(h devicekey.EncHash) (devicekey.EncPublic, bool, error) {
+	return peerKey(t.tx, h)
+}
+
+func peerKey(q conn, h devicekey.EncHash) (devicekey.EncPublic, bool, error) {
+	var k []byte
+	err := q.QueryRow("SELECT key FROM peer_keys WHERE hash = ?", h[:]).Scan(&k)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("store: %w", err)
+	}
+	return devicekey.EncPublic(k), true, nil
+}
+
+// PeerPos is a peer's position as a verified header shows it.
+type PeerPos struct {
+	Device devicekey.ID
+	Seq    uint64
+	Head   chain.Hash
+	SeenAt time.Time // newest header sent_at of any envelope
+	AckAt  time.Time // newest header sent_at of an acknowledgement envelope; zero if none
+}
+
+// Peer is the stored state of a peer. PendingSince and OwedSince are
+// reachable_uptime values. AnnouncedSeq is the highest own link announced
+// to the peer.
+type Peer struct {
+	PeerPos
+	HasPos       bool // Seq, Head and SeenAt come from a verified header
+	PendingSeq   uint64
+	PendingSince time.Duration
+	HasPending   bool
+	OwedSince    time.Duration
+	HasOwed      bool
+	AnnouncedSeq uint64
+	HasAnnounced bool
+}
+
+// NotePeer records p. Seq and Head change only to a higher Seq, and SeenAt
+// and AckAt only to a later time. It reports whether p reached the peer's
+// pending link, whose clock it then stops.
+func (s *Store) NotePeer(p PeerPos) (bool, error) {
+	reached := false
+	err := s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO peers (device, seq, head, seen_at, ack_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (device) DO UPDATE SET
+				seq = CASE WHEN seq IS NULL OR excluded.seq > seq THEN excluded.seq ELSE seq END,
+				head = CASE WHEN seq IS NULL OR excluded.seq > seq THEN excluded.head ELSE head END,
+				seen_at = max(coalesce(seen_at, excluded.seen_at), coalesce(excluded.seen_at, seen_at)),
+				ack_at = max(coalesce(ack_at, excluded.ack_at), coalesce(excluded.ack_at, ack_at))`,
+			p.Device.String(), p.Seq, p.Head[:], nullTime(p.SeenAt), nullTime(p.AckAt))
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		r, err := tx.Exec("UPDATE peers SET pending_seq = NULL, pending_since = NULL WHERE device = ? AND pending_seq <= ?",
+			p.Device.String(), p.Seq)
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		n, err := r.RowsAffected()
+		reached = n > 0
+		return err
+	})
+	return reached, err
+}
+
+// NotePeerLink starts the silent-peer clock for the link device signed at
+// seq, at the current reachable_uptime, unless device's stored position
+// already reaches seq. A clock already running keeps its start and moves
+// to the higher seq.
+func (s *Store) NotePeerLink(device devicekey.ID, seq uint64) error {
+	return s.exec(`INSERT INTO peers (device, pending_seq, pending_since)
+			VALUES (?1, ?2, coalesce((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?3), 0))
+		ON CONFLICT (device) DO UPDATE SET
+			pending_seq = CASE WHEN seq >= ?2 THEN pending_seq ELSE max(coalesce(pending_seq, 0), ?2) END,
+			pending_since = CASE WHEN seq >= ?2 THEN pending_since ELSE coalesce(pending_since, excluded.pending_since) END`,
+		device.String(), seq, MetaReachableUptime)
+}
+
+// StartOwed starts the missing-acknowledgement clock for peer at since, a
+// reachable_uptime value, unless it runs already.
+func (s *Store) StartOwed(peer devicekey.ID, since time.Duration) error {
+	return s.exec(`INSERT INTO peers (device, owed_since) VALUES (?1, ?2)
+		ON CONFLICT (device) DO UPDATE SET owed_since = coalesce(owed_since, excluded.owed_since)`,
+		peer.String(), int64(since/time.Second))
+}
+
+// StopOwed stops the missing-acknowledgement clock for peer.
+func (s *Store) StopOwed(peer devicekey.ID) error {
+	return s.exec("UPDATE peers SET owed_since = NULL WHERE device = ?", peer.String())
+}
+
+// Clocks are the uptime clocks and the time the relay last answered, as
+// meta keeps them, in whole seconds.
+type Clocks struct {
+	Process         time.Duration
+	Reachable       time.Duration
+	RelayAnsweredAt time.Time // zero when the relay never answered
+}
+
+// Clocks returns the stored clocks; missing ones are zero.
+func (s *Store) Clocks() (Clocks, error) {
+	var c Clocks
+	for _, f := range []struct {
+		key string
+		set func(int64)
+	}{
+		{MetaProcessUptime, func(n int64) { c.Process = time.Duration(n) * time.Second }},
+		{MetaReachableUptime, func(n int64) { c.Reachable = time.Duration(n) * time.Second }},
+		{MetaRelayAnsweredAt, func(n int64) { c.RelayAnsweredAt = fromUnix(n) }},
+	} {
+		n, ok, err := s.metaInt(f.key)
+		if err != nil {
+			return Clocks{}, err
+		}
+		if ok {
+			f.set(n)
+		}
+	}
+	return c, nil
+}
+
+// SetClocks stores c in one transaction.
+func (s *Store) SetClocks(c Clocks) error {
+	vals := map[string]int64{MetaProcessUptime: int64(c.Process / time.Second), MetaReachableUptime: int64(c.Reachable / time.Second)}
+	if !c.RelayAnsweredAt.IsZero() {
+		vals[MetaRelayAnsweredAt] = unix(c.RelayAnsweredAt)
+	}
+	return s.tx(func(tx *sql.Tx) error {
+		for k, v := range vals {
+			if _, err := tx.Exec(upsertMeta, k, strconv.FormatInt(v, 10)); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// Peers returns the stored peers ordered by device ID.
+func (s *Store) Peers() ([]Peer, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (Peer, error) {
+		var p Peer
+		var dev string
+		var head []byte
+		var seq, seen, ack, pendingSeq, pendingSince, owedSince, announced sql.NullInt64
+		err := rows.Scan(&dev, &seq, &head, &seen, &ack, &pendingSeq, &pendingSince, &owedSince, &announced)
+		if err != nil {
+			return Peer{}, fmt.Errorf("store: %w", err)
+		}
+		if p.Device, err = parseID(dev); err != nil {
+			return Peer{}, err
+		}
+		if seq.Valid {
+			if len(head) != len(p.Head) {
+				return Peer{}, fmt.Errorf("store: stored peer head is %d bytes", len(head))
+			}
+			p.HasPos, p.Seq, p.Head = true, uint64(seq.Int64), chain.Hash(head)
+		}
+		p.SeenAt, p.AckAt = fromNullUnix(seen), fromNullUnix(ack)
+		if pendingSeq.Valid {
+			p.HasPending, p.PendingSeq = true, uint64(pendingSeq.Int64)
+			p.PendingSince = time.Duration(pendingSince.Int64) * time.Second
+		}
+		if owedSince.Valid {
+			p.HasOwed, p.OwedSince = true, time.Duration(owedSince.Int64)*time.Second
+		}
+		if announced.Valid {
+			p.HasAnnounced, p.AnnouncedSeq = true, uint64(announced.Int64)
+		}
+		return p, nil
+	}, "SELECT device, seq, head, seen_at, ack_at, pending_seq, pending_since, owed_since, announced_seq FROM peers ORDER BY device")
+}
+
+// SetAnnounced records own links up to seq as announced to peer.
+func (t *Tx) SetAnnounced(peer devicekey.ID, seq uint64) error {
+	_, err := t.tx.Exec(`INSERT INTO peers (device, announced_seq) VALUES (?1, ?2)
+		ON CONFLICT (device) DO UPDATE SET announced_seq = max(coalesce(announced_seq, 0), excluded.announced_seq)`,
+		peer.String(), seq)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
+}
+
+// ActivityDay counts the envelopes signed to and accepted from a peer on
+// one UTC day. Incomplete marks days on or before sent_since.
+type ActivityDay struct {
+	Day          time.Time
+	SignedTo     int
+	AcceptedFrom int
+	Incomplete   bool
+}
+
+// Directions of an activity entry.
+const (
+	DirSigned   = "signed"
+	DirAccepted = "accepted"
+)
+
+// ActivityEntry is one envelope signed to or accepted from a peer.
+type ActivityEntry struct {
+	Dir     string
+	SentAt  time.Time
+	Lane    string
+	Form    string
+	ID      string
+	SigHash envelope.SigHash
+}
+
+const secondsPerDay = 24 * 60 * 60
+
+// Activity returns, per UTC day with any record, the envelopes signed to
+// and accepted from peer, oldest day first.
+func (s *Store) Activity(peer devicekey.ID) ([]ActivityDay, error) {
+	since, err := s.SentSince()
+	if err != nil {
+		return nil, err
+	}
+	sinceDay := unix(since) / secondsPerDay
+	return queryAll(s.db, func(rows *sql.Rows) (ActivityDay, error) {
+		var d ActivityDay
+		var day int64
+		if err := rows.Scan(&day, &d.SignedTo, &d.AcceptedFrom); err != nil {
+			return ActivityDay{}, fmt.Errorf("store: %w", err)
+		}
+		d.Day, d.Incomplete = fromUnix(day*secondsPerDay), day <= sinceDay
+		return d, nil
+	}, `SELECT day, sum(signed), sum(accepted) FROM (
+			SELECT sent_at / ?2 AS day, 1 AS signed, 0 AS accepted FROM signed WHERE to_device = ?1
+			UNION ALL
+			SELECT sent_at / ?2, 0, 1 FROM accepted WHERE from_device = ?1
+		) GROUP BY day ORDER BY day`, peer.String(), secondsPerDay)
+}
+
+// Entries returns the envelopes signed to and accepted from peer with a
+// sent_at at or after from, ordered by sent_at.
+func (s *Store) Entries(peer devicekey.ID, from time.Time) ([]ActivityEntry, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (ActivityEntry, error) {
+		var e ActivityEntry
+		var sent int64
+		var h []byte
+		if err := rows.Scan(&e.Dir, &sent, &e.Lane, &e.Form, &e.ID, &h); err != nil {
+			return ActivityEntry{}, fmt.Errorf("store: %w", err)
+		}
+		var err error
+		if e.SigHash, err = sigHash(h); err != nil {
+			return ActivityEntry{}, err
+		}
+		e.SentAt = fromUnix(sent)
+		return e, nil
+	}, `SELECT 'signed', sent_at, lane, form, id, sig_hash FROM signed WHERE to_device = ?1 AND sent_at >= ?2
+		UNION ALL
+		SELECT 'accepted', sent_at, lane, form, id, sig_hash FROM accepted WHERE from_device = ?1 AND sent_at >= ?2
+		ORDER BY 2, 1 DESC, 5`, peer.String(), unix(from))
 }

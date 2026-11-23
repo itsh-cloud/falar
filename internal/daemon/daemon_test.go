@@ -245,6 +245,95 @@ func TestDaemonReloadsAfterNewLogin(t *testing.T) {
 	eventually(t, "the daemon to run with the new token", func() bool { return state() == StateRunning })
 }
 
+func TestDaemonTakesTokenStoredWhileRunning(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	n := tn.nodes[0]
+	n.stop()
+	// The device runs with a token the relay once refused, so isolated is
+	// raised. Its links count as confirmed, leaving the token the only
+	// condition.
+	withStore := func(fn func(*store.Store) error) {
+		t.Helper()
+		st, err := store.Open(n.dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		if err := fn(st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withStore(func(st *store.Store) error {
+		if err := st.SetTokenRefused(n.token, time.Now()); err != nil {
+			return err
+		}
+		if err := st.SetMeta(store.MetaIsolationSince, "0"); err != nil {
+			return err
+		}
+		if err := st.SetMeta(store.MetaConfirmFromSeq, "1"); err != nil {
+			return err
+		}
+		_, err := st.RecordWarning(false, warnIsolated, n.id.String(), "isolated", time.Now())
+		return err
+	})
+	dirs := paths.Dirs{Data: filepath.Dir(n.dbPath), Config: t.TempDir(), Runtime: t.TempDir()}
+	if err := (keystore.FileStore{Path: dirs.KeysFile()}).Save(n.keys); err != nil {
+		t.Fatal(err)
+	}
+	creds := paths.Credentials{Relay: tn.relay.srv.URL, Account: tn.account, DeviceID: n.id, DeviceToken: n.token}
+	if err := paths.SaveCredentials(dirs, creds); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, dirs) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("daemon: %v", err)
+		}
+	}()
+	eventually(t, "the daemon to connect", func() bool {
+		var st Status
+		code, _ := call(t, dirs.DaemonSocket(), "GET", "/status", nil, &st)
+		return code == 200 && st.State == StateRunning && st.Connected
+	})
+	marked := func() (ok bool) {
+		withStore(func(st *store.Store) (err error) {
+			_, ok, err = st.TokenRefused()
+			return err
+		})
+		return ok
+	}
+	if !marked() {
+		t.Fatal("a sync with the refused token cleared its mark")
+	}
+
+	// A login replaces the token, and the relay keeps the open stream.
+	tn.relay.revokeToken(n.id)
+	creds.DeviceToken = tn.relay.addToken(n.id)
+	if err := paths.SaveCredentials(dirs, creds); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a sync with the new token", func() bool { return !marked() })
+	isolated := func() (raised bool) {
+		withStore(func(st *store.Store) error {
+			ws, err := st.Warnings(store.MaxWarnings + store.MaxRelayWarnings)
+			for _, w := range ws {
+				raised = raised || w.Kind == warnIsolated
+			}
+			return err
+		})
+		return raised
+	}
+	// The warning clears at the next uptime tick.
+	for deadline := time.Now().Add(detectEvery + 10*time.Second); isolated(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("isolated is still raised")
+		}
+	}
+}
+
 func TestTokenRevokedStateText(t *testing.T) {
 	lower := strings.ToLower(StateTokenRevoked)
 	for _, bad := range []string{"remove", "delete", "data directory"} {

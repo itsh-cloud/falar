@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -184,6 +185,8 @@ func TestRoundTripEveryType(t *testing.T) {
 		{"PairingReveal", PairingReveal{Reveal: reveal}, func() any { return new(PairingReveal) }},
 		{"PairingGrant", PairingGrant{Grant: grant}, func() any { return new(PairingGrant) }},
 		{"PairingAbort", PairingAbort{}, func() any { return new(PairingAbort) }},
+		{"KeyUpload", KeyUpload{Enc: bytes.Repeat([]byte{5}, 1216)}, func() any { return new(KeyUpload) }},
+		{"KeyAnswer", KeyAnswer{Enc: bytes.Repeat([]byte{6}, 1216)}, func() any { return new(KeyAnswer) }},
 		{"ErrorBody", ErrorBody{Error: Error{Code: CodeRateLimited, Message: "slow down", RetryAfter: 30}}, func() any { return new(ErrorBody) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -607,4 +610,63 @@ func checkGrant(t *testing.T, c *testChain) {
 	if MaxGrantBody(n, links) > MaxGrantBody(chain.MaxChainBytes, chain.MaxLinks) {
 		t.Fatal("the joiner's cap is below the cap for this chain")
 	}
+}
+
+func TestKeyBodiesDecode(t *testing.T) {
+	enc, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := enc.Public()
+	var up KeyUpload
+	fits(t, "KeyUpload", KeyUpload{Enc: pub}, MaxKeyBody, &up)
+	var ans KeyAnswer
+	fits(t, "KeyAnswer", KeyAnswer{Enc: pub}, MaxKeyBody, &ans)
+	if !bytes.Equal(up.Enc, pub) || !bytes.Equal(ans.Enc, pub) || up.Enc.Hash() != pub.Hash() {
+		t.Fatal("key changed in transit")
+	}
+	b, _ := json.Marshal(KeyUpload{Enc: pub})
+	if err := Decode(bytes.NewReader(append(b[:len(b)-1], `,"x":1}`...)), MaxKeyBody, new(KeyUpload)); !errors.Is(err, ErrMalformed) {
+		t.Errorf("unknown field: %v", err)
+	}
+	if err := Decode(strings.NewReader(`{"enc":"`+strings.Repeat("A", MaxKeyBody)+`"}`), MaxKeyBody, new(KeyAnswer)); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("over the cap: %v", err)
+	}
+	h := pub.Hash()
+	if p := KeyPath(h); p != "/v1/keys/"+hex.EncodeToString(h[:]) || !strings.HasPrefix(p, PathKeys+"/") {
+		t.Errorf("KeyPath = %s", p)
+	}
+}
+
+// TestControlEnvelopeFitsCap seals the largest control envelope: MaxAcks
+// acknowledgements of the longest kind under a header with every variable
+// field at its maximum.
+func TestControlEnvelopeFitsCap(t *testing.T) {
+	from, to := newSigner(t), newSigner(t)
+	enc, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	acks := make([]envelope.Ack, envelope.MaxAcks)
+	for i := range acks {
+		id, err := envelope.NewID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		acks[i] = envelope.Ack{FromDevice: to.ID(), ID: id, SentAt: t0, Kind: envelope.AckDelivered, SigHash: envelope.SigHash{0xff}}
+	}
+	h := envelope.Header{
+		ID: hexID, Account: strings.Repeat("a", 64), FromSession: ControlSession, ToSession: ControlSession,
+		Counter: 1<<64 - 1, ChainSeq: 1<<64 - 1, ChainHead: envelope.Hash{0xff}, SentAt: t0,
+	}
+	e, err := envelope.Seal(from, to.ID(), enc.Public(), h, envelope.Message{Acks: acks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(e.Header) + len(e.Sealed) + len(e.Sig)
+	if n > MaxControlEnvelope {
+		t.Fatalf("control envelope is %d bytes, cap %d", n, MaxControlEnvelope)
+	}
+	t.Logf("control envelope: %d bytes, cap %d", n, MaxControlEnvelope)
+	fits(t, "Send", Send{Envelope: e}, MaxSendBody, new(Send))
 }

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -383,6 +385,82 @@ func TestUnprovenMismatchClearable(t *testing.T) {
 	noStops(t, m)
 }
 
+// countProofs counts m's fork proof attempts.
+func countProofs(m *ChainMgr) *int {
+	var n int
+	m.prove = func(local, branch []chain.Link, now time.Time) (uint64, error) {
+		n++
+		return chain.ProveFork(local, branch, now)
+	}
+	return &n
+}
+
+func TestForkProofAttemptsPaced(t *testing.T) {
+	w := newWorld(t)
+	base := w.st.Clone()
+	w.next(w.b, addBody(t, newSigner(t), "gamma"), t0)
+	// The relay serves a link at the pinned seq that does not verify,
+	// followed by a junk link it changes on every sync.
+	served := func(junk byte) []chain.Link {
+		bad := w.links[2]
+		bad.Sig = bytes.Clone(bad.Sig)
+		bad.Sig[0] ^= 1
+		return append(append(slices.Clone(w.links[:2]), bad), junkLinks(1, []byte{junk})...)
+	}
+	m, r, _ := w.setup(3, served(0))
+	proofs := countProofs(m)
+	mustSync(t, m)
+	once := *proofs
+	if once == 0 || m.Stops().Relay != reasonMismatch {
+		t.Fatalf("%d proofs, stops %+v", once, m.Stops())
+	}
+	for i := range 4 {
+		w.now = w.now.Add(time.Minute)
+		r.set(served(byte(i + 1)))
+		mustSync(t, m)
+	}
+	if *proofs != once {
+		t.Fatalf("5 syncs serving different links within %v ran %d proofs, want %d", relayChainEvery, *proofs, once)
+	}
+	theirs, err := chain.Append(base, w.b, addBody(t, newSigner(t), "delta"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.set(append(slices.Clone(w.links[:2]), theirs))
+	w.now = w.now.Add(relayChainEvery - 4*time.Minute)
+	mustSync(t, m)
+	if s := m.Stops(); !s.Fork {
+		t.Fatalf("a fork served after %v: stops %+v, want Fork", relayChainEvery, s)
+	}
+}
+
+func TestForkProofRetriedForFutureLink(t *testing.T) {
+	w := newWorld(t)
+	base := w.st.Clone()
+	w.next(w.b, addBody(t, newSigner(t), "gamma"), t0)
+	ahead, err := chain.Append(base, w.b, addBody(t, newSigner(t), "delta"), t0.Add(8*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ := w.setup(3, append(slices.Clone(w.links[:2]), ahead))
+	proofs := countProofs(m)
+	mustSync(t, m)
+	once := *proofs
+	if s := m.Stops(); once == 0 || s.Fork || s.Relay != reasonMismatch {
+		t.Fatalf("a link timed ahead: %d proofs, stops %+v", once, s)
+	}
+	w.now = w.now.Add(relayChainEvery - time.Second)
+	mustSync(t, m)
+	if *proofs != once || m.Stops().Fork {
+		t.Fatalf("within %v: %d proofs, stops %+v", relayChainEvery, *proofs, m.Stops())
+	}
+	w.now = w.now.Add(time.Second)
+	mustSync(t, m)
+	if !m.Stops().Fork {
+		t.Fatalf("after %v: stops %+v, want Fork", relayChainEvery, m.Stops())
+	}
+}
+
 func TestPendingLinkAcceptedWhenServed(t *testing.T) {
 	w := newWorld(t)
 	m, r, st := w.setup(2, w.links)
@@ -560,8 +638,12 @@ func TestJudgeUnresolvedClaimStops(t *testing.T) {
 
 	w2 := newWorld(t)
 	m2, _, _ := w2.setup(2, w2.links)
+	if v := m2.Judge(1, head, w2.b.ID()); v != NeedSync {
+		t.Fatalf("fork claim: %v, want NeedSync", v)
+	}
+	mustSync(t, m2)
 	if v := m2.Judge(1, head, w2.b.ID()); v != Stop {
-		t.Fatalf("fork claim: %v, want Stop", v)
+		t.Fatalf("fork claim after sync: %v, want Stop", v)
 	}
 	if s := m2.Stops(); s.Claims[w2.b.ID()] == "" || s.Fork {
 		t.Fatalf("fork claim stops %+v, want a claim and no Fork", s)
@@ -580,6 +662,8 @@ func TestClaimsKeyedByDevice(t *testing.T) {
 	}
 	mustSync(t, m)
 	m.Judge(3, ahead.Hash(), w.b.ID())
+	m.Judge(1, chain.Hash{9}, c.ID())
+	mustSync(t, m)
 	if v := m.Judge(1, chain.Hash{9}, c.ID()); v != Stop {
 		t.Fatalf("c's fork claim: %v", v)
 	}
@@ -939,5 +1023,248 @@ func TestHeldBackTimerSurvivesRestart(t *testing.T) {
 	mustSync(t, m2)
 	if v := m2.Judge(2, late.Hash(), w.b.ID()); v != Stop {
 		t.Fatalf("after a restart past the hour: %v, want Stop", v)
+	}
+}
+
+// branchOn returns n links signed by by, built one after another on a copy
+// of base.
+func branchOn(t *testing.T, base *chain.State, by *devicekey.Signer, n int) []chain.Link {
+	t.Helper()
+	s := base.Clone()
+	links := make([]chain.Link, 0, n)
+	for i := range n {
+		l, err := chain.Append(s, by, addBody(t, newSigner(t), fmt.Sprintf("branch %d", i)), t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Apply(l, t0); err != nil {
+			t.Fatal(err)
+		}
+		links = append(links, l)
+	}
+	return links
+}
+
+// junkLinks returns n links that differ from each other and do not decode.
+func junkLinks(n int, payload []byte) []chain.Link {
+	links := make([]chain.Link, n)
+	for i := range links {
+		links[i] = chain.Link{Payload: payload, Sig: []byte(strconv.Itoa(i))}
+	}
+	return links
+}
+
+func TestForkProvenBelowPin(t *testing.T) {
+	w := newWorld(t)
+	base := w.st.Clone()
+	w.next(w.b, addBody(t, newSigner(t), "gamma"), t0)
+	w.next(w.b, addBody(t, newSigner(t), "delta"), t0)
+	branch := branchOn(t, base, w.b, 3) // seq 2 to 4
+	m, r, st := w.setup(4, append(slices.Clone(w.links[:2]), branch...))
+	r.pageSize = 2
+	mustSync(t, m)
+	s := m.Stops()
+	if !s.Fork || s.Relay != "" || s.Genesis {
+		t.Fatalf("stops %+v, want Fork", s)
+	}
+	if m.State().Head() != w.st.Head() {
+		t.Fatal("the local chain changed")
+	}
+	if !w.reopen(st, r).Stops().Fork {
+		t.Fatal("the fork stop did not survive a restart")
+	}
+}
+
+func TestForkClaimSyncsFirst(t *testing.T) {
+	w := newWorld(t)
+	base := w.st.Clone()
+	w.next(w.b, addBody(t, newSigner(t), "gamma"), t0)
+	branch := branchOn(t, base, w.b, 2)
+	m, r, _ := w.setup(3, w.links)
+	if v := m.Judge(2, branch[0].Hash(), w.b.ID()); v != NeedSync {
+		t.Fatalf("fork claim: %v, want NeedSync", v)
+	}
+	if m.Stops().Any() {
+		t.Fatal("stopped before syncing")
+	}
+	r.set(append(slices.Clone(w.links[:2]), branch...))
+	mustSync(t, m)
+	if s := m.Stops(); !s.Fork || s.Relay != "" {
+		t.Fatalf("stops %+v, want Fork from the relay's chain", s)
+	}
+	if v := m.Judge(2, branch[0].Hash(), w.b.ID()); v != Stop {
+		t.Fatalf("after sync: %v, want Stop", v)
+	}
+}
+
+func TestForkClaimStaysWhenRelayAgrees(t *testing.T) {
+	w := newWorld(t)
+	base := w.st.Clone()
+	w.next(w.b, addBody(t, newSigner(t), "gamma"), t0)
+	branch := branchOn(t, base, w.b, 1)
+	m, r, st := w.setup(3, w.links)
+	if v := m.Judge(2, branch[0].Hash(), w.b.ID()); v != NeedSync {
+		t.Fatalf("fork claim: %v, want NeedSync", v)
+	}
+	mustSync(t, m)
+	if v := m.Judge(2, branch[0].Hash(), w.b.ID()); v != Stop {
+		t.Fatalf("after sync: %v, want Stop", v)
+	}
+	s := m.Stops()
+	if s.Claims[w.b.ID()] != reasonClaimFork || s.Fork || s.Relay != "" {
+		t.Fatalf("stops %+v, want a fork claim by b alone", s)
+	}
+	mustSync(t, m)
+	if s := w.reopen(st, r).Stops(); s.Claims[w.b.ID()] != reasonClaimFork {
+		t.Fatalf("after another sync and a restart: %+v", s)
+	}
+}
+
+func TestRelayChainCapped(t *testing.T) {
+	// fetch runs relayChain against a relay serving the world's first two
+	// links followed by tail, and returns the from of every page it read.
+	fetch := func(t *testing.T, tail []chain.Link, pageSize int) ([]uint64, error) {
+		w := newWorld(t)
+		m, r, _ := w.setup(2, append(slices.Clone(w.links), tail...))
+		r.pageSize = pageSize
+		_, err := m.relayChain(context.Background())
+		return r.chains, err
+	}
+
+	t.Run("pages", func(t *testing.T) {
+		w := newWorld(t)
+		base := w.st.Clone()
+		w.next(w.b, addBody(t, newSigner(t), "gamma"), t0)
+		w.next(w.b, addBody(t, newSigner(t), "delta"), t0)
+		// The chains part below the pinned seq 3.
+		branch := branchOn(t, base, w.b, relayChainPages-1) // 2 + 63 links
+		relayLinks := append(slices.Clone(w.links[:2]), branch...)
+
+		// Within 64 pages the fork is proven.
+		m, r, _ := w.setup(4, relayLinks)
+		r.pageSize = 2
+		mustSync(t, m)
+		if !m.Stops().Fork {
+			t.Fatalf("33 pages: stops %+v, want Fork", m.Stops())
+		}
+		// Past 64 pages nothing is proven and nothing more is read.
+		m, r, _ = w.setup(4, relayLinks)
+		r.pageSize = 1
+		mustSync(t, m)
+		if s := m.Stops(); s.Fork || s.Relay != reasonMismatch {
+			t.Fatalf("65 pages: stops %+v, want the unproven mismatch", s)
+		}
+		if n := len(r.chains); n != 1+relayChainPages {
+			t.Fatalf("read %d pages, want the pinned page and %d", n, relayChainPages)
+		}
+		// A fork at the pinned seq is still proven from the sync's own page.
+		m, r, _ = w.setup(3, relayLinks)
+		r.pageSize = 1
+		mustSync(t, m)
+		if !m.Stops().Fork {
+			t.Fatalf("65 pages, fork at the pin: stops %+v, want Fork", m.Stops())
+		}
+	})
+	t.Run("links", func(t *testing.T) {
+		froms, err := fetch(t, junkLinks(chain.MaxLinks+5_000, []byte{1}), 5_000)
+		if !errors.Is(err, errRelayChainCut) {
+			t.Fatalf("got %v, want errRelayChainCut", err)
+		}
+		if last := froms[len(froms)-1]; last > chain.MaxLinks {
+			t.Fatalf("read a page from %d, past the link cap", last)
+		}
+	})
+	t.Run("bytes", func(t *testing.T) {
+		// The world's two links and 16 of these fit; the 17th does not.
+		payload := make([]byte, 1<<20-1<<10)
+		froms, err := fetch(t, junkLinks(20, payload), 1)
+		if !errors.Is(err, errRelayChainCut) {
+			t.Fatalf("got %v, want errRelayChainCut", err)
+		}
+		if n := len(froms); n != 2+17 {
+			t.Fatalf("read %d pages, want reading to end at the link over the byte cap", n)
+		}
+	})
+}
+
+func TestRelayChainMemoized(t *testing.T) {
+	w := newWorld(t)
+	w.next(w.b, addBody(t, newSigner(t), "gamma"), t0)
+	// The relay's link at seq 2 does not decode: a mismatch no proof backs,
+	// over three pages of 3.
+	m, r, _ := w.setup(3, append(slices.Clone(w.links[:2]), junkLinks(6, []byte{1})...))
+	r.pageSize = 3
+	// A full read is the only reader of the page from 3; a sync reads from 2.
+	fullReads := func() int {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		n := 0
+		for _, from := range r.chains {
+			if from == 3 {
+				n++
+			}
+		}
+		return n
+	}
+	for i := range 10 {
+		w.now = t0.Add(time.Duration(i) * time.Minute)
+		mustSync(t, m)
+		if s := m.Stops(); s.Relay != reasonMismatch || s.Fork {
+			t.Fatalf("minute %d: stops %+v, want the unproven mismatch", i, s)
+		}
+		r.add(junkLinks(1, []byte{byte(i + 2)})...) // a new relay head for every sync
+	}
+	if n := fullReads(); n != 1 {
+		t.Fatalf("%d full reads in 10 minutes, want 1", n)
+	}
+	w.now = t0.Add(10 * time.Minute)
+	mustSync(t, m)
+	if n := fullReads(); n != 2 {
+		t.Fatalf("%d full reads after 10 minutes, want 2", n)
+	}
+	// The same relay head is not read in full again, however late.
+	w.now = t0.Add(time.Hour)
+	mustSync(t, m)
+	if n := fullReads(); n != 2 {
+		t.Fatalf("%d full reads for an unchanged head, want 2", n)
+	}
+	// Within the 10 minutes the first page still shows another genesis.
+	r.add(junkLinks(1, []byte{99})...)
+	mustSync(t, m)
+	r.set(append(newWorld(t).links, junkLinks(6, []byte{1})...))
+	w.now = w.now.Add(time.Minute)
+	mustSync(t, m)
+	if s := m.Stops(); !s.Genesis {
+		t.Fatalf("stops %+v, want Genesis", s)
+	}
+}
+
+func TestForkStopReadsNoMore(t *testing.T) {
+	w := newWorld(t)
+	base := w.st.Clone()
+	w.next(w.b, addBody(t, newSigner(t), "gamma"), t0)
+	w.next(w.b, addBody(t, newSigner(t), "delta"), t0)
+	m, r, _ := w.setup(4, append(slices.Clone(w.links[:2]), branchOn(t, base, w.b, 3)...))
+	r.pageSize = 2
+	mustSync(t, m)
+	if !m.Stops().Fork {
+		t.Fatalf("stops %+v, want Fork", m.Stops())
+	}
+	if m.lastRead != nil {
+		t.Fatal("the relay's chain is still held after the fork was proven")
+	}
+	// A relay that keeps reporting new mismatching heads gets only the
+	// sync's read from the pinned seq.
+	for i := range 3 {
+		w.now = t0.Add(time.Duration(i+1) * 11 * time.Minute)
+		r.add(junkLinks(1, []byte{byte(i)})...)
+		before := len(r.chains)
+		mustSync(t, m)
+		if got := r.chains[before:]; !slices.Equal(got, []uint64{3}) {
+			t.Fatalf("sync %d read pages from %v, want only the pinned seq", i, got)
+		}
+	}
+	if !m.Stops().Fork {
+		t.Fatal("the fork stop cleared")
 	}
 }

@@ -28,6 +28,9 @@ func (s *Stream) runWS(ctx context.Context, after uint64) (alive bool, err error
 		CompressionMode: websocket.CompressionDisabled,
 	})
 	dcancel()
+	if resp != nil {
+		s.c.noteAnswer()
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, context.Cause(ctx)

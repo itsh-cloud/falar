@@ -128,26 +128,6 @@ func TestSendToRevokedDeviceDaemonError(t *testing.T) {
 	}
 }
 
-func TestRotatedKeyRefused(t *testing.T) {
-	tn := newNet(t, "alpha", "beta")
-	a, b := tn.nodes[0], tn.nodes[1]
-	sa, sb := a.register("/w"), b.register("/w")
-	k, err := devicekey.GenerateEncKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := k.Public().Hash()
-	l, err := chain.Append(tn.relay.chainState(), b.signer, chain.Body{Type: chain.TypeRotate, EncHash: &h}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	tn.relay.appendLink(l, true)
-	eventually(t, "a to see the rotation", func() bool { return a.d.chain.State().Seq() == 2 })
-	if err := sendErr(t, a, sa.ID, sb.ID, "x"); !strings.Contains(err.Error(), "recipient key rotated by a newer client") {
-		t.Fatalf("error %q", err)
-	}
-}
-
 func TestAmbiguousNameRefused(t *testing.T) {
 	tn := newNet(t, "alpha", "beta")
 	a, b := tn.nodes[0], tn.nodes[1]
@@ -559,5 +539,22 @@ func TestWaitCapsAt50s(t *testing.T) {
 		if asked[i] != want[i] {
 			t.Fatalf("asked %v, want %v", asked, want)
 		}
+	}
+}
+
+func TestEnvelopeDatedBeforeSenderAddedRefused(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	sa := a.register("/w")
+	added, _ := a.d.chain.State().Device(b.id)
+	seq, head := tn.head()
+	tn.relay.inject(a.id, b.sealMsg(a, randomHex(16), sa.ID, 1, envelope.Message{Text: "backdated"}, seq, head, added.AddedAt.Add(-10*time.Minute)))
+	eventually(t, "alpha to take the envelope", func() bool { return tn.relay.ackedUpTo(a.id) > 0 })
+	if a.unread(sa.ID) != 0 {
+		t.Fatal("the envelope was delivered")
+	}
+	ws := a.warnings(warnBadControl)
+	if len(ws) != 1 || ws[0].Subject != b.id.String() || !strings.Contains(ws[0].Detail, "before it was added") {
+		t.Fatalf("warnings %+v", ws)
 	}
 }

@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
+	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
@@ -29,28 +31,183 @@ const (
 	// return no change.
 	pairingReadGap = time.Second
 
+	// revokeAckAfter is how long after a revoke link's time a device whose
+	// position is still below it is flagged.
+	revokeAckAfter = time.Hour
+	// maxActivityDays is the longest range of activity entries.
+	maxActivityDays = 30
+
 	metaFailures         = "approve_failures"
 	metaPendingAdd       = "pending_add"
 	warnLateAdd          = "late_add"
 	warnGrantUndelivered = "grant_undelivered"
 )
 
+// errChainMoved ends a pairing whose add link no longer follows the
+// offered head: the joiner accepts only that link.
+var errChainMoved = userErr(http.StatusConflict, "the device list changed while pairing; start the pairing again on the new device")
+
 // approval is a pairing this device offered to and whose SAS it showed.
 type approval struct {
 	approver *pairing.Approver
 	joiner   devicekey.ID
+	head     chain.Hash // the head the offer carries
 	expires  time.Time
 }
 
-// devices lists the active entries of the verified chain.
-func (d *daemon) devices() []DeviceInfo {
+// approving reports whether this device has an offer out that has not
+// ended: an approve under way, or an approval not yet confirmed, aborted
+// or expired.
+func (d *daemon) approving() bool {
+	now := d.now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.offering {
+		return true
+	}
+	for _, a := range d.approvals {
+		if now.Before(a.expires) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *daemon) setOffering(on bool) {
+	d.mu.Lock()
+	d.offering = on
+	d.mu.Unlock()
+}
+
+// devices lists the active entries of the verified chain with the
+// positions this device took from their envelopes.
+func (d *daemon) devices() ([]DeviceInfo, error) {
 	st := d.chain.State()
+	peers, err := d.peersByID()
+	if err != nil {
+		return nil, err
+	}
+	links, err := d.store.Links()
+	if err != nil {
+		return nil, err
+	}
+	now := d.now()
+	var revokes []chain.Body
+	for _, l := range links {
+		if b, err := l.Body(); err == nil && b.Type == chain.TypeRevoke && !now.Before(b.Time.Add(revokeAckAfter)) {
+			revokes = append(revokes, b)
+		}
+	}
 	var out []DeviceInfo
 	for _, e := range st.Devices() {
-		out = append(out, DeviceInfo{ID: e.ID, Name: e.Name, Kind: string(e.Kind), Restricted: e.Restricted,
-			AddedSeq: e.AddedSeq, AddedAt: e.AddedAt, Self: e.ID == d.self})
+		info := DeviceInfo{ID: e.ID, Name: e.Name, Kind: string(e.Kind), Restricted: e.Restricted,
+			AddedSeq: e.AddedSeq, AddedAt: e.AddedAt, Self: e.ID == d.self, Rotations: len(st.Rotations(e.ID))}
+		if e.Kind == chain.KindDevice {
+			info.KeySince = e.KeySince
+		}
+		if e.Kind == chain.KindDevice && e.ID != d.self {
+			p := peers[e.ID]
+			if p.HasPos {
+				info.SeenAt, info.Seq, info.AckAt = p.SeenAt, p.Seq, p.AckAt
+			}
+			for _, b := range revokes {
+				if b.Seq > e.AddedSeq && (!p.HasPos || p.Seq < b.Seq) {
+					info.MissingRevokes = append(info.MissingRevokes, b.Seq)
+				}
+			}
+		}
+		out = append(out, info)
 	}
-	return out
+	return out, nil
+}
+
+// rotations lists the rotate links of r.Device in the verified chain. For
+// this device it marks those in its own link record and adds its own rotate
+// links the chain does not hold.
+func (d *daemon) rotations(_ context.Context, r RotationsReq) ([]RotationInfo, error) {
+	st := d.chain.State()
+	rots := st.Rotations(r.Device)
+	if _, ok := st.Device(r.Device); !ok && len(rots) == 0 {
+		return nil, userErr(http.StatusNotFound, "device %s is not in the device list", r.Device)
+	}
+	var own []store.OwnLink
+	signedHere := map[chain.Hash]bool{}
+	if r.Device == d.self {
+		var err error
+		if own, err = d.store.OwnLinks(); err != nil {
+			return nil, err
+		}
+		for _, o := range own {
+			signedHere[o.Link.Hash()] = true
+		}
+	}
+	out := make([]RotationInfo, 0, len(rots))
+	for _, rot := range rots {
+		out = append(out, RotationInfo{Seq: rot.Seq, Time: rot.Time, EncHash: rot.EncHash, LinkHash: rot.LinkHash, SignedHere: signedHere[rot.LinkHash]})
+	}
+	for _, o := range own {
+		b, err := o.Link.Body()
+		if err != nil || b.Type != chain.TypeRotate {
+			continue
+		}
+		if h, ok := st.HashAt(o.Seq); ok && h == o.Link.Hash() {
+			continue
+		}
+		out = append(out, RotationInfo{Seq: o.Seq, Time: b.Time, EncHash: *b.EncHash, LinkHash: o.Link.Hash(), SignedHere: true, NotAccepted: true})
+	}
+	return out, nil
+}
+
+// activity reports the envelopes this device signed to and accepted from
+// r.Device, per day, and with r.Entries each one from r.From, or r.Days
+// days back. AsOf is taken before the records are read.
+func (d *daemon) activity(_ context.Context, r ActivityReq) (ActivityReport, error) {
+	days := r.Days
+	if days == 0 {
+		days = maxActivityDays
+	}
+	switch {
+	case days < 1 || days > maxActivityDays:
+		return ActivityReport{}, userErr(http.StatusBadRequest, "the range is 1 to %d days", maxActivityDays)
+	case r.Days != 0 && !r.From.IsZero():
+		return ActivityReport{}, userErr(http.StatusBadRequest, "give a number of days or a start, not both")
+	case r.Device == d.self:
+		return ActivityReport{}, userErr(http.StatusBadRequest, "name another device, not this one")
+	}
+	asOf := d.nowSecond()
+	since, err := d.store.SentSince()
+	if err != nil {
+		return ActivityReport{}, err
+	}
+	rep := ActivityReport{Device: d.self, Peer: r.Device, SentSince: since, AsOf: asOf,
+		From: asOf.Add(-time.Duration(days) * 24 * time.Hour), Days: []ActivityDay{}}
+	if r.From.After(rep.From) {
+		rep.From = r.From.UTC().Truncate(time.Second)
+	}
+	ds, err := d.store.Activity(r.Device)
+	if err != nil {
+		return ActivityReport{}, err
+	}
+	for _, day := range ds {
+		rep.Days = append(rep.Days, ActivityDay{Day: day.Day, SignedTo: day.SignedTo, AcceptedFrom: day.AcceptedFrom, Incomplete: day.Incomplete})
+	}
+	if !r.Entries {
+		return rep, nil
+	}
+	es, err := d.store.Entries(r.Device, rep.From)
+	if err != nil {
+		return ActivityReport{}, err
+	}
+	rep.Entries = make([]ActivityEntry, 0, len(es))
+	for _, e := range es {
+		rep.Entries = append(rep.Entries, ActivityEntry{Dir: e.Dir, SentAt: e.SentAt, Lane: e.Lane, Form: e.Form, ID: e.ID, SigHash: e.SigHash})
+	}
+	// The answer must fit the local socket's cap, which the client enforces.
+	if b, err := json.Marshal(rep); err != nil || len(b) >= MaxLocalResponse {
+		return ActivityReport{}, userErr(http.StatusBadRequest,
+			"the entries with device %s are over the %d MiB the local socket carries; print fewer days with --days", r.Device, MaxLocalResponse>>20)
+	}
+	return rep, nil
 }
 
 func (d *daemon) pairings(ctx context.Context) ([]api.PairingSummary, error) {
@@ -128,12 +285,19 @@ func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
 	if sum == nil || sum.State != api.PairingCommitted {
 		return Approving{}, userErr(http.StatusNotFound, "no pairing waiting for approval has this ID")
 	}
+	// Rotation waits from here until the approval ends, so this device's
+	// own links do not move the chain past the offered head; one already
+	// under way lands before the head is read.
+	d.setOffering(true)
+	defer d.setOffering(false)
+	d.rotateMu.Lock()
 	st := d.chain.State()
+	d.rotateMu.Unlock()
 	me, ok := st.Device(d.self)
 	if !ok || me.Restricted {
 		return Approving{}, userErr(http.StatusForbidden, "this device may not approve new devices")
 	}
-	enc, err := d.keys.Current()
+	enc, err := d.currentKeys().Current()
 	if err != nil {
 		return Approving{}, err
 	}
@@ -180,7 +344,7 @@ func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
 	}
 	joiner := devicekey.IDFromSignKey(reveal.Joiner.Sign)
 	d.mu.Lock()
-	d.approvals[id] = &approval{approver: ap, joiner: joiner, expires: expires}
+	d.approvals[id] = &approval{approver: ap, joiner: joiner, head: st.Head(), expires: expires}
 	d.mu.Unlock()
 	return Approving{SAS: sas, JoinerName: reveal.Joiner.Name, JoinerID: joiner}, nil
 }
@@ -203,7 +367,12 @@ func (d *daemon) confirm(ctx context.Context, id string) (Approved, error) {
 		d.failApproval(ctx, id)
 		return Approved{}, userErr(http.StatusConflict, "the pairing was about to end, so the new device was not added; start again on the new device")
 	}
-	_, err := d.chain.Append(ctx, func(*chain.State) (chain.Link, error) { return a.approver.AddLink(d.now()) })
+	_, err := d.chain.Append(ctx, func(s *chain.State) (chain.Link, error) {
+		if s.Head() != a.head {
+			return chain.Link{}, errChainMoved
+		}
+		return a.approver.AddLink(d.now())
+	})
 	for errors.Is(err, ErrPending) && d.now().Before(a.expires) && sleepCtx(ctx, resendEvery) {
 		_, err = d.chain.Append(ctx, nil)
 	}
@@ -218,8 +387,11 @@ func (d *daemon) confirm(ctx context.Context, id string) (Approved, error) {
 			}
 		}
 		d.failApproval(ctx, id)
-		if err == nil {
+		switch {
+		case err == nil:
 			err = userErr(http.StatusConflict, "the new device was not added")
+		case errors.Is(err, ErrConflict):
+			err = errChainMoved
 		}
 		return Approved{}, err
 	}

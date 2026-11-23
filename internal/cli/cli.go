@@ -28,6 +28,9 @@ var Version = "dev"
 const usage = `usage:
   falar login [--email ADDR] [--name NAME] [--relay URL]
   falar devices [list | approve [DEVICE-ID] | revoke DEVICE-ID]
+  falar devices rotations DEVICE-ID
+  falar devices activity DEVICE-ID [--entries [--days N]]
+  falar devices activity compare DEVICE-ID < BLOCK
   falar sessions
   falar status
   falar daemon
@@ -43,6 +46,8 @@ type adminAPI interface {
 	Confirm(context.Context, string) (daemon.Approved, error)
 	Abort(context.Context, string) error
 	Revoke(context.Context, devicekey.ID) (daemon.Revoked, error)
+	Rotations(context.Context, devicekey.ID) ([]daemon.RotationInfo, error)
+	Activity(context.Context, daemon.ActivityReq) (daemon.ActivityReport, error)
 }
 
 // daemonAPI is the part of the daemon socket the CLI uses.

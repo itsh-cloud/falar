@@ -26,6 +26,7 @@ import (
 
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
+	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/envelope"
 	"falar.dev/falar/protocol/pairing"
 )
@@ -44,6 +45,9 @@ var (
 	ErrInsecureURL = errors.New("relay: URL must be https, or http to a loopback IP address")
 	ErrBadToken    = errors.New("relay: malformed device token")
 	ErrBadID       = errors.New("relay: malformed ID")
+	// ErrKeyMismatch means the relay answered a key request with a key whose
+	// hash is not the one requested.
+	ErrKeyMismatch = errors.New("relay: the served encryption key does not match the requested hash")
 )
 
 // Client calls the relay's API as one device.
@@ -58,6 +62,8 @@ type Client struct {
 	long    *http.Client
 	timing  timing
 	dropped atomic.Int64
+	// answered is when the relay last answered, in unix nanoseconds.
+	answered atomic.Int64
 }
 
 // New returns a client for the relay at base, authenticating with token
@@ -84,6 +90,19 @@ func New(base, token string, hc *http.Client) (*Client, error) {
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	u.RawPath = ""
 	return &Client{base: *u, token: token, hc: &short, long: &long, timing: defaultTiming}, nil
+}
+
+// LastAnswer returns when the relay last answered anything: an HTTP answer
+// of any status, or a stream frame. It is zero before the first answer.
+func (c *Client) LastAnswer() time.Time {
+	if n := c.answered.Load(); n != 0 {
+		return time.Unix(0, n)
+	}
+	return time.Time{}
+}
+
+func (c *Client) noteAnswer() {
+	c.answered.Store(time.Now().UnixNano())
 }
 
 func checkBase(u *url.URL) error {
@@ -208,6 +227,7 @@ func (c *Client) call(ctx context.Context, hc *http.Client, method, path string,
 	if err != nil {
 		return fmt.Errorf("relay: %s %s: %w", method, path, err)
 	}
+	c.noteAnswer()
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return readAPIError(resp)
@@ -303,6 +323,24 @@ func (c *Client) Sessions(ctx context.Context) ([]api.Session, error) {
 // the previous call of Dropped.
 func (c *Client) Dropped() int {
 	return int(c.dropped.Swap(0))
+}
+
+// PutKey uploads this device's next encryption key.
+func (c *Client) PutKey(ctx context.Context, k devicekey.EncPublic) error {
+	return c.call(ctx, c.hc, http.MethodPut, api.PathKeys, nil, true, api.KeyUpload{Enc: k}, 0, nil)
+}
+
+// Key fetches the encryption key with hash h. A served key whose bytes hash
+// to anything else gives ErrKeyMismatch.
+func (c *Client) Key(ctx context.Context, h devicekey.EncHash) (devicekey.EncPublic, error) {
+	var out api.KeyAnswer
+	if err := c.get(ctx, api.KeyPath(h), nil, api.MaxKeyBody, &out); err != nil {
+		return nil, err
+	}
+	if out.Enc.Hash() != h {
+		return nil, ErrKeyMismatch
+	}
+	return out.Enc, nil
 }
 
 func (c *Client) Send(ctx context.Context, e envelope.Envelope) (api.Sent, error) {

@@ -42,7 +42,7 @@ type StoredEnc struct {
 }
 
 // Keys is a device's key material. The one entry with zero Retired is the
-// current encryption key; retired entries stay until Prune drops them so
+// current encryption key; retired entries stay until Without drops them so
 // messages sealed before a rotation still open.
 type Keys struct {
 	Seed devicekey.Seed `json:"seed"`
@@ -100,16 +100,19 @@ func (k Keys) Rotate(now time.Time) (Keys, *devicekey.EncKey, error) {
 	return out, key, nil
 }
 
-// Prune returns a copy of k without the keys retired before now - retention.
-// The current key is always kept.
-func (k Keys) Prune(now time.Time, retention time.Duration) Keys {
-	cutoff := now.Add(-retention)
+// Without returns a copy of k without the retired keys for whose KeyID drop
+// reports true. The current key is always kept, and so is an entry that
+// does not parse, which Save would refuse anyway.
+func (k Keys) Without(drop func(devicekey.KeyID) bool) Keys {
 	out := Keys{Seed: k.Seed, Enc: make([]StoredEnc, 0, len(k.Enc))}
 	for _, e := range k.Enc {
-		if e.Retired.IsZero() || !e.Retired.Before(cutoff) {
-			e.Key = bytes.Clone(e.Key)
-			out.Enc = append(out.Enc, e)
+		if !e.Retired.IsZero() {
+			if key, err := parse(e); err == nil && drop(key.Public().KeyID()) {
+				continue
+			}
 		}
+		e.Key = bytes.Clone(e.Key)
+		out.Enc = append(out.Enc, e)
 	}
 	return out
 }

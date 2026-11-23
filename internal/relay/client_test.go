@@ -248,3 +248,76 @@ func TestSessionsDropsInvalid(t *testing.T) {
 		t.Errorf("Dropped() again = %d, want 0", n)
 	}
 }
+
+func TestLastAnswer(t *testing.T) {
+	c, srv := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, api.Error{Code: api.CodeUnavailable})
+	}))
+	if !c.LastAnswer().IsZero() {
+		t.Fatal("an answer before any request")
+	}
+	before := time.Now()
+	if _, err := c.Chain(context.Background(), 0); ErrorCode(err) != api.CodeUnavailable {
+		t.Fatalf("err %v", err)
+	}
+	at := c.LastAnswer()
+	if at.Before(before) {
+		t.Fatalf("an error answer gave LastAnswer %v", at)
+	}
+	srv.Close()
+	if _, err := c.Chain(context.Background(), 0); err == nil || ErrorCode(err) != "" {
+		t.Fatalf("err %v", err)
+	}
+	if !c.LastAnswer().Equal(at) {
+		t.Fatal("a failure to connect counted as an answer")
+	}
+}
+
+func TestPutKey(t *testing.T) {
+	k, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got api.KeyUpload
+	c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != api.PathKeys || r.Header.Get("Content-Type") != api.ContentType {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		if err := api.Decode(r.Body, api.MaxKeyBody, &got); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	if err := c.PutKey(context.Background(), k.Public()); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Enc, k.Public()) {
+		t.Fatal("uploaded another key")
+	}
+}
+
+func TestKeyChecksHash(t *testing.T) {
+	want, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := want.Public()
+	c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != api.KeyPath(want.Public().Hash()) {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		writeJSON(w, http.StatusOK, api.KeyAnswer{Enc: serve})
+	}))
+	got, err := c.Key(context.Background(), want.Public().Hash())
+	if err != nil || !bytes.Equal(got, want.Public()) {
+		t.Fatalf("key %x, err %v", got, err)
+	}
+	serve = other.Public()
+	if got, err := c.Key(context.Background(), want.Public().Hash()); !errors.Is(err, ErrKeyMismatch) || got != nil {
+		t.Fatalf("mismatched key %x, err %v", got, err)
+	}
+}

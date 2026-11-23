@@ -174,6 +174,12 @@ func (c *Client) Wait(ctx context.Context, r daemon.WaitReq) (daemon.ReadRes, er
 	return call[daemon.ReadRes](ctx, c, http.MethodPost, "/wait", r)
 }
 
+// Sent lists the text messages a session sent, or the one r.ID names, with
+// their delivery status.
+func (c *Client) Sent(ctx context.Context, r daemon.SentReq) (daemon.SentRes, error) {
+	return call[daemon.SentRes](ctx, c, http.MethodPost, "/sent", r)
+}
+
 // Unread counts the unread messages of a session.
 func (c *Client) Unread(ctx context.Context, session string) (int, error) {
 	out, err := call[daemon.UnreadRes](ctx, c, http.MethodPost, "/unread", daemon.UnreadReq{Session: session})
@@ -206,4 +212,15 @@ func (c *Client) Abort(ctx context.Context, id string) error {
 
 func (c *Client) Revoke(ctx context.Context, id devicekey.ID) (daemon.Revoked, error) {
 	return call[daemon.Revoked](ctx, c, http.MethodPost, "/devices/"+id.String()+"/revoke", nil)
+}
+
+// Rotations lists the rotate links of device id.
+func (c *Client) Rotations(ctx context.Context, id devicekey.ID) ([]daemon.RotationInfo, error) {
+	return call[[]daemon.RotationInfo](ctx, c, http.MethodPost, "/devices/rotations", daemon.RotationsReq{Device: id})
+}
+
+// Activity reports the envelopes this device signed to and accepted from
+// r.Device.
+func (c *Client) Activity(ctx context.Context, r daemon.ActivityReq) (daemon.ActivityReport, error) {
+	return call[daemon.ActivityReport](ctx, c, http.MethodPost, "/devices/activity", r)
 }

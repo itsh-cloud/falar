@@ -297,6 +297,7 @@ func (s *Stream) runOnce(ctx context.Context, tr Transport, after uint64) (alive
 // event types this client does not know carry nothing it could act on, so
 // both are dropped.
 func (s *Stream) deliver(ctx context.Context, ev api.Event) error {
+	s.c.noteAnswer()
 	switch ev.Type {
 	case api.EventMessage:
 		if ev.Seq == 0 || ev.Envelope == nil {

@@ -32,11 +32,14 @@ import (
 
 // sendAnswer overrides the fake relay's answer to a send. With store set the
 // envelope is queued before the error is returned, as when an answer is
-// lost.
+// lost. Without a code, drop accepts the envelope and queues nothing, and
+// substitute accepts it and queues the substitute instead.
 type sendAnswer struct {
 	code       string
 	retryAfter int
 	store      bool
+	drop       bool
+	substitute *envelope.Envelope
 }
 
 type fakePairing struct {
@@ -63,10 +66,12 @@ type fakeRelay struct {
 	events   map[devicekey.ID][]api.Event // chain, sessions and pairing events, append only
 	acked    map[devicekey.ID]uint64
 	pairings map[string]*fakePairing
-	sends    int
-	gets     int // GET /v1/chain requests
+	sends    int                  // session envelopes posted
+	controls map[devicekey.ID]int // control envelopes accepted, by sender
+	gets     int                  // GET /v1/chain requests
 
-	sendHook     func(from devicekey.ID, e envelope.Envelope) *sendAnswer
+	sendHook     func(from devicekey.ID, e envelope.Envelope) *sendAnswer // session envelopes
+	controlHook  func(from devicekey.ID, e envelope.Envelope) *sendAnswer // control envelopes
 	ackHook      func(dev devicekey.ID, upTo uint64)
 	sessionsHook func([]api.Session) []api.Session
 	rawBody      map[string][]byte  // GET path to a raw answer body
@@ -76,6 +81,18 @@ type fakeRelay struct {
 	grants       int
 	pairingGets  int
 	pairingNow   bool // pairing reads answer at once instead of waiting
+
+	clock        func() time.Time // nil: time.Now; the time links are applied at
+	keys         map[devicekey.EncHash]uploadedKey
+	trace        []string // key uploads and accepted rotates, with the key saves nodes report
+	noKeyRotates int      // rotate links refused because their key was never uploaded
+	putKeyHook   func() *sendAnswer
+	getKeyHook   func(devicekey.EncHash) (devicekey.EncPublic, *sendAnswer)
+}
+
+type uploadedKey struct {
+	owner devicekey.ID
+	enc   devicekey.EncPublic
 }
 
 func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
@@ -89,6 +106,7 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 		links: slices.Clone(links), state: st, sessions: map[string]api.Session{},
 		queues: map[devicekey.ID][]api.Event{}, heads: map[devicekey.ID]uint64{}, sentIDs: map[string]bool{},
 		events: map[devicekey.ID][]api.Event{}, acked: map[devicekey.ID]uint64{}, pairings: map[string]*fakePairing{},
+		keys: map[devicekey.EncHash]uploadedKey{}, controls: map[devicekey.ID]int{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+api.PathChain, f.auth(f.getChain))
@@ -102,6 +120,8 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 	mux.HandleFunc("GET "+api.PathPairings, f.auth(f.getPairings))
 	mux.HandleFunc("GET "+api.PathPairings+"/{id}", f.auth(f.getPairing))
 	mux.HandleFunc("POST "+api.PathPairings+"/{id}/{step}", f.auth(f.pairingStep))
+	mux.HandleFunc("PUT "+api.PathKeys, f.auth(f.putKey))
+	mux.HandleFunc("GET "+api.PathKeys+"/{hash}", f.auth(f.getKey))
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -115,12 +135,30 @@ func randomHex(n int) string {
 
 func newToken() string { return "fdt_" + randomBase64url(32) }
 
+// revokeToken makes the relay refuse dev's tokens.
+func (f *fakeRelay) revokeToken(dev devicekey.ID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for tok, id := range f.tokens {
+		if id == dev {
+			delete(f.tokens, tok)
+		}
+	}
+}
+
 func (f *fakeRelay) addToken(dev devicekey.ID) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	tok := newToken()
 	f.tokens[tok] = dev
 	return tok
+}
+
+// restoreToken has the relay accept tok for dev again.
+func (f *fakeRelay) restoreToken(tok string, dev devicekey.ID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokens[tok] = dev
 }
 
 // bump wakes every waiting stream and poll. Callers hold f.mu.
@@ -191,8 +229,9 @@ func (f *fakeRelay) postChain(w http.ResponseWriter, r *http.Request, _ deviceke
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var ans *sendAnswer
 	if f.appendHook != nil {
-		if ans := f.appendHook(); ans != nil {
+		if ans = f.appendHook(); ans != nil && !ans.store {
 			writeRelayError(w, ans.code, ans.retryAfter)
 			return
 		}
@@ -201,13 +240,151 @@ func (f *fakeRelay) postChain(w http.ResponseWriter, r *http.Request, _ deviceke
 		writeRelayError(w, api.CodeChainConflict, 0)
 		return
 	}
-	if err := f.state.Apply(a.Link, time.Now()); err != nil {
+	b, err := a.Link.Body()
+	if err == nil && b.Type == chain.TypeRotate {
+		if k, ok := f.keys[*b.EncHash]; !ok || k.owner != b.Signer {
+			f.noKeyRotates++
+			writeRelayError(w, api.CodeBadRequest, 0)
+			return
+		}
+	}
+	if err := f.state.Apply(a.Link, f.nowLocked()); err != nil {
 		writeRelayError(w, api.CodeBadRequest, 0)
 		return
 	}
 	f.links = append(f.links, a.Link)
+	if b.Type == chain.TypeRotate {
+		f.trace = append(f.trace, "rotate "+shortHash(*b.EncHash))
+	}
+	if ans != nil {
+		// The answer is lost: the link is in the chain, but no event tells
+		// the devices until the next change.
+		writeRelayError(w, ans.code, ans.retryAfter)
+		return
+	}
 	f.broadcast(api.Event{Type: api.EventChain, ChainSeq: f.state.Seq(), ChainHead: f.state.Head()})
 	writeJSON(w, api.Appended{Seq: f.state.Seq(), Head: f.state.Head()})
+}
+
+func shortHash(h devicekey.EncHash) string { return hex.EncodeToString(h[:4]) }
+
+// nowLocked is the relay's clock. Callers hold f.mu.
+func (f *fakeRelay) nowLocked() time.Time {
+	if f.clock != nil {
+		return f.clock()
+	}
+	return time.Now()
+}
+
+func (f *fakeRelay) setClock(c func() time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clock = c
+}
+
+func (f *fakeRelay) note(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.trace = append(f.trace, s)
+}
+
+// takeTrace returns the trace and starts a new one.
+func (f *fakeRelay) takeTrace() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.trace
+	f.trace = nil
+	return out
+}
+
+func (f *fakeRelay) setAppendHook(h func() *sendAnswer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.appendHook = h
+}
+
+func (f *fakeRelay) setKeyHooks(put func() *sendAnswer, get func(devicekey.EncHash) (devicekey.EncPublic, *sendAnswer)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.putKeyHook, f.getKeyHook = put, get
+}
+
+// dropKeys deletes the uploaded keys no rotate link names, as the relay
+// does 24 hours after their upload.
+func (f *fakeRelay) dropKeys() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for h := range f.keys {
+		if !f.state.EncReserved(h) {
+			delete(f.keys, h)
+		}
+	}
+}
+
+func (f *fakeRelay) keyRefusals() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.noKeyRotates
+}
+
+func (f *fakeRelay) putKey(w http.ResponseWriter, r *http.Request, dev devicekey.ID) {
+	var u api.KeyUpload
+	if err := api.Decode(r.Body, api.MaxKeyBody, &u); err != nil {
+		writeRelayError(w, api.CodeBadRequest, 0)
+		return
+	}
+	if _, err := u.Enc.HPKE(); err != nil {
+		writeRelayError(w, api.CodeBadRequest, 0)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ans *sendAnswer
+	if f.putKeyHook != nil {
+		if ans = f.putKeyHook(); ans != nil && !ans.store {
+			writeRelayError(w, ans.code, ans.retryAfter)
+			return
+		}
+	}
+	h := u.Enc.Hash()
+	if k, ok := f.keys[h]; ok && k.owner != dev {
+		writeRelayError(w, api.CodeConflict, 0)
+		return
+	}
+	f.keys[h] = uploadedKey{owner: dev, enc: u.Enc}
+	f.trace = append(f.trace, "put "+shortHash(h))
+	if ans != nil {
+		writeRelayError(w, ans.code, ans.retryAfter)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (f *fakeRelay) getKey(w http.ResponseWriter, r *http.Request, _ devicekey.ID) {
+	var h devicekey.EncHash
+	if err := h.UnmarshalText([]byte(r.PathValue("hash"))); err != nil {
+		writeRelayError(w, api.CodeBadRequest, 0)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getKeyHook != nil {
+		k, ans := f.getKeyHook(h)
+		switch {
+		case ans != nil:
+			writeRelayError(w, ans.code, ans.retryAfter)
+			return
+		case k != nil:
+			writeJSON(w, api.KeyAnswer{Enc: k})
+			return
+		}
+	}
+	k, ok := f.keys[h]
+	if e, active := f.state.Device(k.owner); !ok || !active || e.EncHash != h {
+		writeRelayError(w, api.CodeNotFound, 0)
+		return
+	}
+	writeJSON(w, api.KeyAnswer{Enc: k.enc})
 }
 
 // appendUnchecked adds a link to the served chain without applying it, as
@@ -222,7 +399,7 @@ func (f *fakeRelay) appendUnchecked(l chain.Link) {
 func (f *fakeRelay) appendLink(l chain.Link, announce bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.state.Apply(l, time.Now()); err != nil {
+	if err := f.state.Apply(l, f.nowLocked()); err != nil {
 		f.t.Fatal(err)
 	}
 	f.links = append(f.links, l)
@@ -299,15 +476,25 @@ func (f *fakeRelay) postMessage(w http.ResponseWriter, r *http.Request, dev devi
 		writeRelayError(w, api.CodeBadRequest, 0)
 		return
 	}
+	peek, err := envelope.PeekHeader(s.Envelope)
+	if err != nil {
+		writeRelayError(w, api.CodeBadRequest, 0)
+		return
+	}
+	control := envelope.IsControl(peek)
 	f.mu.Lock()
-	f.sends++
 	hook := f.sendHook
+	if control {
+		hook = f.controlHook
+	} else {
+		f.sends++
+	}
 	f.mu.Unlock()
 	var ans *sendAnswer
 	if hook != nil {
 		ans = hook(dev, s.Envelope)
 	}
-	if ans != nil && !ans.store {
+	if ans != nil && ans.code != "" && !ans.store {
 		writeRelayError(w, ans.code, ans.retryAfter)
 		return
 	}
@@ -323,8 +510,12 @@ func (f *fakeRelay) postMessage(w http.ResponseWriter, r *http.Request, dev devi
 		writeRelayError(w, api.CodeBadRequest, 0)
 		return
 	}
-	to, ok := f.sessions[h.ToSession]
-	if _, active := f.state.MessageSender(h.ToDevice); !ok || to.DeviceID != h.ToDevice || !active {
+	_, active := f.state.MessageSender(h.ToDevice)
+	if control && !active {
+		writeRelayError(w, api.CodeDeviceNotActive, 0)
+		return
+	}
+	if to, ok := f.sessions[h.ToSession]; !control && (!ok || to.DeviceID != h.ToDevice || !active) {
 		writeRelayError(w, api.CodeNotFound, 0)
 		return
 	}
@@ -334,8 +525,16 @@ func (f *fakeRelay) postMessage(w http.ResponseWriter, r *http.Request, dev devi
 		return
 	}
 	f.sentIDs[dup] = true
-	f.queueLocked(h.ToDevice, s.Envelope)
-	if ans != nil {
+	if control {
+		f.controls[dev]++
+	}
+	switch {
+	case ans != nil && ans.substitute != nil:
+		f.queueLocked(h.ToDevice, *ans.substitute)
+	case ans == nil || !ans.drop:
+		f.queueLocked(h.ToDevice, s.Envelope)
+	}
+	if ans != nil && ans.code != "" {
 		writeRelayError(w, ans.code, ans.retryAfter)
 		return
 	}
@@ -360,6 +559,19 @@ func (f *fakeRelay) sendCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.sends
+}
+
+// controlCount is how many control envelopes the relay accepted from dev.
+func (f *fakeRelay) controlCount(dev devicekey.ID) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.controls[dev]
+}
+
+func (f *fakeRelay) setControlHook(h func(devicekey.ID, envelope.Envelope) *sendAnswer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.controlHook = h
 }
 
 func (f *fakeRelay) ackedUpTo(dev devicekey.ID) uint64 {
@@ -630,14 +842,46 @@ type node struct {
 	log    *syncBuffer
 	d      *daemon
 	stop   func()
+
+	keyMu    sync.Mutex
+	saveHook func() error // runs after a save is stored; an error reports it failed
+}
+
+// nodeKeys is a node's key store: it keeps the saved keys in the node, so
+// a restart loads them, and reports each save to the relay's trace.
+type nodeKeys struct{ n *node }
+
+func (k nodeKeys) Save(keys keystore.Keys) error {
+	k.n.keyMu.Lock()
+	k.n.keys = keys
+	hook := k.n.saveHook
+	k.n.keyMu.Unlock()
+	k.n.net.relay.note("save")
+	if hook != nil {
+		return hook()
+	}
+	return nil
+}
+
+func (n *node) storedKeys() keystore.Keys {
+	n.keyMu.Lock()
+	defer n.keyMu.Unlock()
+	return n.keys
+}
+
+func (n *node) setSaveHook(h func() error) {
+	n.keyMu.Lock()
+	defer n.keyMu.Unlock()
+	n.saveHook = h
 }
 
 type testNet struct {
-	t       *testing.T
-	relay   *fakeRelay
-	account string
-	nodes   []*node
-	tweak   func(*config)
+	t        *testing.T
+	relay    *fakeRelay
+	account  string
+	nodes    []*node
+	tweak    func(*config)
+	recovery *devicekey.Signer // the account's recovery entry
 }
 
 func newNodeKeys(t *testing.T, name string) *node {
@@ -674,7 +918,8 @@ func newNetWith(t *testing.T, tweak func(*config), names ...string) *testNet {
 		nodes[i] = newNodeKeys(t, n)
 	}
 	first := nodes[0]
-	g, err := chain.NewGenesis(account, first.signer, first.enc.Public(), first.name, newSigner(t), time.Now())
+	recovery := newSigner(t)
+	g, err := chain.NewGenesis(account, first.signer, first.enc.Public(), first.name, recovery, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +939,7 @@ func newNetWith(t *testing.T, tweak func(*config), names ...string) *testNet {
 		}
 		links = append(links, l)
 	}
-	tn := &testNet{t: t, relay: newFakeRelay(t, account, links), account: account, nodes: nodes, tweak: tweak}
+	tn := &testNet{t: t, relay: newFakeRelay(t, account, links), account: account, nodes: nodes, tweak: tweak, recovery: recovery}
 	for _, n := range nodes {
 		n.net = tn
 		n.token = tn.relay.addToken(n.id)
@@ -704,6 +949,10 @@ func newNetWith(t *testing.T, tweak func(*config), names ...string) *testNet {
 			t.Fatal(err)
 		}
 		if err := s.AppendLinks(0, links, pinOf(links)); err != nil {
+			t.Fatal(err)
+		}
+		// These devices have kept their signed record for a day.
+		if err := s.SetMeta(store.MetaSentSince, strconv.FormatInt(time.Now().Add(-24*time.Hour).Unix(), 10)); err != nil {
 			t.Fatal(err)
 		}
 		if n == first {
@@ -735,12 +984,13 @@ func (n *node) start() {
 		n.t.Fatal(err)
 	}
 	cfg := config{
-		store: s, relay: rc, keys: n.keys,
+		store: s, relay: rc, keys: n.storedKeys(), keySaver: nodeKeys{n},
 		creds:      paths.Credentials{Relay: n.net.relay.srv.URL, Account: n.net.account, DeviceID: n.id, DeviceToken: n.token},
 		log:        slog.New(slog.NewTextHandler(n.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		transports: []relay.Transport{relay.TransportSSE},
 		retryBase:  20 * time.Millisecond,
 		tick:       20 * time.Millisecond,
+		ackEvery:   50 * time.Millisecond,
 		pidAlive:   func(int) bool { return true },
 	}
 	if n.net.tweak != nil {
@@ -803,13 +1053,20 @@ func (n *node) warnings(kind string) []store.Warning {
 // relay's current chain head unless head is given.
 func (n *node) seal(to *node, fromSession, toSession string, counter uint64, text string, seq uint64, head chain.Hash) envelope.Envelope {
 	n.t.Helper()
+	return n.sealMsg(to, fromSession, toSession, counter, envelope.Message{Text: text}, seq, head, time.Now())
+}
+
+// sealMsg seals m from n to node to's initial key with the given header
+// fields.
+func (n *node) sealMsg(to *node, fromSession, toSession string, counter uint64, m envelope.Message, seq uint64, head chain.Hash, sentAt time.Time) envelope.Envelope {
+	n.t.Helper()
 	id, err := envelope.NewID()
 	if err != nil {
 		n.t.Fatal(err)
 	}
 	h := envelope.Header{ID: id, Account: n.net.account, FromSession: fromSession, ToSession: toSession,
-		Counter: counter, ChainSeq: seq, ChainHead: envelope.Hash(head), SentAt: time.Now().UTC().Truncate(time.Second)}
-	e, err := envelope.Seal(n.signer, to.id, to.enc.Public(), h, envelope.Message{Text: text})
+		Counter: counter, ChainSeq: seq, ChainHead: envelope.Hash(head), SentAt: sentAt.UTC().Truncate(time.Second)}
+	e, err := envelope.Seal(n.signer, to.id, to.enc.Public(), h, m)
 	if err != nil {
 		n.t.Fatal(err)
 	}
@@ -867,11 +1124,20 @@ func (f *fakeRelay) chainGets() int {
 	return f.gets
 }
 
-// testClock is a daemon clock the test moves forward.
-type testClock struct{ off atomic.Int64 }
+// testClock is a daemon clock the test moves forward. It follows the wall
+// clock until pin, and after that only add moves it.
+type testClock struct{ off, pinned atomic.Int64 }
 
-func (c *testClock) now() time.Time        { return time.Now().Add(time.Duration(c.off.Load())) }
+func (c *testClock) now() time.Time {
+	base := time.Now()
+	if p := c.pinned.Load(); p != 0 {
+		base = time.Unix(0, p)
+	}
+	return base.Add(time.Duration(c.off.Load()))
+}
+
 func (c *testClock) add(d time.Duration)   { c.off.Add(int64(d)) }
+func (c *testClock) pin()                  { c.pinned.Store(time.Now().UnixNano()) }
 func withClock(c *testClock) func(*config) { return func(cfg *config) { cfg.now = c.now } }
 
 func (n *node) restart() {

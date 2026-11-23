@@ -24,7 +24,8 @@ import (
 const Prefix = "/v1"
 
 // Paths. A session or pairing ID follows PathSessions or PathPairings as
-// one more segment, built by SessionPath, PairingPath and PairingStepPath.
+// one more segment, built by SessionPath, PairingPath and PairingStepPath;
+// an encryption key hash follows PathKeys, built by KeyPath.
 const (
 	PathConfig      = Prefix + "/config"
 	PathLoginGitHub = Prefix + "/login/github"
@@ -38,6 +39,7 @@ const (
 	PathPoll        = Prefix + "/poll"
 	PathAck         = Prefix + "/ack"
 	PathPairings    = Prefix + "/pairings"
+	PathKeys        = Prefix + "/keys"
 )
 
 // Pairing steps, the last segment of a pairing step path.
@@ -70,6 +72,11 @@ func SessionPath(id string) string { return PathSessions + "/" + id }
 func PairingPath(id string) string { return PathPairings + "/" + id }
 
 func PairingStepPath(id, step string) string { return PairingPath(id) + "/" + step }
+
+func KeyPath(h devicekey.EncHash) string {
+	text, _ := h.MarshalText()
+	return PathKeys + "/" + string(text)
+}
 
 // Config is the answer to GET /v1/config. An empty GitHubClientID means
 // GitHub login is off.
@@ -141,6 +148,14 @@ type SessionList struct {
 	Sessions []Session `json:"sessions"`
 }
 
+// ControlSession is both sessions of a control envelope, which the relay
+// routes to the recipient device without session rows.
+const ControlSession = envelope.ControlSession
+
+// MaxControlEnvelope bounds a control envelope's header, sealed and sig
+// bytes; it holds envelope.MaxAcks acknowledgements.
+const MaxControlEnvelope = 96 << 10
+
 // Send is POST /v1/messages.
 type Send struct {
 	Envelope envelope.Envelope `json:"envelope"`
@@ -151,6 +166,18 @@ type Send struct {
 type Sent struct {
 	ID        string `json:"id"`
 	Duplicate bool   `json:"duplicate"`
+}
+
+// KeyUpload is PUT /v1/keys: a device's next encryption public key, uploaded
+// before the rotate link that names it.
+type KeyUpload struct {
+	Enc devicekey.EncPublic `json:"enc"`
+}
+
+// KeyAnswer answers GET /v1/keys/{hash}. The caller checks that Enc hashes
+// to the requested hash before using it.
+type KeyAnswer struct {
+	Enc devicekey.EncPublic `json:"enc"`
 }
 
 // Event types.

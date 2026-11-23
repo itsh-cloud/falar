@@ -34,8 +34,14 @@ var (
 	// link is built until the relay accepts it or its chain holds a link at
 	// that seq.
 	ErrRefused = errors.New("the relay refused this change; this device cannot change the device list until another device does")
+	// ErrRotateRefused is ErrRefused for a rotate link.
+	ErrRotateRefused error = rotateRefused{}
 	// ErrStopped means a stop state allows only revoke links.
 	ErrStopped = errors.New("daemon: chain stopped, only revokes may be appended")
+
+	// errRelayChainCut means relayChain did not read the relay's whole
+	// chain: it is over the caps, or the last full read is too recent.
+	errRelayChainCut = errors.New("daemon: the relay's chain was not read in full")
 
 	errClockBehind = errors.New("the stored device chain has a link timed after this machine's clock; correct the clock, then start falar again")
 )
@@ -51,6 +57,11 @@ const (
 	// maxHeldBack bounds how long a link held back for its future time
 	// keeps claims at or above it waiting instead of stopping.
 	maxHeldBack = time.Hour
+
+	// relayChainEvery and relayChainPages bound the full chain reads a relay
+	// serving a mismatching chain can cause (docs/protocol.md section 10.4).
+	relayChainEvery = 10 * time.Minute
+	relayChainPages = 64
 )
 
 // Client-side reasons for the stop states; nothing the relay sends is shown.
@@ -61,6 +72,23 @@ const (
 	reasonClaimAhead = "advertised a chain head the relay does not serve"
 	reasonClaimFork  = "advertised a chain head that conflicts with the verified chain"
 )
+
+type rotateRefused struct{}
+
+func (rotateRefused) Error() string {
+	return "the relay refused this device's key rotation; this device cannot change the device list, revokes included, " +
+		"until the relay accepts the rotation or another device changes the list"
+}
+
+func (rotateRefused) Is(target error) bool { return target == ErrRefused }
+
+// refusedErr is the error for the refused own link l.
+func refusedErr(l chain.Link) error {
+	if b, err := l.Body(); err == nil && b.Type == chain.TypeRotate {
+		return ErrRotateRefused
+	}
+	return ErrRefused
+}
 
 // chainRelay is the part of the relay client the chain manager uses.
 type chainRelay interface {
@@ -74,7 +102,7 @@ type Verdict int
 const (
 	// Pass: the claim equals the verified chain.
 	Pass Verdict = iota
-	// NeedSync: the claim is ahead; sync, then judge again.
+	// NeedSync: the claim is ahead or conflicts; sync, then judge again.
 	NeedSync
 	// Wait: the claim is ahead only by a link held back for its future
 	// time, for less than maxHeldBack so far. Leave the envelope unconsumed
@@ -142,6 +170,15 @@ type aheadAsk struct {
 	gen  uint64 // syncs completed when the claim was first judged
 }
 
+// relayRead is a full read of the relay's chain, keyed by the head the
+// relay reported for it.
+type relayRead struct {
+	seq   uint64
+	head  chain.Hash
+	links []chain.Link
+	cut   bool
+}
+
 // ChainMgr keeps the device's verified chain, syncs it from the relay,
 // appends this device's links and judges the chain positions envelopes
 // claim.
@@ -150,8 +187,19 @@ type ChainMgr struct {
 	relay chainRelay
 	self  devicekey.ID
 	now   func() time.Time
+	// beforeResend runs before a recorded own link is sent again; a rotate
+	// needs its key uploaded again, since the relay deletes unnamed keys.
+	beforeResend func(context.Context, chain.Link) error
+	// onAccepted runs after a commit that marked an own link accepted.
+	onAccepted func()
 
-	op sync.Mutex // serialises Sync and Append
+	// prove is chain.ProveFork, replaced in tests.
+	prove func(local, branch []chain.Link, now time.Time) (uint64, error)
+
+	op       sync.Mutex // serialises Sync and Append
+	readAt   time.Time  // the last full read of the relay's chain; guarded by op
+	lastRead *relayRead // guarded by op
+	failedAt time.Time  // the last fork proof attempt that failed; guarded by op
 
 	mu       sync.Mutex // guards everything below
 	state    *chain.State
@@ -191,7 +239,7 @@ func newChainMgr(st *store.Store, r chainRelay, self devicekey.ID, now func() ti
 		return nil, errors.New("daemon: stored chain does not end at the pin")
 	}
 	m := &ChainMgr{
-		store: st, relay: r, self: self, now: now, state: state,
+		store: st, relay: r, self: self, now: now, state: state, prove: chain.ProveFork,
 		claims: map[devicekey.ID]claim{}, asked: map[devicekey.ID]aheadAsk{},
 	}
 	if err := loadMetaJSON(st, metaStops, "stop states", &m.stops); err != nil {
@@ -274,23 +322,25 @@ func (m *ChainMgr) saveHeld(h heldLink) error {
 func (m *ChainMgr) Judge(seq uint64, head chain.Hash, from devicekey.ID) Verdict {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	switch m.state.CheckHead(seq, head) {
-	case chain.HeadEqual:
+	rel := m.state.CheckHead(seq, head)
+	if rel == chain.HeadEqual {
 		delete(m.asked, from)
 		return Pass
-	case chain.HeadFork:
-		delete(m.asked, from)
-		m.setClaimLocked(from, claim{seq: seq, head: head, reason: reasonClaimFork})
-		return Stop
 	}
+	// A Fork claim, like an Ahead one, waits for a sync, which proves the
+	// fork when the relay serves the claimed branch.
 	a, asked := m.asked[from]
 	same := asked && a.seq == seq && a.head == head
 	if same && a.gen < m.gen {
-		if h := m.heldBack; h.Seq != 0 && seq >= h.Seq && m.now().Sub(h.Since) < maxHeldBack {
-			return Wait
+		reason := reasonClaimFork
+		if rel == chain.HeadAhead {
+			if h := m.heldBack; h.Seq != 0 && seq >= h.Seq && m.now().Sub(h.Since) < maxHeldBack {
+				return Wait
+			}
+			reason = reasonClaimAhead
 		}
 		delete(m.asked, from)
-		m.setClaimLocked(from, claim{seq: seq, head: head, reason: reasonClaimAhead})
+		m.setClaimLocked(from, claim{seq: seq, head: head, reason: reason})
 		return Stop
 	}
 	if !same {
@@ -373,25 +423,27 @@ func (m *ChainMgr) mismatch(ctx context.Context, st *chain.State, served []chain
 		stops.Genesis = true
 	case st.Seq() == 0:
 		stops.Relay = reasonNoLink
+	case stops.Fork:
+		// A proven fork stands until the device pairs again, so nothing
+		// more is read from a relay that keeps mismatching.
 	default:
-		first, err := m.relay.Chain(ctx, 0)
-		if err != nil {
+		relayLinks, err := m.relayChain(ctx)
+		cut := errors.Is(err, errRelayChainCut)
+		if err != nil && !cut {
 			return err
 		}
 		switch {
-		case len(first.Links) > 0 && first.Links[0].Hash() != st.Genesis():
+		case len(relayLinks) > 0 && relayLinks[0].Hash() != st.Genesis():
 			stops.Genesis = true
 		case len(served) == 0:
 			stops.Relay = reasonNoLink
 		default:
-			local, err := m.store.Links()
+			proven, err := m.tryProof(relayLinks, cut, served, now)
 			if err != nil {
 				return err
 			}
-			// Without relay-served branch links the proof holds only when
-			// the chains part exactly at the pinned seq.
-			if _, err := chain.ProveFork(local, served, now); err == nil {
-				stops.Fork = true
+			if proven {
+				stops.Fork, m.lastRead = true, nil
 			} else {
 				stops.Relay = reasonMismatch
 			}
@@ -401,6 +453,96 @@ func (m *ChainMgr) mismatch(ctx context.Context, st *chain.State, served []chain
 	held := m.heldBack
 	m.mu.Unlock()
 	return m.commit(st, nil, stops, held, true)
+}
+
+// tryProof runs proveFork unless an attempt failed within relayChainEvery,
+// whatever its inputs, so a relay serving a changed mismatch on every sync
+// does not have the whole local chain verified each time. A failure can
+// depend on the time, such as a link timed ahead, so it is tried again
+// after relayChainEvery. Callers hold m.op.
+func (m *ChainMgr) tryProof(relayLinks []chain.Link, cut bool, served []chain.Link, now time.Time) (bool, error) {
+	if !m.failedAt.IsZero() && now.Sub(m.failedAt) < relayChainEvery {
+		return false, nil
+	}
+	proven, err := m.proveFork(relayLinks, cut, served, now)
+	if err != nil || proven {
+		return proven, err
+	}
+	m.failedAt = now
+	return false, nil
+}
+
+// proveFork tries a fork proof (docs/protocol.md section 5.8) with the
+// relay's links from the first seq k >= 1 where they differ from the local
+// chain, and, when that fails or the relay's chain was cut, with the links
+// served from the pinned seq, which prove a fork at that seq alone.
+func (m *ChainMgr) proveFork(relayLinks []chain.Link, cut bool, served []chain.Link, now time.Time) (bool, error) {
+	local, err := m.store.Links()
+	if err != nil {
+		return false, err
+	}
+	for k := 1; !cut && k < min(len(local), len(relayLinks)); k++ {
+		if relayLinks[k].Hash() != local[k].Hash() {
+			if _, err := m.prove(local, relayLinks[k:], now); err == nil {
+				return true, nil
+			}
+			break
+		}
+	}
+	_, err = m.prove(local, served, now)
+	return err == nil, nil
+}
+
+// relayChain reads the relay's chain from seq 0 for a fork proof. The
+// first page is read on every call. The rest is read only when the relay
+// reports another head than at the last full read and that read is
+// relayChainEvery old, and only within chain.MaxLinks, chain.MaxChainBytes
+// and relayChainPages. When the chain is not read in full it returns the
+// first page with errRelayChainCut. Callers hold m.op.
+func (m *ChainMgr) relayChain(ctx context.Context) ([]chain.Link, error) {
+	page, err := m.relay.Chain(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	first := page.Links
+	if page.More {
+		if r := m.lastRead; r != nil && r.seq == page.Seq && r.head == page.Head {
+			if r.cut {
+				return first, errRelayChainCut
+			}
+			return r.links, nil
+		}
+		now := m.now()
+		if now.Sub(m.readAt) < relayChainEvery {
+			return first, errRelayChainCut
+		}
+		m.readAt = now
+	}
+	read := &relayRead{seq: page.Seq, head: page.Head}
+	links, size := page.Links, 0
+	for pages := 1; ; pages++ {
+		for _, l := range page.Links {
+			size += len(l.Payload) + len(l.Sig) + len(l.CoSig)
+		}
+		if len(links) > chain.MaxLinks || size > chain.MaxChainBytes ||
+			page.More && (pages == relayChainPages || len(page.Links) == 0) {
+			read.cut = true
+			break
+		}
+		if !page.More {
+			break
+		}
+		if page, err = m.relay.Chain(ctx, uint64(len(links))); err != nil {
+			return nil, err
+		}
+		links = append(links, page.Links...)
+	}
+	m.lastRead = read
+	if read.cut {
+		return first, errRelayChainCut
+	}
+	read.links = links
+	return links, nil
 }
 
 // holdBack records seq as held back for its time. The timer is keyed by
@@ -450,13 +592,17 @@ func (m *ChainMgr) inspect(l chain.Link, stops *persistedStops, now time.Time) e
 // and stop states first, so a crash before the links are stored only
 // repeats the sync, then the new links with the moved pin.
 func (m *ChainMgr) commit(st *chain.State, added []chain.Link, stops persistedStops, heldBack heldLink, synced bool) error {
-	if err := m.settleOwn(st, m.now()); err != nil {
+	accepted, err := m.settleOwn(st, m.now())
+	if err != nil {
 		return err
 	}
 	if err := saveMetaJSON(m.store, metaStops, stops); err != nil {
 		return err
 	}
 	if err := m.saveHeld(heldBack); err != nil {
+		return err
+	}
+	if err := m.notePeerLinks(st, added); err != nil {
 		return err
 	}
 	if len(added) > 0 {
@@ -466,7 +612,6 @@ func (m *ChainMgr) commit(st *chain.State, added []chain.Link, stops persistedSt
 		}
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.state, m.stops, m.heldBack = st, stops, heldBack
 	if synced {
 		m.gen++
@@ -477,40 +622,66 @@ func (m *ChainMgr) commit(st *chain.State, added []chain.Link, stops persistedSt
 			delete(m.claims, id)
 		}
 	}
-	return m.saveClaimsLocked()
+	err = m.saveClaimsLocked()
+	m.mu.Unlock()
+	if accepted && m.onAccepted != nil {
+		m.onAccepted()
+	}
+	return err
+}
+
+// notePeerLinks starts the silent-peer clock for each added link that an
+// active device entry other than this device signed.
+func (m *ChainMgr) notePeerLinks(st *chain.State, added []chain.Link) error {
+	for _, l := range added {
+		b, err := l.Body()
+		if err != nil {
+			return err
+		}
+		if e, ok := st.Device(b.Signer); !ok || e.Kind != chain.KindDevice || b.Signer == m.self {
+			continue
+		}
+		if err := m.store.NotePeerLink(b.Signer, b.Seq); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // settleOwn marks the pending or refused own link accepted when st holds
 // it, and superseded when st holds another link at its seq. A refused link
 // the chain holds was this device's only link at that seq, so it is
-// accepted, with a warning that the relay misreported the refusal.
-func (m *ChainMgr) settleOwn(st *chain.State, now time.Time) error {
-	if err := m.settleOne(st, m.store.PendingOwnLink, false, now); err != nil {
-		return err
+// accepted, with a warning that the relay misreported the refusal. It
+// reports whether it accepted a link.
+func (m *ChainMgr) settleOwn(st *chain.State, now time.Time) (bool, error) {
+	pending, err := m.settleOne(st, m.store.PendingOwnLink, false, now)
+	if err != nil {
+		return false, err
 	}
-	return m.settleOne(st, m.store.RefusedOwnLink, true, now)
+	refused, err := m.settleOne(st, m.store.RefusedOwnLink, true, now)
+	return pending || refused, err
 }
 
-func (m *ChainMgr) settleOne(st *chain.State, get func() (uint64, chain.Link, bool, error), refused bool, now time.Time) error {
+func (m *ChainMgr) settleOne(st *chain.State, get func() (uint64, chain.Link, bool, error), refused bool, now time.Time) (bool, error) {
 	seq, l, ok, err := get()
 	if err != nil || !ok {
-		return err
+		return false, err
 	}
 	h, reached := st.HashAt(seq)
 	switch {
 	case !reached:
-		return nil
+		return false, nil
 	case h != l.Hash():
-		return m.store.SetOwnLinkStatus(l.Hash(), store.OwnSuperseded)
+		return false, m.store.SetOwnLinkStatus(l.Hash(), store.OwnSuperseded)
 	}
-	if err := m.store.SetOwnLinkStatus(l.Hash(), store.OwnAccepted); err != nil {
-		return err
+	if err := m.store.AcceptOwnLink(l.Hash()); err != nil {
+		return false, err
 	}
 	if !refused {
-		return nil
+		return true, nil
 	}
 	detail := fmt.Sprintf("the relay refused this device's link at seq %d and then accepted it", seq)
-	return m.store.AddWarning(warnRefusedAccepted, strconv.FormatUint(seq, 10), detail, now)
+	return true, m.store.AddWarning(warnRefusedAccepted, strconv.FormatUint(seq, 10), detail, now)
 }
 
 // Append appends a link of this device. A pending or refused own link is
@@ -529,6 +700,9 @@ func (m *ChainMgr) Append(ctx context.Context, build func(*chain.State) (chain.L
 		return nil, err
 	}
 	if pending {
+		if err := m.prepareResend(ctx, l); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrPending, err)
+		}
 		// A superseded earlier link does not stop a new one: the relay's
 		// chain is past its seq, so the new link takes a later one.
 		if err := m.post(ctx, seq, l); err != nil && (build == nil || !errors.Is(err, ErrConflict)) {
@@ -541,10 +715,10 @@ func (m *ChainMgr) Append(ctx context.Context, build func(*chain.State) (chain.L
 	if err := m.sync(ctx); err != nil {
 		return nil, err
 	}
-	if _, _, refused, err := m.store.RefusedOwnLink(); err != nil {
+	if _, rl, refused, err := m.store.RefusedOwnLink(); err != nil {
 		return nil, err
 	} else if refused {
-		return nil, ErrRefused
+		return nil, refusedErr(rl)
 	}
 	if build == nil {
 		return m.State(), nil
@@ -593,6 +767,9 @@ func (m *ChainMgr) resendRefused(ctx context.Context) error {
 	if err != nil || !refused {
 		return err
 	}
+	if m.prepareResend(ctx, l) != nil {
+		return nil
+	}
 	ans, err := m.relay.Append(ctx, l, seq)
 	if err != nil {
 		return nil
@@ -604,6 +781,13 @@ func (m *ChainMgr) resendRefused(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+func (m *ChainMgr) prepareResend(ctx context.Context, l chain.Link) error {
+	if m.beforeResend == nil {
+		return nil
+	}
+	return m.beforeResend(ctx, l)
 }
 
 // post uploads the recorded own link l at seq and settles it from the
@@ -631,7 +815,7 @@ func (m *ChainMgr) settle(ctx context.Context, seq uint64, l chain.Link, ans api
 			if err := m.store.SetOwnLinkStatus(l.Hash(), store.OwnRefused); err != nil {
 				return err
 			}
-			return ErrRefused
+			return refusedErr(l)
 		default:
 			return fmt.Errorf("%w: %w", ErrPending, err)
 		}

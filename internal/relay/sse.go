@@ -43,6 +43,7 @@ func (s *Stream) runSSE(ctx context.Context, after uint64) (alive bool, err erro
 	if err != nil {
 		return false, causeOr(ctx, fmt.Errorf("relay: SSE: %w", err))
 	}
+	s.c.noteAnswer()
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return false, readAPIError(resp)

@@ -304,31 +304,43 @@ func TestRotateDoesNotMutateReceiver(t *testing.T) {
 	}
 }
 
-func TestPruneDropsExpiredRetired(t *testing.T) {
+func keyID(t *testing.T, e keystore.StoredEnc) devicekey.KeyID {
+	t.Helper()
+	k, err := devicekey.ParseEncKey(e.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k.Public().KeyID()
+}
+
+func TestWithoutDropsChosenRetired(t *testing.T) {
 	const day = 24 * time.Hour
 	k := newKeys(t)
 	k, _, _ = k.Rotate(now.Add(-8 * day))
-	k, _, _ = k.Rotate(now.Add(-7 * day)) // retired exactly at the cutoff: kept
-	k, _, _ = k.Rotate(now.Add(-6 * day))
-	if len(k.Enc) != 4 {
+	k, _, _ = k.Rotate(now.Add(-7 * day))
+	if len(k.Enc) != 3 {
 		t.Fatalf("%d entries", len(k.Enc))
 	}
+	first, cur := keyID(t, k.Enc[0]), keyID(t, k.Enc[2])
 	dropped := k.Enc[0]
-	cur, _ := k.Current()
 
-	p := k.Prune(now, 7*day)
-	if len(p.Enc) != 3 || !bytes.Equal(p.Enc[0].Key, k.Enc[1].Key) || !bytes.Equal(p.Enc[1].Key, k.Enc[2].Key) || !p.Enc[2].Retired.IsZero() {
-		t.Fatalf("pruned entries %+v", p.Enc)
+	w := k.Without(func(id devicekey.KeyID) bool { return id == first })
+	if len(w.Enc) != 2 || !bytes.Equal(w.Enc[0].Key, k.Enc[1].Key) || !w.Enc[1].Retired.IsZero() {
+		t.Fatalf("entries %+v", w.Enc)
 	}
-	if pc, err := p.Current(); err != nil || !bytes.Equal(pc.Public(), cur.Public()) {
-		t.Fatalf("Current after Prune: %v", err)
+	if _, ok := w.Lookup(first); ok {
+		t.Fatal("dropped key still found")
 	}
-	if len(k.Enc) != 4 || !bytes.Equal(k.Enc[0].Key, dropped.Key) {
-		t.Fatal("Prune mutated the receiver")
+	if len(k.Enc) != 3 || !bytes.Equal(k.Enc[0].Key, dropped.Key) {
+		t.Fatal("Without mutated the receiver")
 	}
-	// The current key survives any retention.
-	if p := k.Prune(now.Add(365*day), 0); len(p.Enc) != 1 || !p.Enc[0].Retired.IsZero() {
-		t.Fatalf("pruned to %+v", p.Enc)
+	w.Enc[0].Key[0] ^= 1
+	if bytes.Equal(w.Enc[0].Key, k.Enc[1].Key) {
+		t.Fatal("Without shares key bytes with the receiver")
+	}
+	// The current key is kept whatever drop says.
+	if all := k.Without(func(devicekey.KeyID) bool { return true }); len(all.Enc) != 1 || keyID(t, all.Enc[0]) != cur {
+		t.Fatalf("kept %+v", all.Enc)
 	}
 }
 
