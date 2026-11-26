@@ -202,4 +202,51 @@ CREATE TABLE peers (
 INSERT INTO meta (key, value) VALUES ('sent_since', CAST(unixepoch() + 300 AS TEXT));
 INSERT INTO meta (key, value) VALUES ('confirm_from_seq', CAST(coalesce((SELECT max(seq) FROM chain_links), 0) AS TEXT));
 `,
+	// Files. A send with files, and each later send from its session to the
+	// same recipient session until it is sealed, waits in file_sends; its
+	// files wait in out_files with their key beside the spooled ciphertext.
+	// Received files wait in inbox_files with their key until they land or
+	// fail. Times are unix seconds.
+	`
+CREATE TABLE file_sends (
+	id           TEXT PRIMARY KEY,
+	from_session TEXT NOT NULL,
+	to_device    TEXT NOT NULL,
+	to_session   TEXT NOT NULL,
+	text         TEXT NOT NULL,
+	created_at   INTEGER NOT NULL,
+	error        TEXT
+) STRICT;
+CREATE INDEX file_sends_pair ON file_sends (from_session, to_session) WHERE error IS NULL;
+
+CREATE TABLE out_files (
+	id      TEXT NOT NULL REFERENCES file_sends (id) ON DELETE CASCADE,
+	idx     INTEGER NOT NULL,
+	name    TEXT NOT NULL,
+	size    INTEGER NOT NULL,
+	sha256  BLOB NOT NULL,
+	key     BLOB,
+	spool   TEXT,
+	blob_id TEXT,
+	PRIMARY KEY (id, idx)
+) STRICT;
+
+CREATE TABLE inbox_files (
+	row        INTEGER NOT NULL REFERENCES inbox (row) ON DELETE CASCADE,
+	idx        INTEGER NOT NULL,
+	name       TEXT NOT NULL,
+	local_name TEXT,
+	size       INTEGER NOT NULL,
+	sha256     BLOB NOT NULL,
+	key        BLOB,
+	blob_id    TEXT NOT NULL,
+	state      TEXT NOT NULL CHECK (state IN ('pending', 'landed', 'failed')),
+	path       TEXT,
+	error      TEXT,
+	attempts   INTEGER NOT NULL DEFAULT 0,
+	next_try   INTEGER NOT NULL,
+	PRIMARY KEY (row, idx)
+) STRICT;
+CREATE INDEX inbox_files_pending ON inbox_files (next_try) WHERE state = 'pending';
+`,
 }

@@ -20,7 +20,8 @@ import (
 )
 
 // Caps for the bodies of the local sockets. A send carries up to
-// envelope.MaxText of text, which JSON escapes can grow sixfold.
+// envelope.MaxText of text, which JSON escapes can grow sixfold, and up to
+// envelope.MaxFiles file paths.
 const (
 	MaxLocalRequest  = 512 << 10
 	MaxLocalSmall    = 8 << 10
@@ -86,15 +87,19 @@ type Peer struct {
 }
 
 // SendReq is daemon POST /send. To is a session ID or a session name.
+// Files are absolute paths of files to send with the text, at most
+// envelope.MaxFiles; with files the text may be empty.
 type SendReq struct {
-	FromSession string `json:"from_session"`
-	To          string `json:"to"`
-	Text        string `json:"text"`
+	FromSession string   `json:"from_session"`
+	To          string   `json:"to"`
+	Text        string   `json:"text"`
+	Files       []string `json:"files,omitempty"`
 }
 
 // SendRes answers a send. Queued reports that the relay does not hold the
 // message yet; Status says why: it waits in the outbox, or for a usable
-// key of its recipient.
+// key of its recipient. A send with files, and a send queued behind one,
+// answers queued at once.
 type SendRes struct {
 	ID     string `json:"id"`
 	Queued bool   `json:"queued"`
@@ -137,6 +142,16 @@ type InMessage struct {
 	FromMachine     string       `json:"from_machine"`
 	Text            string       `json:"text"`
 	SentAt          time.Time    `json:"sent_at"`
+	Files           []InFile     `json:"files,omitempty"`
+}
+
+// InFile is a file of a received message. Name is the sender's name for
+// it; Path is where it landed, or Error says why it did not.
+type InFile struct {
+	Name  string `json:"name"`
+	Size  int64  `json:"size"`
+	Path  string `json:"path,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // SentReq is daemon POST /sent: the text messages Session sent, newest
@@ -153,7 +168,8 @@ type SentRes struct {
 }
 
 // SentMessage is a text message a session sent. Status is held, queued,
-// sent, delivered, read, expired or refused.
+// uploading, sent, delivered, read, expired, refused or failed; Error says
+// why a send failed.
 type SentMessage struct {
 	ID          string       `json:"id"`
 	ToSession   string       `json:"to_session"`
@@ -162,6 +178,7 @@ type SentMessage struct {
 	Status      string       `json:"status"`
 	DeliveredAt time.Time    `json:"delivered_at,omitzero"`
 	ReadAt      time.Time    `json:"read_at,omitzero"`
+	Error       string       `json:"error,omitempty"`
 }
 
 // UnreadReq is daemon POST /unread.

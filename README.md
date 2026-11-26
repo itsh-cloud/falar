@@ -32,3 +32,18 @@ or, with [just](https://github.com/casey/just), `just build`. `just test`, `just
 | `falar version` | Print the version. |
 
 The relay is `https://relay.falar.dev` unless `--relay`, `FALAR_RELAY` or `relay` in the config file names another.
+
+## MCP tools
+
+`falar mcp` offers these tools to the agent session that starts it:
+
+| Tool | |
+|---|---|
+| `falar_sessions` | List the account's agent sessions, on this machine and others. |
+| `falar_send` | Send a text message to a session, named by its ID or name. |
+| `falar_send_file` | Send up to 5 files, each within the account's file size limit (at most 25 MiB), with optional text. Relative paths start from the session's working directory. Files in falar's own directories are refused, except received files. The files upload in the background. |
+| `falar_sent` | List the messages this session sent with their status: `uploading` while their files upload, `failed: <reason>` when a send failed. |
+| `falar_read` | Read and remove the unread messages. Received files land in the session's inbox, `inbox/<session>/` in falar's data directory, and each message lists their paths. A message waits until its files have landed or failed. |
+| `falar_wait` | Wait up to 50 seconds for a message, then read like `falar_read`. |
+| `falar_status` | Show the connection, alarms and warnings. |
+| `falar_rename` | Set this session's label. |

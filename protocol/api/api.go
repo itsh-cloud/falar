@@ -25,7 +25,8 @@ const Prefix = "/v1"
 
 // Paths. A session or pairing ID follows PathSessions or PathPairings as
 // one more segment, built by SessionPath, PairingPath and PairingStepPath;
-// an encryption key hash follows PathKeys, built by KeyPath.
+// an encryption key hash follows PathKeys, built by KeyPath; a blob ID
+// follows PathBlobs, built by BlobPath.
 const (
 	PathConfig      = Prefix + "/config"
 	PathLoginGitHub = Prefix + "/login/github"
@@ -40,6 +41,7 @@ const (
 	PathAck         = Prefix + "/ack"
 	PathPairings    = Prefix + "/pairings"
 	PathKeys        = Prefix + "/keys"
+	PathBlobs       = Prefix + "/blobs"
 )
 
 // Pairing steps, the last segment of a pairing step path.
@@ -58,8 +60,11 @@ const (
 )
 
 const (
-	// ContentType is required on every POST and PUT.
+	// ContentType is required on every POST and PUT except a blob upload.
 	ContentType = "application/json"
+	// BlobContentType is the body type of a blob upload and download, which
+	// carry file ciphertext as raw bytes.
+	BlobContentType = "application/octet-stream"
 	// MaxWait bounds the wait parameter of polls and pairing reads; the
 	// parameter is whole seconds.
 	MaxWait = 25 * time.Second
@@ -77,6 +82,8 @@ func KeyPath(h devicekey.EncHash) string {
 	text, _ := h.MarshalText()
 	return PathKeys + "/" + string(text)
 }
+
+func BlobPath(id string) string { return PathBlobs + "/" + id }
 
 // Config is the answer to GET /v1/config. An empty GitHubClientID means
 // GitHub login is off.
@@ -178,6 +185,13 @@ type KeyUpload struct {
 // to the requested hash before using it.
 type KeyAnswer struct {
 	Enc devicekey.EncPublic `json:"enc"`
+}
+
+// BlobCreated answers POST /v1/blobs. ID has the ValidID form; the relay
+// keeps the blob until Expires.
+type BlobCreated struct {
+	ID      string    `json:"id"`
+	Expires time.Time `json:"expires"`
 }
 
 // Event types.
@@ -310,12 +324,12 @@ func wholeSecondUTC(t time.Time) bool {
 	return !t.IsZero() && offset == 0 && t.Nanosecond() == 0
 }
 
-// idBytes is the length of account, session, pairing and email login IDs,
-// which are written as lowercase hex.
+// idBytes is the length of account, session, pairing, blob and email login
+// IDs, which are written as lowercase hex.
 const idBytes = 16
 
-// ValidID reports whether s is an account, session, pairing or email login
-// ID: 32 lowercase hex characters.
+// ValidID reports whether s is an account, session, pairing, blob or email
+// login ID: 32 lowercase hex characters.
 func ValidID(s string) bool {
 	b, err := hex.DecodeString(s)
 	return err == nil && len(b) == idBytes && hex.EncodeToString(b) == s

@@ -43,12 +43,13 @@ const (
 // They are stored apart from alarms so they cannot evict them.
 var relayDriven = map[string]bool{
 	warnBadEnvelope: true, warnBadSignature: true, warnHeldFull: true, warnSendRefused: true, warnSessionsInval: true,
-	warnKeyUnavailable: true, warnControlRefused: true,
+	warnKeyUnavailable: true, warnControlRefused: true, warnFileMismatch: true,
 }
 
 // config is what a daemon runs with. Zero durations and nil functions take
 // their defaults.
 type config struct {
+	dirs       paths.Dirs
 	store      *store.Store
 	relay      *relay.Client
 	creds      paths.Credentials
@@ -70,6 +71,12 @@ type config struct {
 
 	// tokenRefused reads the refused-token mark; nil: the store's.
 	tokenRefused func() (store.TokenRefusal, bool, error)
+	// freeSpace returns the bytes free for the user on the file system of
+	// a path; nil: statfs.
+	freeSpace func(string) (uint64, error)
+	// afterTemp runs once a received file's temporary copy is written; an
+	// error ends that landing.
+	afterTemp func(string) error
 }
 
 // daemon is the running state of one device's daemon.
@@ -100,6 +107,7 @@ type daemon struct {
 	tokenChecked bool // the mark was checked against this daemon's token
 
 	announceWake chan struct{} // asks for an announcement
+	files        fileState
 
 	keyMu sync.Mutex
 	keys  keystore.Keys
@@ -140,6 +148,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	}
 	if cfg.tokenRefused == nil {
 		cfg.tokenRefused = cfg.store.TokenRefused
+	}
+	if cfg.freeSpace == nil {
+		cfg.freeSpace = statfsFree
 	}
 	if cfg.retryBase == 0 {
 		cfg.retryBase = 2 * time.Second
@@ -189,7 +200,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		state: StateRunning, arrived: make(chan struct{}),
 		recent: map[[sha256.Size]byte]time.Time{}, senderSyncs: map[devicekey.ID]time.Time{},
 		approvals: map[string]*approval{}, warnLogged: map[string]time.Time{}, raised: map[string]raisedWarning{},
-		keyRetry: map[devicekey.ID]time.Time{},
+		keyRetry: map[devicekey.ID]time.Time{}, files: newFileState(),
 	}
 	cm.beforeResend = d.reuploadKey
 	cm.onAccepted = d.requestAnnounce
@@ -233,7 +244,8 @@ func (d *daemon) tokenAccepted() {
 
 // run serves the relay side until ctx ends or the relay refuses the token:
 // the delivery stream, the outbox, acknowledgements, announcements, key
-// rotation, and the periodic sync, session check and purge.
+// rotation, file uploads and downloads, and the periodic sync, session
+// check and purge.
 func (d *daemon) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -252,6 +264,8 @@ func (d *daemon) run(ctx context.Context) {
 	wg.Go(func() { d.rotationLoop(ctx) })
 	wg.Go(func() { d.ackLoop(ctx) })
 	wg.Go(func() { d.announceLoop(ctx) })
+	wg.Go(func() { d.uploadLoop(ctx) })
+	wg.Go(func() { d.fetchLoop(ctx) })
 	wg.Wait()
 }
 
@@ -690,7 +704,7 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 		_ = st.Close()
 		return nil, nil, err
 	}
-	d, err := newDaemon(config{store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, log: log, rotateEvery: rotation})
+	d, err := newDaemon(config{dirs: dirs, store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, log: log, rotateEvery: rotation})
 	if err != nil {
 		_ = st.Close()
 		return nil, nil, err

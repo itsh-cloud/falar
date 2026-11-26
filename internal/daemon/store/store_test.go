@@ -1680,3 +1680,42 @@ func TestTokenRefusedOldValue(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueBehindCapped(t *testing.T) {
+	queue := func(s *Store, n int, to devicekey.ID, text string, files bool) error {
+		f := FileSend{ID: msgID(n), FromSession: "s1", ToDevice: to, ToSession: "s2", Text: text, CreatedAt: t0}
+		if files {
+			f.Files = []OutFile{{Name: "f.txt", Spool: msgID(n) + "-0"}}
+		}
+		return s.Update(func(tx *Tx) error { return tx.QueueFileSend(f) })
+	}
+	s, _ := open(t)
+	if err := queue(s, 0, dev(1), "", true); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= MaxQueuedBehind; i++ {
+		if err := queue(s, i, dev(1), "x", false); err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	if err := queue(s, MaxQueuedBehind+1, dev(1), "x", false); !errors.Is(err, ErrQueuedBehindFull) {
+		t.Fatalf("one past the count: %v", err)
+	}
+	if err := queue(s, MaxQueuedBehind+2, dev(1), "", true); err != nil {
+		t.Fatalf("a send with files: %v", err)
+	}
+	if err := queue(s, MaxQueuedBehind+3, dev(2), "x", false); err != nil {
+		t.Fatalf("another recipient: %v", err)
+	}
+
+	s, _ = open(t)
+	half := strings.Repeat("x", MaxQueuedBehindBytes/2)
+	for i, text := range []string{half, half} {
+		if err := queue(s, i, dev(1), text, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := queue(s, 2, dev(1), "x", false); !errors.Is(err, ErrQueuedBehindFull) {
+		t.Fatalf("one byte past the size: %v", err)
+	}
+}

@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/internal/relay"
@@ -52,7 +51,9 @@ var queuedRefusals = map[string]bool{
 
 // send seals a message to the session r.To names and queues it, or holds
 // it unsealed while the recipient's current key cannot be used. The first
-// message to a device with nothing queued is posted within the request.
+// message to a device with nothing queued is posted within the request. A
+// send with files, or one behind a send with files that still waits, is
+// queued for the upload loop (sendFiles, queueFileSend).
 func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 	if d.chain.Stops().Any() {
 		return SendRes{}, errStopped
@@ -61,13 +62,11 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 	if err != nil {
 		return SendRes{}, err
 	}
-	switch {
-	case r.Text == "":
-		return SendRes{}, userErr(http.StatusBadRequest, "the message is empty")
-	case len(r.Text) > envelope.MaxText:
-		return SendRes{}, userErr(http.StatusBadRequest, "the message is longer than %d bytes", envelope.MaxText)
-	case !utf8.ValidString(r.Text):
-		return SendRes{}, userErr(http.StatusBadRequest, "the message is not valid UTF-8")
+	if len(r.Files) > 0 {
+		return d.sendFiles(ctx, r, from)
+	}
+	if err := checkText(r.Text, false); err != nil {
+		return SendRes{}, err
 	}
 	d.touch(ctx, from)
 	to, err := d.resolve(ctx, r.To)
@@ -88,6 +87,19 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 	if err != nil {
 		d.release(dup)
 		return SendRes{}, err
+	}
+	behind, err := d.store.FileSendWaiting(from.ID, to.ID)
+	if err != nil {
+		d.release(dup)
+		return SendRes{}, err
+	}
+	if behind {
+		res, err := d.queueFileSend(store.FileSend{ID: id, FromSession: from.ID, ToDevice: to.DeviceID, ToSession: to.ID,
+			Text: r.Text, CreatedAt: d.nowSecond()})
+		if err != nil {
+			d.release(dup)
+		}
+		return res, err
 	}
 	key, reason, err := d.textKey(ctx, entry)
 	if err != nil {
@@ -538,13 +550,16 @@ func (d *daemon) deliver(ctx context.Context, h envelope.Header, e envelope.Enve
 		return d.consumeControl(h, envelope.SigHashOf(e), m)
 	}
 	stored, err := d.store.StoreIn(store.Incoming{ID: h.ID, ToSession: h.ToSession, FromSession: h.FromSession,
-		FromDevice: h.FromDevice, SentAt: h.SentAt, ReceivedAt: d.nowSecond(), Text: m.Text, SigHash: envelope.SigHashOf(e)})
+		FromDevice: h.FromDevice, SentAt: h.SentAt, ReceivedAt: d.nowSecond(), Text: m.Text, SigHash: envelope.SigHashOf(e), Refs: m.Files})
 	if err != nil {
 		d.log.Error("cannot store a message", "err", err)
 		return false
 	}
 	if stored {
 		d.notifyArrival()
+		if len(m.Files) > 0 {
+			wakeUp(d.files.fetchWake)
+		}
 	}
 	return true
 }
@@ -650,6 +665,9 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 		rows := make([]int64, len(ms))
 		for i, m := range ms {
 			im := InMessage{ID: m.ID, FromSession: m.FromSession, FromDevice: m.FromDevice, Text: m.Text, SentAt: m.SentAt}
+			for _, f := range m.Files {
+				im.Files = append(im.Files, InFile{Name: f.Name, Size: f.Size, Path: f.Path, Error: f.Error})
+			}
 			if e, ok := st.Device(m.FromDevice); ok {
 				im.FromMachine = e.Name
 			}

@@ -223,9 +223,14 @@ func (c *Client) call(ctx context.Context, hc *http.Client, method, path string,
 	if err != nil {
 		return err
 	}
+	return c.do(hc, req, path, limit, out)
+}
+
+// do sends req, a request to path, and reads its answer as call does.
+func (c *Client) do(hc *http.Client, req *http.Request, path string, limit int64, out any) error {
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("relay: %s %s: %w", method, path, err)
+		return fmt.Errorf("relay: %s %s: %w", req.Method, path, err)
 	}
 	c.noteAnswer()
 	defer func() { _ = resp.Body.Close() }()
@@ -236,7 +241,7 @@ func (c *Client) call(ctx context.Context, hc *http.Client, method, path string,
 		return nil
 	}
 	if err := api.Decode(resp.Body, limit, out); err != nil {
-		return fmt.Errorf("relay: answer to %s %s: %w", method, path, err)
+		return fmt.Errorf("relay: answer to %s %s: %w", req.Method, path, err)
 	}
 	return nil
 }

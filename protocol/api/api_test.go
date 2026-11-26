@@ -14,6 +14,7 @@ import (
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/envelope"
+	"falar.dev/falar/protocol/filecrypt"
 	"falar.dev/falar/protocol/pairing"
 )
 
@@ -187,6 +188,7 @@ func TestRoundTripEveryType(t *testing.T) {
 		{"PairingAbort", PairingAbort{}, func() any { return new(PairingAbort) }},
 		{"KeyUpload", KeyUpload{Enc: bytes.Repeat([]byte{5}, 1216)}, func() any { return new(KeyUpload) }},
 		{"KeyAnswer", KeyAnswer{Enc: bytes.Repeat([]byte{6}, 1216)}, func() any { return new(KeyAnswer) }},
+		{"BlobCreated", BlobCreated{ID: hexID, Expires: t0}, func() any { return new(BlobCreated) }},
 		{"ErrorBody", ErrorBody{Error: Error{Code: CodeRateLimited, Message: "slow down", RetryAfter: 30}}, func() any { return new(ErrorBody) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -669,4 +671,35 @@ func TestControlEnvelopeFitsCap(t *testing.T) {
 	}
 	t.Logf("control envelope: %d bytes, cap %d", n, MaxControlEnvelope)
 	fits(t, "Send", Send{Envelope: e}, MaxSendBody, new(Send))
+}
+
+func TestBlobPaths(t *testing.T) {
+	if PathBlobs != "/v1/blobs" {
+		t.Errorf("PathBlobs = %s", PathBlobs)
+	}
+	if p := BlobPath(hexID); p != "/v1/blobs/"+hexID {
+		t.Errorf("BlobPath = %s", p)
+	}
+	if BlobContentType != "application/octet-stream" {
+		t.Errorf("BlobContentType = %s", BlobContentType)
+	}
+	if MaxBlobBody != 26_214_429 || filecrypt.MaxSize+filecrypt.Overhead != 26_214_429 {
+		t.Errorf("MaxBlobBody = %d", MaxBlobBody)
+	}
+}
+
+func TestBlobCreatedDecode(t *testing.T) {
+	want := BlobCreated{ID: hexID, Expires: t0.Add(24 * time.Hour)}
+	var got BlobCreated
+	fits(t, "BlobCreated", want, MaxSmallBody, &got)
+	if got != want || !ValidID(got.ID) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	b, _ := json.Marshal(want)
+	if string(b) != `{"id":"`+hexID+`","expires":"2026-11-21T12:00:00Z"}` {
+		t.Errorf("BlobCreated = %s", b)
+	}
+	if err := Decode(bytes.NewReader(append(b[:len(b)-1], `,"x":1}`...)), MaxSmallBody, new(BlobCreated)); !errors.Is(err, ErrMalformed) {
+		t.Errorf("unknown field: %v", err)
+	}
 }
