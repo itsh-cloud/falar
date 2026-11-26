@@ -43,40 +43,30 @@ const (
 	warnGrantUndelivered = "grant_undelivered"
 )
 
-// errChainMoved ends a pairing whose add link no longer follows the
-// offered head: the joiner accepts only that link.
-var errChainMoved = userErr(http.StatusConflict, "the device list changed while pairing; start the pairing again on the new device")
+var (
+	// errChainMoved ends a pairing whose add link cannot extend the
+	// offered head, or whose seq another link took.
+	errChainMoved = userErr(http.StatusConflict, "the device list changed while pairing; start the pairing again on the new device")
+	// errJoinerKeyReserved and errJoinerIDReserved end a pairing whose
+	// joiner key or ID the chain already holds. They name no device to
+	// revoke, since the joiner's identity is pairing input.
+	errJoinerKeyReserved = userErr(http.StatusConflict, "the new device's encryption key is already in the device list; run falar login on the new device again")
+	errJoinerIDReserved  = userErr(http.StatusConflict, "the new device's ID is already in the device list; run falar login on the new device again. "+
+		"It continues under a new ID and revokes the old one once it has joined")
+	errMachineLimit = userErr(http.StatusForbidden, "the account is at its machine limit; revoke a device first")
+)
+
+// errAddLanded ends the build of an add link whose earlier upload in the
+// same approval is in the chain already.
+var errAddLanded = errors.New("daemon: the pending add landed")
 
 // approval is a pairing this device offered to and whose SAS it showed.
 type approval struct {
 	approver *pairing.Approver
 	joiner   devicekey.ID
-	head     chain.Hash // the head the offer carries
+	enc      devicekey.EncHash // the joiner's revealed encryption key
+	added    chain.Hash        // the add link AddLink built; zero before
 	expires  time.Time
-}
-
-// approving reports whether this device has an offer out that has not
-// ended: an approve under way, or an approval not yet confirmed, aborted
-// or expired.
-func (d *daemon) approving() bool {
-	now := d.now()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.offering {
-		return true
-	}
-	for _, a := range d.approvals {
-		if now.Before(a.expires) {
-			return true
-		}
-	}
-	return false
-}
-
-func (d *daemon) setOffering(on bool) {
-	d.mu.Lock()
-	d.offering = on
-	d.mu.Unlock()
 }
 
 // devices lists the active entries of the verified chain with the
@@ -285,14 +275,7 @@ func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
 	if sum == nil || sum.State != api.PairingCommitted {
 		return Approving{}, userErr(http.StatusNotFound, "no pairing waiting for approval has this ID")
 	}
-	// Rotation waits from here until the approval ends, so this device's
-	// own links do not move the chain past the offered head; one already
-	// under way lands before the head is read.
-	d.setOffering(true)
-	defer d.setOffering(false)
-	d.rotateMu.Lock()
 	st := d.chain.State()
-	d.rotateMu.Unlock()
 	me, ok := st.Device(d.self)
 	if !ok || me.Restricted {
 		return Approving{}, userErr(http.StatusForbidden, "this device may not approve new devices")
@@ -306,6 +289,12 @@ func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
 		return Approving{}, userErr(http.StatusBadRequest, "the pairing cannot be approved: %v", err)
 	}
 	if err := d.relay.Offer(ctx, id, offer); err != nil {
+		if relay.ErrorCode(err) == api.CodeLimitReached {
+			if aerr := d.relay.Abort(context.WithoutCancel(ctx), id); aerr != nil {
+				d.log.Warn("cannot abort a pairing", "pairing", id, "err", aerr)
+			}
+			return Approving{}, errMachineLimit
+		}
 		return Approving{}, err
 	}
 
@@ -343,8 +332,13 @@ func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
 		return Approving{}, userErr(http.StatusConflict, "the new device's answer does not match its first message; the pairing was aborted")
 	}
 	joiner := devicekey.IDFromSignKey(reveal.Joiner.Sign)
+	joinerEnc := reveal.Joiner.Enc.Hash()
+	if err := d.joinerReserved(joiner, joinerEnc); err != nil {
+		d.failApproval(ctx, id)
+		return Approving{}, err
+	}
 	d.mu.Lock()
-	d.approvals[id] = &approval{approver: ap, joiner: joiner, head: st.Head(), expires: expires}
+	d.approvals[id] = &approval{approver: ap, joiner: joiner, enc: joinerEnc, expires: expires}
 	d.mu.Unlock()
 	return Approving{SAS: sas, JoinerName: reveal.Joiner.Name, JoinerID: joiner}, nil
 }
@@ -367,17 +361,20 @@ func (d *daemon) confirm(ctx context.Context, id string) (Approved, error) {
 		d.failApproval(ctx, id)
 		return Approved{}, userErr(http.StatusConflict, "the pairing was about to end, so the new device was not added; start again on the new device")
 	}
-	_, err := d.chain.Append(ctx, func(s *chain.State) (chain.Link, error) {
-		if s.Head() != a.head {
-			return chain.Link{}, errChainMoved
-		}
-		return a.approver.AddLink(d.now())
-	})
+	build := func(s *chain.State) (chain.Link, error) { return d.buildAdd(s, a) }
+	_, err := d.chain.Append(ctx, build)
 	for errors.Is(err, ErrPending) && d.now().Before(a.expires) && sleepCtx(ctx, resendEvery) {
-		_, err = d.chain.Append(ctx, nil)
+		_, err = d.chain.Append(ctx, build)
+	}
+	if errors.Is(err, errAddLanded) {
+		err = nil
 	}
 	st := d.chain.State()
 	entry, added := st.Device(a.joiner)
+	if added {
+		h, _ := st.HashAt(entry.AddedSeq)
+		added = h == a.added
+	}
 	if err != nil || !added {
 		if errors.Is(err, ErrPending) {
 			// The link may still land later; the next sync that shows it
@@ -419,6 +416,100 @@ func (d *daemon) confirm(ctx context.Context, id string) (Approved, error) {
 		return Approved{}, userErr(http.StatusBadGateway, "%s", text)
 	}
 	return Approved{DeviceID: a.joiner}, nil
+}
+
+// buildAdd builds the add link of approval a on s, the chain as it stands
+// now. AddLink runs once per approval; after it ran, a later build only
+// finds the earlier upload in the chain (errAddLanded) or ends the attempt.
+func (d *daemon) buildAdd(s *chain.State, a *approval) (chain.Link, error) {
+	if a.added != (chain.Hash{}) {
+		e, ok := s.Device(a.joiner)
+		if ok {
+			if h, _ := s.HashAt(e.AddedSeq); h == a.added {
+				return chain.Link{}, errAddLanded
+			}
+			return chain.Link{}, errJoinerIDReserved
+		}
+		return chain.Link{}, errChainMoved
+	}
+	l, err := a.approver.AddLink(s, d.now())
+	switch {
+	case err == nil:
+		a.added = l.Hash()
+		return l, nil
+	case errors.Is(err, pairing.ErrState):
+		return chain.Link{}, errChainMoved
+	case errors.Is(err, chain.ErrEncReused):
+		return chain.Link{}, d.joinerKeySquatted(a.joiner, a.enc)
+	case errors.Is(err, chain.ErrIDReused):
+		return chain.Link{}, errJoinerIDReserved
+	case errors.Is(err, pairing.ErrBadIdentity):
+		return chain.Link{}, userErr(http.StatusForbidden, "this device may not approve new devices")
+	}
+	return chain.Link{}, err
+}
+
+// joinerReserved checks a revealed joiner ID and key against the chain
+// before the SAS is shown. The reveal is unsigned input, so a hit ends the
+// attempt with advice and raises no alarm.
+func (d *daemon) joinerReserved(joiner devicekey.ID, enc devicekey.EncHash) error {
+	if d.chain.State().EncReserved(enc) {
+		return errJoinerKeyReserved
+	}
+	links, err := d.store.Links()
+	if err != nil {
+		return err
+	}
+	if idReserved(links, joiner) {
+		return errJoinerIDReserved
+	}
+	return nil
+}
+
+// idReserved reports whether any link in links introduces id: as a signer,
+// an added or genesis device, a recovery key or an enrollment key.
+func idReserved(links []chain.Link, id devicekey.ID) bool {
+	for _, l := range links {
+		b, err := l.Body()
+		switch {
+		case err != nil:
+		case b.Signer == id,
+			b.Device != nil && devicekey.IDFromSignKey(b.Device.Sign) == id,
+			b.Recovery != nil && devicekey.IDFromSignKey(b.Recovery.Sign) == id,
+			b.Enroll != nil && devicekey.IDFromSignKey(b.Enroll.Key) == id:
+			return true
+		}
+	}
+	return false
+}
+
+// joinerKeySquatted ends an attempt whose joiner key h, confirmed by the
+// SAS, a link named since the reveal: only the relay or the joiner's
+// machine can have passed it on, so it raises key_squatted, naming the
+// subject as keySquatted does. A link that added the joiner itself is its
+// earlier attempt's add, landed late with a key an older client reused,
+// and gives the reserved ID text instead.
+func (d *daemon) joinerKeySquatted(joiner devicekey.ID, h devicekey.EncHash) error {
+	links, err := d.store.Links()
+	if err != nil {
+		d.log.Error("cannot read the chain", "err", err)
+		return errJoinerKeyReserved
+	}
+	dev, rotate, ok := reservedBy(links, h)
+	switch {
+	case ok && !rotate && dev == joiner:
+		return errJoinerIDReserved
+	case !ok:
+	case rotate:
+		d.warn(warnKeySquatted, dev.String(), fmt.Sprintf("device %[1]s signed a link naming the encryption key of the new device this device was approving; "+
+			"before it was named, only the new device and the relay held that key, so the key of device %[1]s is in other hands "+
+			"and the relay or a process on the new device passed the key on; revoke device %[1]s from another device", dev))
+	default:
+		d.warn(warnKeySquatted, dev.String(), fmt.Sprintf("device %[1]s was added to the device list with the encryption key of the new device this device was approving; "+
+			"only the new device and the relay held that key, so the relay or a process on the new device passed it to device %[1]s; "+
+			"revoke device %[1]s from another device", dev))
+	}
+	return errJoinerKeyReserved
 }
 
 func earliest(a, b time.Time) time.Time {

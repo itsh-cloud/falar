@@ -307,13 +307,15 @@ func (t *tools) status(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) 
 func alarms(s daemon.Stops) []string {
 	out := []string{}
 	if s.Genesis {
-		out = append(out, "The relay serves another device chain for this account, as after an account reset. Messages are paused.")
+		out = append(out, "The relay serves another device chain for this account, as after an account reset. Messages are paused. Ask the user to check the account's devices.")
 	}
 	if s.Fork {
-		out = append(out, "A fork of the device chain is proven: the relay misbehaved or a device key was misused. Messages are paused until this device is paired again.")
+		out = append(out, "A fork of the device chain is proven: the relay misbehaved or a device key was misused. "+
+			"Messages are paused until the user pairs this device again. Ask the user to do so in a terminal.")
 	}
 	if s.Self {
-		out = append(out, "A chain link signed with this device's key is not in its own record, so the key may be in someone else's hands. Revoke this device from another one and pair it again.")
+		out = append(out, "A chain link signed with this device's key is not in its own record, so the key may be in someone else's hands. "+
+			"Messages are paused until the user pairs this device again. Ask the user to do so in a terminal.")
 	}
 	if s.Relay != "" {
 		out = append(out, "The relay's device chain does not match this device's: "+s.Relay+". Messages are paused.")

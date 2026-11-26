@@ -146,7 +146,7 @@ func (s *session) confirm(t *testing.T) {
 // the add link.
 func (s *session) approve(t *testing.T) (chain.Link, Grant) {
 	t.Helper()
-	l, err := s.a.AddLink(t0)
+	l, err := s.a.AddLink(s.acct.state, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestRevealMismatchesCommit(t *testing.T) {
 			if _, err := a.Check(r); !errors.Is(err, ErrState) {
 				t.Fatalf("Check with the committed reveal after a mismatch: got %v, want ErrState", err)
 			}
-			if _, err := a.AddLink(t0); !errors.Is(err, ErrState) {
+			if _, err := a.AddLink(acct.state, t0); !errors.Is(err, ErrState) {
 				t.Fatalf("AddLink after a mismatch: got %v, want ErrState", err)
 			}
 		})
@@ -350,7 +350,7 @@ func TestOutOfOrder(t *testing.T) {
 	confirm := func(s *session) error { return s.j.Confirm(s.sas) }
 	accept := func(s *session) error { _, _, err := s.j.Accept(Grant{}, s.joiner.enc, t0); return err }
 	check := func(s *session) error { _, err := s.a.Check(s.reveal); return err }
-	addLink := func(s *session) error { _, err := s.a.AddLink(t0); return err }
+	addLink := func(s *session) error { _, err := s.a.AddLink(s.acct.state, t0); return err }
 	grant := func(s *session) error { _, err := s.a.Grant(acct.links, t0); return err }
 
 	// fresh builds a session in which neither side has made its first call.
@@ -405,7 +405,7 @@ func TestOutOfOrder(t *testing.T) {
 		if _, err := s.a.Check(s.reveal); !errors.Is(err, ErrState) {
 			t.Fatalf("second Check: %v", err)
 		}
-		if _, err := s.a.AddLink(t0); !errors.Is(err, ErrState) {
+		if _, err := s.a.AddLink(s.acct.state, t0); !errors.Is(err, ErrState) {
 			t.Fatalf("AddLink after a second Check: %v", err)
 		}
 	})
@@ -479,7 +479,7 @@ func TestOfferBadKeyNoPanic(t *testing.T) {
 			if _, err := a.Check(Reveal{Joiner: bad, Nonce: n}); !errors.Is(err, ErrBadIdentity) {
 				t.Fatalf("Check: got %v, want ErrBadIdentity", err)
 			}
-			if _, err := a.AddLink(t0); !errors.Is(err, ErrState) {
+			if _, err := a.AddLink(acct.state, t0); !errors.Is(err, ErrState) {
 				t.Fatalf("AddLink after a refused reveal: got %v, want ErrState", err)
 			}
 		})
@@ -560,7 +560,7 @@ func TestGrantFromOtherKey(t *testing.T) {
 	stranger := newSigner(t)
 	honest := func(t *testing.T) (*session, []byte) {
 		s := start(t, acct)
-		l, err := s.a.AddLink(t0)
+		l, err := s.a.AddLink(s.acct.state, t0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -664,16 +664,156 @@ func TestGrantWithoutJoiner(t *testing.T) {
 		l := addLink(t, acct.state, acct.approver.signer, third.id)
 		s.expectBadGrant(t, s.forge(t, acct.approver.signer, marshalGrant(t, acct.with(l))))
 	})
-	t.Run("adds the joiner one link later", func(t *testing.T) {
-		s := start(t, acct)
-		st := acct.state.Clone()
-		l1 := addLink(t, st, acct.approver.signer, third.id)
-		if err := st.Apply(l1, t0); err != nil {
-			t.Fatal(err)
-		}
-		l2 := addLink(t, st, acct.approver.signer, s.joiner.id)
-		s.expectBadGrant(t, s.forge(t, acct.approver.signer, marshalGrant(t, acct.with(l1, l2))))
-	})
+}
+
+// apply appends l to st and links.
+func apply(t *testing.T, st *chain.State, links *[]chain.Link, l chain.Link) {
+	t.Helper()
+	if err := st.Apply(l, t0); err != nil {
+		t.Fatal(err)
+	}
+	*links = append(*links, l)
+}
+
+func appendLink(t *testing.T, st *chain.State, by *devicekey.Signer, b chain.Body) chain.Link {
+	t.Helper()
+	l, err := chain.Append(st, by, b, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func TestPairingAcrossChainChange(t *testing.T) {
+	acct := newAccount(t, 1)
+	fourth := newDevice(t, "tablet")
+	l := addLink(t, acct.state, acct.approver.signer, fourth.id)
+	if err := acct.state.Apply(l, t0); err != nil {
+		t.Fatal(err)
+	}
+	acct.links = append(acct.links, l)
+	s := start(t, acct)
+	s.confirm(t)
+
+	// Between the offer and the add, the third device rotates and the
+	// fourth is revoked.
+	cur := acct.state.Clone()
+	links := slices.Clone(acct.links)
+	newEnc, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newEnc.Public().Hash()
+	apply(t, cur, &links, appendLink(t, cur, acct.other.signer, chain.Body{Type: chain.TypeRotate, EncHash: &h}))
+	target := fourth.signer.ID()
+	apply(t, cur, &links, appendLink(t, cur, acct.approver.signer, chain.Body{Type: chain.TypeRevoke, Target: &target}))
+
+	add, err := s.a.AddLink(cur, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links = append(links, add)
+	g, err := s.a.Grant(links, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, got, err := s.j.Accept(g, s.joiner.enc, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Seq() != s.offer.HeadSeq+3 || st.Head() != add.Hash() || got[len(got)-1].Hash() != add.Hash() {
+		t.Fatalf("joiner state ends at %d, want the add at %d", st.Seq(), s.offer.HeadSeq+3)
+	}
+	if _, ok := st.Device(s.joiner.signer.ID()); !ok {
+		t.Fatal("joiner is not active in the accepted chain")
+	}
+	if _, ok := st.Device(target); ok {
+		t.Fatal("revoked device is active in the accepted chain")
+	}
+}
+
+func TestAcceptRefusesChainNotExtendingOffer(t *testing.T) {
+	acct := newAccount(t, 1)
+	s := start(t, acct)
+	// Another link at the offered head seq, then more, then the add.
+	st, err := chain.Verify(acct.links[:1], chain.Pin{Genesis: acct.links[0].Hash()}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := slices.Clone(acct.links[:1])
+	apply(t, st, &links, addLink(t, st, acct.approver.signer, newDevice(t, "third").id))
+	apply(t, st, &links, addLink(t, st, acct.approver.signer, newDevice(t, "fourth").id))
+	links = append(links, addLink(t, st, acct.approver.signer, s.joiner.id))
+	s.expectBadGrant(t, s.forge(t, acct.approver.signer, marshalGrant(t, links)))
+}
+
+func TestAddLinkRefusesForkedState(t *testing.T) {
+	acct := newAccount(t, 1)
+	forked, err := chain.Verify(acct.links[:1], chain.Pin{Genesis: acct.links[0].Hash()}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := forked.Apply(addLink(t, forked, acct.approver.signer, newDevice(t, "third").id), t0); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack, err := chain.Verify(acct.links[:1], chain.Pin{Genesis: acct.links[0].Hash()}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := newAccount(t, 1)
+	revoked := acct.state.Clone()
+	approverID := acct.approver.signer.ID()
+	if err := revoked.Apply(appendLink(t, revoked, acct.other.signer, chain.Body{Type: chain.TypeRevoke, Target: &approverID}), t0); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		cur  *chain.State
+		want error
+	}{
+		"other link at the offered head": {forked, ErrState},
+		"before the offered head":        {rolledBack, ErrState},
+		"other genesis":                  {other.state, ErrState},
+		"no state":                       {nil, ErrState},
+		"approver revoked":               {revoked, ErrBadIdentity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := start(t, acct)
+			if _, err := s.a.AddLink(c.cur, t0); !errors.Is(err, c.want) {
+				t.Fatalf("got %v, want %v", err, c.want)
+			}
+			if _, err := s.a.AddLink(acct.state, t0); !errors.Is(err, ErrState) {
+				t.Fatalf("AddLink after a refusal: got %v, want ErrState", err)
+			}
+		})
+	}
+}
+
+func TestJoinerRequiredGenesis(t *testing.T) {
+	acct := newAccount(t, 1)
+	other := newAccount(t, 1)
+	for name, c := range map[string]struct {
+		genesis chain.Hash
+		want    error
+	}{
+		"same genesis":  {acct.state.Genesis(), nil},
+		"other genesis": {other.state.Genesis(), ErrBadIdentity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			joiner := newDevice(t, "server")
+			j, commit, err := NewJoiner(joiner.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.RequireGenesis(c.genesis)
+			_, o, err := NewApprover(acct.approver.signer, acct.approver.id, acct.state, commit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.Reveal(o); !errors.Is(err, c.want) {
+				t.Fatalf("Reveal: got %v, want %v", err, c.want)
+			}
+		})
+	}
 }
 
 func TestGrantAddsDifferentEnc(t *testing.T) {
@@ -792,7 +932,7 @@ func TestGrantRequiresAcceptedAddLink(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := start(t, acct)
-			add, err := s.a.AddLink(t0)
+			add, err := s.a.AddLink(s.acct.state, t0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -820,7 +960,7 @@ func TestGrantNonCanonical(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := start(t, acct)
-			l, err := s.a.AddLink(t0)
+			l, err := s.a.AddLink(s.acct.state, t0)
 			if err != nil {
 				t.Fatal(err)
 			}

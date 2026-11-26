@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -12,11 +13,13 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/keystore"
 	"falar.dev/falar/internal/paths"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
@@ -100,13 +103,83 @@ func (f *fakeDaemon) Status(context.Context) (daemon.Status, error) { return f.s
 func (f *fakeDaemon) Peers(context.Context) ([]daemon.Peer, error)  { return f.peers, nil }
 
 type harness struct {
-	daemon *fakeDaemon
-	t      *testing.T
-	relay  *cliRelay
-	dirs   paths.Dirs
-	env    map[string]string
-	starts int
-	admin  *fakeAdmin
+	daemon    *fakeDaemon
+	t         *testing.T
+	relay     *cliRelay
+	dirs      paths.Dirs
+	env       map[string]string
+	starts    int
+	admin     *fakeAdmin
+	term      *fakeTerm
+	noTerm    bool // the command runs without a controlling terminal
+	shutdowns int
+}
+
+// fakeTerm is the controlling terminal of a test. ReadLine answers from
+// answers in order and then with an empty line; ReadSecret with secret.
+type fakeTerm struct {
+	mu      sync.Mutex
+	out     strings.Builder
+	answers []string
+	secret  string
+	block   bool         // reads wait until their context ends
+	onRead  func() error // runs before each read; an error fails the read
+	lines   int
+	secrets int
+}
+
+func (f *fakeTerm) Printf(format string, args ...any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fmt.Fprintf(&f.out, format, args...)
+}
+
+func (f *fakeTerm) read(ctx context.Context, secret bool) (string, error) {
+	f.mu.Lock()
+	hook, block := f.onRead, f.block
+	if secret {
+		f.secrets++
+	} else {
+		f.lines++
+	}
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(); err != nil {
+			return "", err
+		}
+	}
+	if block {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if secret {
+		return f.secret, nil
+	}
+	if len(f.answers) == 0 {
+		return "", nil
+	}
+	a := f.answers[0]
+	f.answers = f.answers[1:]
+	return a, nil
+}
+
+func (f *fakeTerm) ReadLine(ctx context.Context) (string, error)   { return f.read(ctx, false) }
+func (f *fakeTerm) ReadSecret(ctx context.Context) (string, error) { return f.read(ctx, true) }
+func (f *fakeTerm) Close() error                                   { return nil }
+
+func (f *fakeTerm) output() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.out.String()
+}
+
+// answer queues answers for the next reads.
+func (f *fakeTerm) answer(lines ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers = append(f.answers, lines...)
 }
 
 func newHarness(t *testing.T, r *cliRelay) *harness {
@@ -118,7 +191,7 @@ func newHarness(t *testing.T, r *cliRelay) *harness {
 			t.Fatal(err)
 		}
 	}
-	h := &harness{t: t, relay: r, dirs: d, env: map[string]string{}, admin: &fakeAdmin{}}
+	h := &harness{t: t, relay: r, dirs: d, env: map[string]string{}, admin: &fakeAdmin{}, term: &fakeTerm{}}
 	if r != nil {
 		h.env["FALAR_RELAY"] = r.srv.URL
 		h.env["FALAR_GITHUB_URL"] = r.github.URL
@@ -137,6 +210,9 @@ func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (
 	if stdin == nil {
 		stdin = strings.NewReader("")
 	}
+	h.term.mu.Lock()
+	h.term.out.Reset()
+	h.term.mu.Unlock()
 	c := &CLI{
 		In: stdin, Out: out, Err: out, Dirs: h.dirs,
 		Getenv:      func(k string) string { return h.env[k] },
@@ -145,6 +221,13 @@ func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (
 		StartDaemon: func() error { h.starts++; return nil },
 		Admin:       func() (adminAPI, error) { return h.admin, nil },
 		Daemon:      func() (daemonAPI, error) { return h.daemon, nil },
+		Terminal: func() (terminal, error) {
+			if h.noTerm {
+				return nil, errNoTerminal
+			}
+			return h.term, nil
+		},
+		ShutdownDaemon: func(context.Context) error { h.shutdowns++; return nil },
 	}
 	code := c.Run(ctx, args)
 	return code, out.String()
@@ -186,9 +269,9 @@ func TestLoginGitHubFirstDeviceCreatesGenesis(t *testing.T) {
 	if !strings.Contains(out, "WDJB-MJHT") || !strings.Contains(out, "https://github.com/login/device") {
 		t.Fatalf("no device flow instructions:\n%s", out)
 	}
-	m := recoveryLine.FindStringSubmatch(out)
-	if m == nil {
-		t.Fatalf("no recovery string:\n%s", out)
+	m := recoveryLine.FindStringSubmatch(h.term.output())
+	if m == nil || strings.Contains(out, m[1]) {
+		t.Fatalf("no recovery string on the terminal, or one in the output:\n%s", out)
 	}
 	seed, err := devicekey.ParseRecoveryString(m[1])
 	if err != nil {
@@ -275,6 +358,43 @@ func TestLoginResumesAfterFailedPairing(t *testing.T) {
 	}
 }
 
+func TestJoinerKeyFreshPerAttempt(t *testing.T) {
+	r := newCLIRelay(t)
+	first := newSigner(t)
+	r.seed(first)
+	h := newHarness(t, r)
+	var revealed []devicekey.EncPublic
+	for _, attempt := range []struct {
+		typed func(string) string
+		end   string
+	}{{wrong, api.PairingAborted}, {func(sas string) string { return sas }, api.PairingGranted}} {
+		in := joinerInput(r, first, func(sas string) (string, string) { return attempt.typed(sas) + "\n", attempt.typed(sas) })
+		h.run(in, "login", "--name", "laptop")
+		id, st := r.pairingWith(attempt.end)
+		if st.Reveal == nil {
+			t.Fatalf("attempt %d revealed nothing", len(revealed)+1)
+		}
+		revealed = append(revealed, st.Reveal.Joiner.Enc)
+		r.mu.Lock()
+		delete(r.pairings, id)
+		r.mu.Unlock()
+	}
+	if bytes.Equal(revealed[0], revealed[1]) {
+		t.Fatal("both attempts committed to the same encryption key")
+	}
+	keys, err := keystore.FileStore{Path: h.dirs.KeysFile()}.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := keys.Current()
+	if err != nil || !bytes.Equal(cur.Public(), revealed[1]) {
+		t.Fatalf("the key store does not hold the second attempt's key: %v", err)
+	}
+	if !h.pinned() {
+		t.Fatal("the second attempt did not join")
+	}
+}
+
 func TestLoginResumesAfterLostGenesisAnswer(t *testing.T) {
 	for _, fault := range []appendFault{appendFails, appendLosesAnswer} {
 		r := newCLIRelay(t)
@@ -291,9 +411,185 @@ func TestLoginResumesAfterLostGenesisAnswer(t *testing.T) {
 		if len(r.appended) != 2 || !bytes.Equal(r.appended[0], r.appended[1]) {
 			t.Fatalf("fault %d: the genesis was not resent identically", fault)
 		}
-		if strings.Contains(out, "Recovery string") || r.loginCount() != 1 {
+		if strings.Contains(h.term.output(), "Recovery string") || r.loginCount() != 1 {
 			t.Fatalf("fault %d: the second run started over:\n%s", fault, out)
 		}
+	}
+}
+
+// lostGenesis runs a first login whose genesis the relay stores without
+// answering, and returns the device's ID and encryption key hash.
+func lostGenesis(t *testing.T, r *cliRelay, h *harness) (devicekey.ID, devicekey.EncHash) {
+	t.Helper()
+	r.mu.Lock()
+	r.faults = []appendFault{appendLosesAnswer}
+	r.mu.Unlock()
+	if code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop"); code != 1 || h.pinned() {
+		t.Fatalf("first run: %d\n%s", code, out)
+	}
+	keys, err := keystore.FileStore{Path: h.dirs.KeysFile()}.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := keys.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return devicekey.NewSigner(keys.Seed).ID(), enc.Public().Hash()
+}
+
+// keptGenesisKeys checks that the device still holds the keys its pending
+// genesis names, and is not set up.
+func keptGenesisKeys(t *testing.T, h *harness, id devicekey.ID, enc devicekey.EncHash, out string) {
+	t.Helper()
+	keys, err := keystore.FileStore{Path: h.dirs.KeysFile()}.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := keys.Current()
+	if err != nil || devicekey.NewSigner(keys.Seed).ID() != id || cur.Public().Hash() != enc {
+		t.Fatalf("the keys changed:\n%s", out)
+	}
+	if h.pinned() || strings.Contains(out, "set up") || strings.Contains(out, "This device: ") {
+		t.Fatalf("the device went on:\n%s", out)
+	}
+	if seq, _, ok, err := h.store().PendingOwnLink(); err != nil || !ok || seq != 0 {
+		t.Fatalf("the genesis is not pending: %v", err)
+	}
+}
+
+// TestUnsettledGenesisKeepsKeys checks that a login refused with forbidden
+// does not replace the keys of a genesis the relay may hold.
+func TestUnsettledGenesisKeepsKeys(t *testing.T) {
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	var forbid atomic.Bool
+	front(t, h, r, func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/v1/login/") && forbid.Load() {
+			writeErr(w, api.CodeForbidden)
+			return true
+		}
+		return false
+	})
+	id, enc := lostGenesis(t, r, h)
+	r.mu.Lock()
+	clear(r.tokens)
+	r.mu.Unlock()
+	forbid.Store(true)
+	code, out := h.run(nil, "login", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "the account this device created is not settled yet; run falar login again later") {
+		t.Fatalf("second run: %d\n%s", code, out)
+	}
+	keptGenesisKeys(t, h, id, enc, out)
+}
+
+// TestGenesisFalseNotActive checks that a device_not_active answer to the
+// chain read leaves the genesis pending: only another served genesis
+// supersedes it.
+func TestGenesisFalseNotActive(t *testing.T) {
+	r := newCLIRelay(t)
+	r.slot = 2 * time.Second // a wrongful join fails fast
+	h := newHarness(t, r)
+	// The run's first chain read checks the token; the second is the one
+	// after the genesis append's conflict.
+	var reads atomic.Int32
+	reads.Store(-100)
+	front(t, h, r, func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Method == http.MethodGet && req.URL.Path == api.PathChain && reads.Add(1) == 2 {
+			writeErr(w, api.CodeDeviceNotActive)
+			return true
+		}
+		return false
+	})
+	id, enc := lostGenesis(t, r, h)
+	reads.Store(0)
+	code, out := h.run(nil, "login", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "run falar login again") {
+		t.Fatalf("second run: %d\n%s", code, out)
+	}
+	keptGenesisKeys(t, h, id, enc, out)
+	if code, out := h.run(nil, "login", "--name", "laptop"); code != 0 || !h.pinned() {
+		t.Fatalf("third run: %d\n%s", code, out)
+	}
+}
+
+// TestPinGenesisNamesSelf checks that a genesis naming another device key
+// is never pinned.
+func TestPinGenesisNamesSelf(t *testing.T) {
+	r, _ := seeded(t)
+	h := newHarness(t, r)
+	dev, err := (&CLI{Dirs: h.dirs, Hostname: func() (string, error) { return "host", nil }}).loadDevice("laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &loginRun{c: &CLI{Dirs: h.dirs}, st: h.store(), dev: dev}
+	r.mu.Lock()
+	g := r.links[0]
+	r.mu.Unlock()
+	if err := l.pinGenesis(g); err == nil || h.pinned() {
+		t.Fatalf("pinned another device's genesis: %v", err)
+	}
+}
+
+// heldKeys returns every key file on the device: the current one and the
+// ones a replacement kept.
+func heldKeys(t *testing.T, h *harness) []keystore.Keys {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(h.dirs.Data, daemon.KeysDirPrefix+"*", "keys.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []keystore.Keys
+	for _, f := range append(files, h.dirs.KeysFile()) {
+		keys, err := keystore.FileStore{Path: f}.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, keys)
+	}
+	return out
+}
+
+// TestFabricatedGenesisKeepsKeys checks that a genesis the relay made up,
+// served after a lost genesis answer, destroys no key: the join it leads to
+// and the used-ID path after it keep the old seed and the encryption key
+// the device's own genesis names.
+func TestFabricatedGenesisKeepsKeys(t *testing.T) {
+	r := newCLIRelay(t)
+	r.slot = 2 * time.Second
+	h := newHarness(t, r)
+	fakeEnc, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake, err := chain.NewGenesis(r.account, newSigner(t), fakeEnc.Public(), "other", newSigner(t), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lie atomic.Bool
+	front(t, h, r, func(w http.ResponseWriter, req *http.Request) bool {
+		if lie.Load() && req.Method == http.MethodGet && req.URL.Path == api.PathChain && req.URL.Query().Get(api.QueryFrom) == "0" {
+			writeJSON(w, api.ChainPage{Links: []chain.Link{fake}, Seq: 0, Head: fake.Hash()})
+			return true
+		}
+		return false
+	})
+	id, enc := lostGenesis(t, r, h)
+	lie.Store(true)
+	code, out := h.run(nil, "login", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "Another device created this account first") {
+		t.Fatalf("second run: %d\n%s", code, out)
+	}
+	seedKept, encKept := false, false
+	for _, keys := range heldKeys(t, h) {
+		seedKept = seedKept || devicekey.NewSigner(keys.Seed).ID() == id
+		for _, e := range keys.Enc {
+			k, err := devicekey.ParseEncKey(e.Key)
+			encKept = encKept || err == nil && k.Public().Hash() == enc
+		}
+	}
+	if !seedKept || !encKept {
+		t.Fatalf("seed kept %v, genesis encryption key kept %v", seedKept, encKept)
 	}
 }
 
@@ -386,16 +682,17 @@ func TestRelayMismatchRefused(t *testing.T) {
 	}
 }
 
-func TestNoSecretsInCLIOutputExceptRecoveryOnce(t *testing.T) {
+func TestNoSecretsInCLIOutputRecoveryOnTerminal(t *testing.T) {
 	r := newCLIRelay(t)
 	h := newHarness(t, r)
 	code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	m := recoveryLine.FindStringSubmatch(out)
-	if m == nil || strings.Count(out, m[1]) != 1 {
-		t.Fatalf("the recovery string is not shown exactly once:\n%s", out)
+	term := h.term.output()
+	m := recoveryLine.FindStringSubmatch(term)
+	if m == nil || strings.Count(term, m[1]) != 1 || strings.Contains(out, m[1]) {
+		t.Fatalf("the recovery string is not shown exactly once, on the terminal only:\n%s", out)
 	}
 	creds, err := paths.LoadCredentials(h.dirs)
 	if err != nil {
@@ -533,7 +830,7 @@ func TestLoginInterruptedAfterGenesisResumes(t *testing.T) {
 		t.Fatalf("interrupted login: %d\n%s", code, out)
 	}
 	code, out := h.run(nil, "login")
-	if code != 0 || strings.Contains(out, "Recovery string") {
+	if code != 0 || strings.Contains(h.term.output(), "Recovery string") {
 		t.Fatalf("resumed login: %d\n%s", code, out)
 	}
 	r.mu.Lock()
@@ -566,7 +863,7 @@ func TestLoginPinnedDeviceTokenRefused(t *testing.T) {
 	t.Run("token refused", func(t *testing.T) {
 		r, h, old := setup(t)
 		code, out := h.run(nil, "login")
-		if code != 0 || r.loginCount() != 2 || strings.Contains(out, "Recovery string") {
+		if code != 0 || r.loginCount() != 2 || strings.Contains(h.term.output(), "Recovery string") {
 			t.Fatalf("exit %d, %d logins:\n%s", code, r.loginCount(), out)
 		}
 		creds, err := paths.LoadCredentials(h.dirs)
@@ -753,7 +1050,7 @@ func TestLoginForbiddenWording(t *testing.T) {
 			t.Errorf("states %q:\n%s", bad, out)
 		}
 	}
-	for _, want := range []string{"falar devices", "move falar's data directory", "aside", "another account"} {
+	for _, want := range []string{"falar devices", "falar login --rejoin", "another account"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("does not say %q:\n%s", want, out)
 		}
@@ -764,11 +1061,11 @@ func TestPromptInterrupted(t *testing.T) {
 	t.Run("recovery string", func(t *testing.T) {
 		r := newCLIRelay(t)
 		h := newHarness(t, r)
-		pr, _ := io.Pipe()
+		h.term.block = true
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
-		code, out := h.runCtx(ctx, pr, "login", "--name", "laptop")
-		if code != 130 || !strings.Contains(out, "Press Enter") {
+		code, out := h.runCtx(ctx, nil, "login", "--name", "laptop")
+		if code != 130 || !strings.Contains(h.term.output(), "Press Enter") {
 			t.Fatalf("exit %d:\n%s", code, out)
 		}
 	})

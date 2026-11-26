@@ -76,6 +76,7 @@ type fakeRelay struct {
 	rawBody      map[string][]byte  // GET path to a raw answer body
 	readyDelay   time.Duration      // before each stream's ready
 	grantHook    func() *sendAnswer // a non-nil answer refuses a grant
+	offerHook    func() *sendAnswer // a non-nil answer refuses an offer
 	appendHook   func() *sendAnswer // a non-nil answer refuses a chain append
 	grants       int
 	pairingGets  int
@@ -772,6 +773,15 @@ func (f *fakeRelay) pairingStep(w http.ResponseWriter, r *http.Request, _ device
 		if api.Decode(r.Body, api.MaxPairingBody, &o) != nil {
 			writeRelayError(w, api.CodeBadRequest, 0)
 			return
+		}
+		f.mu.Lock()
+		hook := f.offerHook
+		f.mu.Unlock()
+		if hook != nil {
+			if ans := hook(); ans != nil {
+				writeRelayError(w, ans.code, ans.retryAfter)
+				return
+			}
 		}
 		f.mu.Lock()
 		p.state.Offer = &o.Offer

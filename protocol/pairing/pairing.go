@@ -291,12 +291,13 @@ func (m *fsm) run(at int, f func() error) error {
 // Joiner is the new device's side: Reveal, Confirm, Accept, each once.
 type Joiner struct {
 	fsm
-	self   Identity
-	nonce  Nonce
-	commit Commitment
-	offer  Offer
-	tr     [32]byte
-	sas    string
+	self    Identity
+	nonce   Nonce
+	commit  Commitment
+	offer   Offer
+	tr      [32]byte
+	sas     string
+	genesis *chain.Hash
 }
 
 const (
@@ -318,12 +319,24 @@ func NewJoiner(self Identity) (*Joiner, Commit, error) {
 	return j, Commit{C: j.commit}, nil
 }
 
+// RequireGenesis makes Reveal refuse an offer for any chain other than the
+// one whose first link hashes to g. A device that pairs again into its
+// account calls it before Reveal, so it never joins another chain.
+func (j *Joiner) RequireGenesis(g chain.Hash) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.genesis = &g
+}
+
 // Reveal answers the approver's offer by opening the commitment.
 func (j *Joiner) Reveal(o Offer) (Reveal, error) {
 	var r Reveal
 	err := j.run(joinerReveal, func() error {
 		if err := o.Approver.Validate(false); err != nil {
 			return err
+		}
+		if j.genesis != nil && o.Genesis != *j.genesis {
+			return fmt.Errorf("%w: offer names another chain", ErrBadIdentity)
 		}
 		j.offer = o
 		j.offer.Approver = cloneIdentity(o.Approver)
@@ -393,8 +406,10 @@ func (j *Joiner) accept(g Grant, enc *devicekey.EncKey, now time.Time) (*chain.S
 	if h, _ := s.HashAt(o.HeadSeq); h != o.Head {
 		return nil, nil, errors.New("chain does not contain the offered head")
 	}
-	if s.Seq() != o.HeadSeq+1 {
-		return nil, nil, fmt.Errorf("chain ends at %d, not one past the offered head", s.Seq())
+	// Other devices may append between the offer and the add, so the add
+	// may land past head_seq + 1; check 8 requires it to be the last link.
+	if s.Seq() <= o.HeadSeq {
+		return nil, nil, fmt.Errorf("chain ends at %d, not past the offered head", s.Seq())
 	}
 	approver := devicekey.IDFromSignKey(o.Approver.Sign)
 	if e, ok := s.Device(approver); !ok || !bytes.Equal(e.Sign, o.Approver.Sign) || e.Restricted {
@@ -475,15 +490,28 @@ func (a *Approver) Check(r Reveal) (string, error) {
 	return sas, err
 }
 
-// AddLink returns the link adding the revealed joiner, for the caller to
-// upload to the relay. It is called only after the user confirmed on this
-// device that the joiner accepted the SAS.
-func (a *Approver) AddLink(now time.Time) (chain.Link, error) {
+// AddLink returns the link adding the revealed joiner on top of cur, the
+// approver's chain as it stands now, for the caller to upload to the relay.
+// It is called only after the user confirmed on this device that the
+// joiner accepted the SAS. Other devices may have appended since the
+// offer, so cur may be ahead of it; it must have the offered genesis and
+// the offered head at its seq (else ErrState), and the approver must still
+// be an active unrestricted entry of it (else ErrBadIdentity).
+func (a *Approver) AddLink(cur *chain.State, now time.Time) (chain.Link, error) {
 	var l chain.Link
 	err := a.run(approverAddLink, func() error {
+		if cur == nil || cur.Genesis() != a.offer.Genesis {
+			return fmt.Errorf("%w: chain is not the offered one", ErrState)
+		}
+		if h, ok := cur.HashAt(a.offer.HeadSeq); !ok || h != a.offer.Head {
+			return fmt.Errorf("%w: chain does not extend the offered head", ErrState)
+		}
+		if e, ok := cur.Device(a.signer.ID()); !ok || e.Restricted {
+			return fmt.Errorf("%w: signer is not an active unrestricted entry", ErrBadIdentity)
+		}
 		d := chain.Device{Sign: bytes.Clone(a.joiner.Sign), Enc: bytes.Clone(a.joiner.Enc), Name: a.joiner.Name, Kind: chain.KindDevice}
 		var err error
-		l, err = chain.Append(a.state, a.signer, chain.Body{Type: chain.TypeAdd, Device: &d}, now)
+		l, err = chain.Append(cur, a.signer, chain.Body{Type: chain.TypeAdd, Device: &d}, now)
 		if err != nil {
 			return err
 		}
@@ -494,8 +522,8 @@ func (a *Approver) AddLink(now time.Time) (chain.Link, error) {
 }
 
 // Grant seals accepted, the chain as the relay accepted it, to the joiner.
-// accepted must verify from this device's view of the chain and end with
-// exactly the link AddLink returned. Any failure is ErrBadGrant.
+// accepted must verify from this device's view of the chain at the offer
+// and end with exactly the link AddLink returned. Any failure is ErrBadGrant.
 func (a *Approver) Grant(accepted []chain.Link, now time.Time) (Grant, error) {
 	var g Grant
 	err := a.run(approverGrant, func() error {

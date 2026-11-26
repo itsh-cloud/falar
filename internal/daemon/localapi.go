@@ -309,6 +309,8 @@ type server struct {
 	peerUID func(net.Conn) (int, error)
 	log     *slog.Logger
 	core    atomic.Pointer[daemon]
+	// shutdown ends the daemon process; nil where nothing may end it.
+	shutdown func()
 }
 
 func newServer(log *slog.Logger) *server {
@@ -392,6 +394,19 @@ func (sv *server) handler(admin bool) http.Handler {
 			}
 			return d.revoke(ctx, dev)
 		}))
+		// Served set up or not: a login that moves the device's state
+		// aside stops the daemon first.
+		mux.HandleFunc("POST /shutdown", func(w http.ResponseWriter, _ *http.Request) {
+			if sv.shutdown == nil {
+				sv.fail(w, userErr(http.StatusNotFound, "this daemon cannot be shut down"))
+				return
+			}
+			writeLocal(w, http.StatusOK, struct{}{})
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			sv.shutdown()
+		})
 		return mux
 	}
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {

@@ -227,6 +227,35 @@ func TestResendReuploadsKey(t *testing.T) {
 	})
 }
 
+// TestRotationTickDuringRotation checks that a rotation check that runs
+// while another rotation is under way does not start a second one once
+// that rotation landed.
+func TestRotationTickDuringRotation(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a := tn.nodes[0]
+	done := make(chan struct{})
+	var once sync.Once
+	tn.relay.setAppendHook(func() *sendAnswer {
+		once.Do(func() {
+			// The new key is saved and its rotate is on its way: the check
+			// sees a rotation to resume.
+			go func() {
+				defer close(done)
+				a.d.rotationTick(bg)
+			}()
+			time.Sleep(200 * time.Millisecond)
+		})
+		return nil
+	})
+	if err := a.d.rotate(bg); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if n := len(tn.relay.chainState().Rotations(a.id)); n != 1 {
+		t.Fatalf("%d rotate links, want 1", n)
+	}
+}
+
 func TestRotationSchedule(t *testing.T) {
 	if got := rotationCheckEvery(7 * day); got != 10*time.Minute {
 		t.Fatalf("tick %v", got)
