@@ -600,7 +600,7 @@ func checkPairingLive(t *testing.T, f *fixture) {
 	if err := j.Confirm(code); err != nil {
 		t.Fatal(err)
 	}
-	add, err := a.AddLink(vectorTime)
+	add, err := a.AddLink(s, vectorTime)
 	if err != nil {
 		t.Fatal(err)
 	}

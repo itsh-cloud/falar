@@ -451,3 +451,29 @@ func TestSaveKeepsSiblingStoreTemp(t *testing.T) {
 		}
 	}
 }
+
+func TestNewJoinKey(t *testing.T) {
+	k := newKeys(t)
+	old, err := k.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := k.Seed
+	pub, err := k.NewJoinKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := k.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(cur.Public(), pub) || bytes.Equal(pub, old.Public()) {
+		t.Fatal("the current key is not the new join key")
+	}
+	if len(k.Enc) != 1 || k.Seed != seed {
+		t.Fatalf("%d keys after replacing the current one", len(k.Enc))
+	}
+	if _, ok := k.Lookup(old.Public().KeyID()); ok {
+		t.Fatal("the replaced key is still stored")
+	}
+}

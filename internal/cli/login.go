@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/internal/keystore"
 	"falar.dev/falar/internal/paths"
@@ -39,18 +42,33 @@ type device struct {
 
 // login sets this device up: it logs in to the relay and then creates the
 // account's chain or joins it by pairing. A login that failed part way can
-// be run again and resumes with the same keys.
+// be run again and resumes with the same keys. --rejoin pairs the device
+// again as a new device of its account, and --recover adds it with the
+// account's recovery string. What runs depends on the stored state, as
+// follows; on an unpinned device an unfinished recovery takes precedence.
+//
+//	state                        login               --rejoin             --recover
+//	pinned                       log in again        move aside, join     only with --rejoin
+//	unpinned, nothing stored     join or genesis     refused              recovery
+//	unpinned, rejoin_old         join its genesis    as login             recovery of its genesis
+//	unpinned, recovery stored    refused             refused              continue the recovery
 func (c *CLI) login(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	fs.SetOutput(c.Err)
 	email := fs.String("email", "", "log in with a code sent to this address instead of GitHub")
 	name := fs.String("name", "", "this device's name (default: the host name)")
 	relayFlag := fs.String("relay", "", "the relay URL")
+	rejoin := fs.Bool("rejoin", false, "pair this device again as a new device of its account")
+	recov := fs.Bool("recover", false, "add this device to its account with the recovery string, read from the terminal")
+	keep := fs.Bool("keep-devices", false, "with --recover, keep the account's other devices")
 	if err := fs.Parse(args); err != nil {
 		return usagef("")
 	}
 	if fs.NArg() > 0 {
 		return usagef("login takes no arguments")
+	}
+	if *keep && !*recov {
+		return usagef("--keep-devices goes only with --recover")
 	}
 	relayURL, err := c.relayURL(*relayFlag)
 	if err != nil {
@@ -60,43 +78,123 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = st.Close() }()
 	pin, pinned, err := st.Pin()
 	if err != nil {
+		_ = st.Close()
 		return err
 	}
-	dev, err := c.loadDevice(*name)
-	if err != nil {
-		return err
-	}
-
-	l := &loginRun{c: c, st: st, dev: dev, relayURL: relayURL, email: *email,
+	l := &loginRun{c: c, st: st, relayURL: relayURL, email: *email, name: *name,
 		explicitRelay: *relayFlag != "" || c.Getenv("FALAR_RELAY") != ""}
-	if pinned {
-		return l.loginPinned(ctx, pin)
-	}
-	if err := l.session(ctx); err != nil {
+	defer func() {
+		l.releaseDaemon()
+		_ = l.st.Close()
+	}()
+	if l.dev, err = c.loadDevice(*name); err != nil {
 		return err
 	}
-	settled, err := l.settleGenesis(ctx)
+	if pinned {
+		if *recov && !*rejoin {
+			return errors.New("this device is in an account; recovery runs only together with --rejoin, which first moves this device's state aside")
+		}
+		if l.account, err = pinnedAccount(l.st); err != nil {
+			return err
+		}
+		if err := l.settlePinned(ctx); err != nil {
+			return err
+		}
+		switch {
+		case !*rejoin:
+			return l.loginPinned(ctx, pin)
+		case *recov:
+			return l.rejoinRecover(ctx, pin, *keep)
+		}
+		if err := l.rejoinPinned(ctx, pin); err != nil {
+			return err
+		}
+	}
+	return l.loginUnpinned(ctx, *rejoin, *recov, *keep)
+}
+
+// pinnedAccount returns the account of the chain st has pinned.
+func pinnedAccount(st *store.Store) (string, error) {
+	links, err := st.Links()
+	if err != nil {
+		return "", err
+	}
+	g, err := links[0].Body()
+	if err != nil {
+		return "", err
+	}
+	return g.Account, nil
+}
+
+// loginUnpinned runs a login on a device without a pin, by the table at
+// login.
+func (l *loginRun) loginUnpinned(ctx context.Context, rejoin, recov, keep bool) error {
+	old, err := loadRejoinOld(l.st)
 	if err != nil {
 		return err
 	}
-	if !settled {
-		hasChain, _, err := st.GetMeta(metaHasChain)
+	l.old = old
+	if old != nil && l.name == "" && names.ValidName(old.Name) == nil {
+		l.dev.name = old.Name
+	}
+	recovering := false
+	for _, k := range []string{metaRecoverPending, metaRecoverReplace} {
+		_, ok, err := l.st.GetMeta(k)
 		if err != nil {
 			return err
 		}
-		if hasChain == "1" {
-			err = l.join(ctx)
-		} else {
-			err = l.createGenesis(ctx)
-		}
-		if err != nil {
-			return err
-		}
+		recovering = recovering || ok
+	}
+	switch {
+	case recov:
+		return l.recover(ctx, keep)
+	case recovering:
+		return errors.New("a recovery of this device is unfinished; run falar login --recover to continue it")
+	case rejoin && old == nil:
+		return errors.New("this device is not in an account yet; run falar login")
+	}
+	if err := l.sessionOrNewID(ctx); err != nil {
+		return err
+	}
+	if err := l.joinOrCreate(ctx); err != nil {
+		return err
 	}
 	return l.done()
+}
+
+// joinOrCreate puts an unpinned device into its account's chain. It
+// settles a genesis an earlier run recorded, creates the chain when the
+// account has none, and joins it otherwise. A device with a rejoin record
+// only joins.
+func (l *loginRun) joinOrCreate(ctx context.Context) error {
+	if l.old != nil {
+		return l.join(ctx)
+	}
+	settled, err := l.settleGenesis(ctx)
+	if err != nil || settled {
+		return err
+	}
+	hasChain, _, err := l.st.GetMeta(metaHasChain)
+	if err != nil {
+		return err
+	}
+	if hasChain != "1" {
+		return l.createGenesis(ctx)
+	}
+	return l.join(ctx)
+}
+
+// sessionOrNewID gets a working device token. A relay that refuses this
+// device's login with forbidden holds its ID as revoked, so the device
+// continues under a new ID.
+func (l *loginRun) sessionOrNewID(ctx context.Context) error {
+	err := l.session(ctx)
+	if isCode(err, api.CodeForbidden) {
+		return l.newIdentity(ctx)
+	}
+	return err
 }
 
 // loginPinned runs a login on a device already in an account. It settles a
@@ -112,15 +210,6 @@ func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 		}
 		return l.done()
 	}
-	links, err := l.st.Links()
-	if err != nil {
-		return err
-	}
-	g, err := links[0].Body()
-	if err != nil {
-		return err
-	}
-	l.account = g.Account
 	creds, err := paths.LoadCredentials(l.c.Dirs)
 	switch {
 	case errors.Is(err, paths.ErrNoCredentials):
@@ -170,17 +259,19 @@ func (l *loginRun) loginAgain(ctx context.Context) error {
 			// The relay's refusal is unauthenticated: it says only that
 			// this device is not in the chain of the account the login
 			// reached, which may be another account's.
-			return fmt.Errorf("the relay refused this device's login: the device is not in the device chain of the account the login reached, "+
-				"or the login used another account's identity. Check with falar devices on another device of the account. "+
-				"If this device was removed, move falar's data directory (%s) aside, then run falar login", escape(l.c.Dirs.Data))
+			return errors.New("the relay refused this device's login: the device is not in the device chain of the account the login reached, " +
+				"or the login used another account's identity. Check with falar devices on another device of the account. " +
+				"If this device was removed, run falar login --rejoin to pair it again as a new device")
 		}
 		return err
 	}
 	return l.done()
 }
 
-// done reports the device as set up and starts the daemon.
+// done reports the device as set up, gives the daemon lock back and
+// starts the daemon.
 func (l *loginRun) done() error {
+	l.releaseDaemon()
 	l.c.printf("This device is set up as %q.\n", escape(l.dev.name))
 	if err := l.c.StartDaemon(); err != nil {
 		_, _ = fmt.Fprintln(l.c.Err, "falar: the daemon did not start:", escape(err.Error()))
@@ -275,6 +366,7 @@ type loginRun struct {
 	c        *CLI
 	st       *store.Store
 	dev      device
+	name     string // --name; empty for the default
 	relayURL string
 	email    string
 	creds    paths.Credentials
@@ -283,6 +375,11 @@ type loginRun struct {
 	// answer with; empty before the device has a chain.
 	account       string
 	explicitRelay bool // the relay came from --relay or FALAR_RELAY
+	// old is the stored rejoin record: the device joins only its genesis
+	// and never creates one.
+	old *daemon.RejoinOld
+	// unlock releases the daemon lock this login holds; nil when none.
+	unlock func()
 }
 
 // session gets a working device token: the stored one when it belongs to
@@ -320,9 +417,19 @@ func isAnswer(err error) bool {
 // logIn logs this device in with GitHub or an emailed code and stores the
 // new credentials.
 func (l *loginRun) logIn(ctx context.Context) error {
-	anon, err := relay.New(l.relayURL, "", l.c.HTTP)
+	hasChain, err := l.authenticate(ctx)
 	if err != nil {
 		return err
+	}
+	return l.saveLogin(hasChain)
+}
+
+// authenticate logs this device in and keeps the new credentials in memory
+// only. It reports whether the account has a chain.
+func (l *loginRun) authenticate(ctx context.Context) (bool, error) {
+	anon, err := relay.New(l.relayURL, "", l.c.HTTP)
+	if err != nil {
+		return false, err
 	}
 	var res api.LoginResult
 	if l.email != "" {
@@ -331,31 +438,36 @@ func (l *loginRun) logIn(ctx context.Context) error {
 		res, err = l.githubLogin(ctx, anon)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if res.DeviceID != l.dev.signer.ID() {
-		return errors.New("the relay answered the login for another device")
+		return false, errors.New("the relay answered the login for another device")
 	}
 	creds := paths.Credentials{Relay: l.relayURL, Account: res.Account, DeviceID: res.DeviceID, DeviceToken: res.DeviceToken}
 	if err := creds.Check(); err != nil {
-		return fmt.Errorf("the relay's login answer is invalid: %w", err)
+		return false, fmt.Errorf("the relay's login answer is invalid: %w", err)
 	}
 	if l.account != "" && res.Account != l.account {
-		return errors.New("the relay answered the login for another account, not the one this device's chain belongs to; nothing was saved")
+		return false, errors.New("the relay answered the login for another account, not the one this device's chain belongs to; nothing was saved")
 	}
-	l.creds = creds
+	rc, err := relay.New(l.relayURL, res.DeviceToken, l.c.HTTP)
+	if err != nil {
+		return false, err
+	}
+	l.creds, l.rc = creds, rc
+	return res.HasChain, nil
+}
+
+// saveLogin stores the credentials authenticate got.
+func (l *loginRun) saveLogin(hasChain bool) error {
 	if err := paths.SaveCredentials(l.c.Dirs, l.creds); err != nil {
 		return err
 	}
-	hasChain := "0"
-	if res.HasChain {
-		hasChain = "1"
+	v := "0"
+	if hasChain {
+		v = "1"
 	}
-	if err := l.st.SetMeta(metaHasChain, hasChain); err != nil {
-		return err
-	}
-	l.rc, err = relay.New(l.relayURL, res.DeviceToken, l.c.HTTP)
-	return err
+	return l.st.SetMeta(metaHasChain, v)
 }
 
 func (l *loginRun) hello(credential []byte) api.DeviceHello {
@@ -451,8 +563,11 @@ func (l *loginRun) settleGenesis(ctx context.Context) (bool, error) {
 		switch {
 		case err == nil && len(page.Links) > 0 && page.Links[0].Hash() == g.Hash():
 			return true, l.pinGenesis(g)
-		case isCode(err, api.CodeDeviceNotActive) || isCode(err, api.CodeForbidden):
-			// Another device created the account's chain first.
+		case err == nil && len(page.Links) > 0 && l.otherGenesis(page.Links[0]):
+			// Only a served genesis that verifies on its own proves that
+			// another device created the account's chain first; any other
+			// answer leaves this one pending, since joining replaces the
+			// keys it names.
 			if err := l.st.SetOwnLinkStatus(g.Hash(), store.OwnSuperseded); err != nil {
 				return false, err
 			}
@@ -474,13 +589,24 @@ func (l *loginRun) settleGenesis(ctx context.Context) (bool, error) {
 	return false, errors.New("the relay keeps refusing this device's token")
 }
 
+// otherGenesis reports whether g is a genesis of the login's account that
+// verifies on its own.
+func (l *loginRun) otherGenesis(g chain.Link) bool {
+	st, err := chain.Verify([]chain.Link{g}, chain.Pin{Genesis: g.Hash()}, time.Now())
+	return err == nil && st.Account() == l.creds.Account
+}
+
 // pinGenesis stores the accepted genesis and pins it, then marks it
 // accepted. In that order an interrupted login leaves a pinned chain with
 // the genesis still pending, which the next login settles, instead of an
 // accepted genesis without a pin, which would make it create another.
 func (l *loginRun) pinGenesis(g chain.Link) error {
-	if _, err := chain.Verify([]chain.Link{g}, chain.Pin{Genesis: g.Hash()}, time.Now()); err != nil {
+	st, err := chain.Verify([]chain.Link{g}, chain.Pin{Genesis: g.Hash()}, time.Now())
+	if err != nil {
 		return err
+	}
+	if _, ok := st.Device(l.dev.signer.ID()); !ok {
+		return errors.New("the account's first link does not name this device's key; nothing was pinned")
 	}
 	if err := l.st.AppendLinks(0, []chain.Link{g}, chain.Pin{Genesis: g.Hash(), Head: g.Hash()}); err != nil {
 		return err
@@ -495,16 +621,26 @@ func (l *loginRun) pinGenesis(g chain.Link) error {
 // tests can interrupt a login there.
 var pinnedHook = func() error { return nil }
 
-// createGenesis creates the account's chain with a new recovery key.
+// createGenesis creates the account's chain with a new recovery key. The
+// recovery string goes only to the terminal.
 func (l *loginRun) createGenesis(ctx context.Context) error {
+	term, err := l.c.terminal()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = term.Close() }()
 	seed, err := devicekey.NewSeed()
 	if err != nil {
 		return err
 	}
-	l.c.printf("\nThis is the first device of the account. Write down its recovery string and keep it offline:\n"+
+	l.c.printf("This is the first device of the account; its recovery string is shown on the terminal.\n")
+	term.Printf("\nThis is the first device of the account. Write down its recovery string and keep it offline:\n"+
 		"it can recover the account when every device is lost, and it is shown only now.\n\n"+
 		"Recovery string: %s\n\nPress Enter once it is written down. ", seed.RecoveryString())
-	if _, err := l.c.readLine(ctx); err != nil {
+	if _, err := term.ReadLine(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New("no confirmation was entered; run falar login again")
 	}
 	g, err := chain.NewGenesis(l.creds.Account, l.dev.signer, l.dev.enc.Public(), l.dev.name, devicekey.NewSigner(seed), time.Now())
@@ -521,13 +657,18 @@ func (l *loginRun) createGenesis(ctx context.Context) error {
 	return l.join(ctx)
 }
 
-// join pairs this device with a device already in the account.
+// join pairs this device with a device already in the account. A device
+// with a rejoin record joins only its genesis. A relay that refuses the
+// pairing with forbidden holds this device's ID as active from an earlier
+// attempt's late add, so the device continues under a new ID once.
 func (l *loginRun) join(ctx context.Context) error {
-	jn, commit, err := pairing.NewJoiner(pairing.Identity{Sign: l.dev.signer.PublicKey(), Enc: l.dev.enc.Public(), Name: l.dev.name})
-	if err != nil {
-		return err
+	jn, created, err := l.startPairing(ctx)
+	if isCode(err, api.CodeForbidden) {
+		if err := l.newIdentity(ctx); err != nil {
+			return err
+		}
+		jn, created, err = l.startPairing(ctx)
 	}
-	created, err := l.rc.StartPairing(ctx, commit)
 	if err != nil {
 		return err
 	}
@@ -537,9 +678,91 @@ func (l *loginRun) join(ctx context.Context) error {
 		if aerr := l.rc.Abort(context.WithoutCancel(ctx), created.ID); aerr != nil && !isAnswer(aerr) {
 			_, _ = fmt.Fprintln(l.c.Err, "falar: the pairing could not be aborted on the relay:", escape(aerr.Error()))
 		}
+		if l.old != nil && (errors.Is(err, errPairingAborted) || errors.Is(err, errPairingExpired)) {
+			return fmt.Errorf("%w; if the account is at its machine limit, revoke this device's old ID %s from another device, then run falar login again", err, l.old.OldID)
+		}
 		return fmt.Errorf("%w; start again with falar login", err)
 	}
 	return nil
+}
+
+// startPairing opens a pairing attempt with a new encryption key.
+func (l *loginRun) startPairing(ctx context.Context) (*pairing.Joiner, api.PairingCreated, error) {
+	if err := l.newJoinKey(); err != nil {
+		return nil, api.PairingCreated{}, err
+	}
+	jn, commit, err := pairing.NewJoiner(pairing.Identity{Sign: l.dev.signer.PublicKey(), Enc: l.dev.enc.Public(), Name: l.dev.name})
+	if err != nil {
+		return nil, api.PairingCreated{}, err
+	}
+	if l.old != nil {
+		jn.RequireGenesis(l.old.Genesis)
+	}
+	created, err := l.rc.StartPairing(ctx, commit)
+	return jn, created, err
+}
+
+// newJoinKey gives this device a new encryption key for the next pairing
+// attempt and saves it before the Commit names it, so no key an earlier
+// attempt revealed is committed to again. While the store holds a genesis
+// link of this device's own, the replaced key is kept as a retired key and
+// listed in meta retained_keys: the relay answer that led to the join may
+// be false, and the genesis names the key.
+func (l *loginRun) newJoinKey() error {
+	if err := l.genesisUnsettled(); err != nil {
+		return err
+	}
+	ks := keystore.FileStore{Path: l.c.Dirs.KeysFile()}
+	keys, err := ks.Load()
+	if err != nil {
+		return err
+	}
+	ownGenesis, err := l.ownGenesis()
+	if err != nil {
+		return err
+	}
+	if ownGenesis {
+		var retained []string
+		if v, ok, err := l.st.GetMeta(daemon.MetaRetainedKeys); err != nil {
+			return err
+		} else if ok {
+			if err := json.Unmarshal([]byte(v), &retained); err != nil {
+				return fmt.Errorf("the stored retained keys are invalid: %w", err)
+			}
+		}
+		cur, err := keys.Current()
+		if err != nil {
+			return err
+		}
+		id := cur.Public().KeyID()
+		if err := saveMeta(l.st, daemon.MetaRetainedKeys, append(retained, hex.EncodeToString(id[:]))); err != nil {
+			return err
+		}
+		if keys, _, err = keys.Rotate(time.Now()); err != nil {
+			return err
+		}
+	} else if _, err := keys.NewJoinKey(); err != nil {
+		return err
+	}
+	if err := ks.Save(keys); err != nil {
+		return err
+	}
+	enc, err := keys.Current()
+	if err != nil {
+		return err
+	}
+	l.dev.enc = enc
+	return nil
+}
+
+// ownGenesis reports whether the store holds an own link at seq 0, of any
+// status.
+func (l *loginRun) ownGenesis() (bool, error) {
+	own, err := l.st.OwnLinks()
+	if err != nil {
+		return false, err
+	}
+	return len(own) > 0 && own[0].Seq == 0, nil
 }
 
 func (l *loginRun) pair(ctx context.Context, jn *pairing.Joiner, created api.PairingCreated) error {
@@ -577,6 +800,26 @@ func (l *loginRun) pair(ctx context.Context, jn *pairing.Joiner, created api.Pai
 		return errors.New("the relay's grant is for another account, not the one the login answered; nothing was saved")
 	}
 	return l.st.AppendLinks(0, links, chain.Pin{Genesis: st.Genesis(), Seq: st.Seq(), Head: st.Head()})
+}
+
+// errGenesisUnsettled ends a login that would replace keys a genesis of
+// this device's own names, while the relay may hold that genesis.
+var errGenesisUnsettled = errors.New("the account this device created is not settled yet; run falar login again later")
+
+// genesisUnsettled returns errGenesisUnsettled while the store holds an
+// own link at seq 0 that is not known to be superseded. A superseded one
+// lost a creation race, and its device must still be able to join.
+func (l *loginRun) genesisUnsettled() error {
+	own, err := l.st.OwnLinks()
+	if err != nil {
+		return err
+	}
+	for _, o := range own {
+		if o.Seq == 0 && o.Status != store.OwnSuperseded {
+			return errGenesisUnsettled
+		}
+	}
+	return nil
 }
 
 func sixDigits(s string) bool {
@@ -630,9 +873,9 @@ func (l *loginRun) waitPairing(ctx context.Context, p api.PairingCreated, state 
 		}
 		switch {
 		case ps.State == api.PairingAborted:
-			return api.PairingState{}, errors.New("the pairing was aborted")
+			return api.PairingState{}, errPairingAborted
 		case ps.State == api.PairingExpired:
-			return api.PairingState{}, errors.New("the pairing expired")
+			return api.PairingState{}, errPairingExpired
 		case state == api.PairingOffered && ps.Offer != nil:
 			return ps, nil
 		case state == api.PairingGranted && ps.State == api.PairingGranted && ps.Grant != nil:
@@ -642,8 +885,13 @@ func (l *loginRun) waitPairing(ctx context.Context, p api.PairingCreated, state 
 			return api.PairingState{}, err
 		}
 	}
-	return api.PairingState{}, errors.New("the pairing expired")
+	return api.PairingState{}, errPairingExpired
 }
+
+var (
+	errPairingAborted = errors.New("the pairing was aborted")
+	errPairingExpired = errors.New("the pairing expired")
+)
 
 // sleepCtx waits for d, or returns ctx's error when ctx ends first.
 func sleepCtx(ctx context.Context, d time.Duration) error {

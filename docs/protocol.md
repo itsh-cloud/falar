@@ -48,6 +48,8 @@ Known limits:
 - An envelope the relay refused is never owed an acknowledgement, so a relay can refuse an envelope and deliver it anyway. Its acknowledgement then still conflicts or has to be hidden, which the rules of section 10.10 catch.
 - A rotate link is about 360 bytes of payload and signature. Rotations grow every chain by that much per device per week: about 1.9 MB a year at 100 devices, which fills the 16 MiB chain cap in under 9 years. v1 accounts are therefore limited to 100 active devices, enforced by the relay when a device is added (the chain rules do not count devices). Chain checkpoints must exist before a chain reaches the cap, and before that limit is raised or enrollment keys are issued for unattended joins.
 - A recovered view of the chain has no freshness anchor (section 5.7).
+- The chain, with its device names and public keys, is readable with the account login alone: a registered device that is not active may read it (section 14.9), as the account's web page shows device metadata.
+- The recovery string together with the account login can revoke every device and add a new one, with no device involved (section 5.7).
 
 ## 3. Encodings
 
@@ -243,7 +245,17 @@ A claimed head `(seq, head)`, such as the chain position in an envelope header, 
 
 A device that recovers with the recovery key has no pin. It checks the caps, applies every link from the start, and requires that the recovery public key, with the same bytes, is the active recovery entry at the head (`ErrNotRecovery`). The genesis co-signature binds the chain to the recovery key from its first link, so a relay cannot build a chain of its own around the real recovery key.
 
-Nothing anchors how recent the served chain is. A relay can serve an old prefix, for example one from before a stolen device was revoked, and it verifies. For that reason the first links a recovering device appends revoke every other active entry and every active enrollment key unless the user opts out. It revokes the enrollment keys first, because removing an entry also removes the enrollment keys it created (section 5.5) and a revoke of a key already removed fails with `ErrTargetNotActive`. A device that revokes the entries first must skip the enrollment keys those revokes removed.
+Nothing anchors how recent the served chain is. A relay can serve an old prefix, for example one from before a stolen device was revoked, and it verifies. For that reason the first links a recovering device appends revoke every other active device entry and every active enrollment key unless the user opts out. It revokes the enrollment keys first, because removing an entry also removes the enrollment keys it created (section 5.5) and a revoke of a key already removed fails with `ErrTargetNotActive`. A device that revokes the entries first must skip the enrollment keys those revokes removed.
+
+A recovering device builds all of its links on a copy of the verified chain and posts nothing until every one of them builds. In order:
+
+1. unless the user keeps the devices, revokes signed by the recovery key: of every active enrollment key, then of every other active device entry, never of the recovery entry;
+2. the add of the recovering device, of kind `device`, signed by the recovery key;
+3. the replacement of the recovery key: an add of kind `recovery`, signed by the new device and co-signed by the new recovery key, built after the user confirmed the new recovery string.
+
+It records each link before posting it and resends a recorded link before building another (section 10.2), so an interrupted recovery continues where it stopped and never signs two different links at one seq.
+
+The device skips these links only when the chain holds its own self-add from an earlier run of the same recovery. A device whose ID is active from any other add recovers under a new seed and encryption key, and its earlier IDs are revoked in step 1 also when the user keeps the devices. It pins the chain only when its entry names the encryption key it holds.
 
 ### 5.8 Fork proofs
 
@@ -365,7 +377,7 @@ A sender reduces a file name to its last path element. A name is safe if it is n
 
 ## 8. Pairing
 
-Pairing adds a new device (the joiner) to the chain with the approval of an active unrestricted entry (the approver), usually another device and, when no device is left, the recovery key. It is a short authentication string (SAS) exchange with commitment: the joiner commits to its identity and nonce before it sees the approver's nonce, so a relay in the middle gets one guess at the 6-digit SAS per attempt.
+Pairing adds a new device (the joiner) to the chain with the approval of an active unrestricted device (the approver). When no device is left, the recovery key adds a device through recovery (section 5.7), not through a pairing. Pairing is a short authentication string (SAS) exchange with commitment: the joiner commits to its identity and nonce before it sees the approver's nonce, so a relay in the middle gets one guess at the 6-digit SAS per attempt.
 
 ### 8.1 Messages
 
@@ -413,7 +425,7 @@ sig    = approver's signature over T || sealed in domain falar-pair-grant-sig-v1
    3. `sig` verifies under the offer's approver signing key over `T || sealed`.
    4. HPKE opens `sealed`; the plaintext is at most 28,835,156 bytes and canonical.
    5. The chain verifies against the pin `(offer.genesis, offer.head_seq, offer.head)` (section 5.6), and its link hash at `offer.head_seq` equals `offer.head`, at seq 0 too.
-   6. The chain ends at `offer.head_seq + 1`.
+   6. The chain ends past `offer.head_seq`. Other devices may append links between the offer and the add, so the add may land at a later seq; check 8 requires it to be the last link.
    7. The approver is an active, unrestricted entry with the offered signing key bytes.
    8. The last link is an `add` of kind `device`, signed by the approver, whose `sign`, `enc` and `name` equal the joiner's committed identity.
 
@@ -423,7 +435,7 @@ sig    = approver's signature over T || sealed in domain falar-pair-grant-sig-v1
 
 1. Start, on a Commit: its identity must carry its own signing key and it must be an active unrestricted entry of its chain (`ErrBadIdentity`). It picks `nA` and sends an Offer with its current genesis, head seq and head.
 2. On the reveal: check the joiner identity, with a required encryption key (`ErrBadIdentity`), and that `C` recomputed from the reveal equals the commitment (`ErrCommitMismatch`). Compute `T` and show the SAS.
-3. After the user confirms on the approver that the joiner accepted the SAS: build the add link for the revealed identity and upload it. The joiner accepts only an add link that directly follows the offered head (section 8.3), so the add fails and the attempt ends when the chain moved since the offer.
+3. After the user confirms on the approver that the joiner accepted the SAS: build the add link for the revealed identity on the approver's current chain and upload it. Other devices may have appended links since the offer. The current chain must have the offered genesis and the offered head at `offer.head_seq` (`ErrState`), and the approver must still be an active unrestricted entry of it (`ErrBadIdentity`).
 4. After the relay accepted the link: build the grant from the chain as accepted. It must verify against the approver's pin from step 1 and end with exactly the link from step 3. Send the grant.
 
 Each side runs each step once and in order. A step called out of order, a second call, or any call after an error fails with `ErrState`; every error ends the attempt for good. A new attempt starts from step 1 with new nonces, and only from a new user action (section 10.8).
@@ -469,8 +481,9 @@ The byte comparison of section 3.1 applies to the signed and hashed bytes inside
 
 ### 10.1 Pins and chains
 
-- A device without a pin never accepts a chain the relay serves; it pairs again. The one exception is recovery, which verifies as in section 5.7 and whose first appended links revoke every other active entry and every active enrollment key unless the user opts out, enrollment keys first (section 5.7).
+- A device without a pin never accepts a chain the relay serves; it pairs again. The one exception is recovery, which verifies as in section 5.7 and whose first appended links revoke every other active device entry and every active enrollment key unless the user opts out, enrollment keys first (section 5.7).
 - A genesis mismatch on sync is an account reset. It is shown to the user and never followed: the device keeps its pin and does not encrypt to devices of the new chain.
+- A device leaves a fork or self stop (sections 10.3 and 10.4) when the user pairs it again as a new device, with a new seed and a new encryption key (section 5.3). It keeps its old pin's genesis and accepts only an offer under it. Once added, it revokes its old ID and the target of every revoke the old device had pending or the relay refused. A genesis stop is not cleared this way, because the relay is serving another chain; a reset arrives with its own flow.
 - A link timed more than 5 minutes ahead of the device's clock is held back and retried later, not treated as a fork.
 
 ### 10.2 Only relay-accepted state
@@ -482,7 +495,7 @@ The byte comparison of section 3.1 applies to the signed and hashed bytes inside
 ### 10.3 Self-check
 
 - A device writes every link it signs to a durable record before uploading it. The record is stored with the device keys (in the same store, on the same storage volume), so it is never lost while the key survives.
-- A chain link signed with the device's own key that is not in that record means its key is in someone else's hands. The device raises an alarm, stops sealing, and asks the user to revoke it from another device and pair it again.
+- A chain link signed with the device's own key that is not in that record means its key is in someone else's hands. The device raises an alarm, stops sealing, and asks the user to pair it again as a new device (section 10.1).
 - A replayed link of its own (one it signed but the relay refused) is in the record and is not an alarm.
 
 ### 10.4 Chain positions and stop states
@@ -490,7 +503,7 @@ The byte comparison of section 3.1 applies to the signed and hashed bytes inside
 - On every received envelope the device relates `(chain_seq, chain_head)` to its state (section 5.6). For Ahead it fetches and verifies the chain up to that head before it trusts the message.
 - A Fork claim is checked against the relay's chain first: the device syncs and relates the claim again, and enters the claim stop only if it is still Fork.
 - A sync whose relay link at the pinned seq differs from the pin, under the pinned genesis, reads the relay's whole chain and, at the first seq `k >= 1` where the relay's link differs from its own, tries a fork proof (section 5.8) with the relay's links from `k`; failing that, it tries one with the links served from the pinned seq. Past the first page, the whole chain is read at most once per 10 minutes and not again for an unchanged relay head. A read takes at most 64 pages and stays within the chain caps. A chain not read in full is proven only from the pinned seq. After a proof fails, no proof is tried for 10 minutes, whatever links the relay then serves, so a relay that changes a link on every sync cannot have the whole local chain verified each time. A proof that failed for a link timed ahead is tried again after that. Once the Fork stop is set, a mismatching sync reads nothing further.
-- Fork stop: entered only on a fork proof (section 5.8) over links the relay supplied. It clears only when the user pairs the device again. Its alarm says that a proven fork means the relay misbehaved or a device key was misused, not necessarily that this device's key is compromised.
+- Fork stop: entered only on a fork proof (section 5.8) over links the relay supplied. It clears only when the user pairs the device again as a new device (section 10.1). Its alarm says that a proven fork means the relay misbehaved or a device key was misused, not necessarily that this device's key is compromised.
 - Claim stop: a head claim the device cannot verify, either Fork without a proof or Ahead with a head the relay cannot supply links for. It names the device that advertised the head and clears when the relay supplies a consistent chain or that device is revoked.
 - In either stop no incoming message from any sender reaches an agent, every session shows the alarm, and appending a revoke stays possible. The only thing the device seals is the announcement of a revoke it appended: no text, no acknowledgements, no held messages and no rotation. Queued acknowledgements stay queued, subject to their age limit (section 10.10).
 
@@ -513,7 +526,7 @@ After its append is accepted, a device sends an announcement (the empty message,
 
 ### 10.7 Keys
 
-- A device rotates its encryption key every 7 days from its `KeySince`, and at start when a rotation is overdue, in this order: generate the new key, save the key store, upload the full public key to the relay (section 14.13), then append the rotate link through its own-link record (section 10.3). A device interrupted at any step resumes with the same key at the next step, without waiting for the next rotation to fall due. If another link names that key first, the rotate can never be appended: the device retires the key, raises the alarm `key_squatted` and rotates to a fresh key. Only the device and the relay held the key, and on the device any process running as the same user can read the key file, so the relay or such a process passed it on. The alarm names the signer of a rotate, whose key is then in other hands, or the device an add link adds, not the device that approved it. The chain therefore never names a key whose private half is lost or that senders cannot fetch. While the device approves a pairing, from its offer until the add is confirmed or the pairing ends, its rotation waits and runs at the next check after that (section 8.4).
+- A device rotates its encryption key every 7 days from its `KeySince`, and at start when a rotation is overdue, in this order: generate the new key, save the key store, upload the full public key to the relay (section 14.13), then append the rotate link through its own-link record (section 10.3). A device interrupted at any step resumes with the same key at the next step, without waiting for the next rotation to fall due. If another link names that key first, the rotate can never be appended: the device retires the key, raises the alarm `key_squatted` and rotates to a fresh key. Only the device and the relay held the key, and on the device any process running as the same user can read the key file, so the relay or such a process passed it on. The alarm names the signer of a rotate, whose key is then in other hands, or the device an add link adds, not the device that approved it. The chain therefore never names a key whose private half is lost or that senders cannot fetch. A device approving a pairing keeps rotating: the joiner accepts links between the offered head and its add (section 8.3).
 - Before any resend of a rotate link, the device uploads the key it names again. The upload is idempotent.
 - A device keeps every retired private key until the chain no longer names it as the device's current key and `now >= max(KeySince(key) + 8 days, replaced) + 7 days 1 hour + 5 minutes`, where `KeySince(key)` is the time of the link that set that key and `replaced` is when the device first saw its chain name a newer key for itself, kept across restarts. Senders seal text to a key for up to 8 days after its `KeySince` (section 10.6) but control envelopes to the current key at any age, so until a late rotation lands a sender may still seal to the key, and an envelope sealed to it may still be fresh (section 6.4) for 7 days 1 hour and 5 minutes after. For a key no link names yet, the bound is the time it was retired + 8 days + 7 days 1 hour + 5 minutes, since only a rotate built while it was current can name it. The device then deletes the key, also while the relay refuses its token.
 - The key store has a single writer: one process on the device saves it, so no two saves interleave and a save never removes another's temporary file.
@@ -523,6 +536,10 @@ After its append is accepted, a device sends an announcement (the empty message,
 - Each approval attempt starts from one user action; a device allows at most 3 failed approvals per hour.
 - The joiner never restarts on its own after it sent its Reveal. Every failure, including the relay refusing the approver's add link, ends the attempt visibly on the device where it happened, and the user starts the next one.
 - The typed SAS is checked to be exactly 6 digits before it is submitted (section 8.3).
+- The joiner uses a new encryption key for every attempt. It saves the key before it sends its Commit.
+- On the reveal, before the SAS is shown, the approver checks the revealed ID and encryption key against its chain. If the chain already holds either (section 5.3), the attempt ends with plain advice to run the pairing again on the new device, and no alarm is raised: the reveal is unsigned input.
+- When the approver builds the add after the SAS and a link that landed after the reveal now holds the joiner's encryption key, it raises `key_squatted`. The alarm names its subject as section 10.7 does: the signer of a rotate, or the device an add added. The attempt ends.
+- A reserved joiner ID never raises an alarm, since an earlier attempt's add that landed late reserves it honestly, also when that add names the encryption key of this attempt. No text about a reserved ID tells the user to revoke a device, since the ID comes from the pairing's input. A joiner whose ID the relay refuses with `forbidden`, at login or at pairing create, cannot pair under it: it takes a new seed and encryption key, continues under the new ID, and revokes its earlier ID itself once it is pinned. A device that holds a genesis link of its own not known to be superseded keeps its keys instead: the login ends, and the user runs it again later. No relay answer destroys key material: a replaced key file is moved aside, and while the device holds a genesis link of its own a replaced join key stays as a retired key. Both are deleted only once the device is pinned on a chain that does not start with its own genesis, and a key file only when its ID is not active there.
 - The approver shows the SAS first, on a line of its own labelled as the code. The joiner's name follows on a separate line, labelled as the name, in quotes and wrapped in a bidirectional isolate (U+2068 before it, U+2069 after it), so no name can appear to be part of the code or reorder the text around it. The name is never shown on the same line as the code.
 - Every device list shows each device's ID (section 4.2) next to its name.
 
@@ -785,7 +802,7 @@ This section defines the HTTP interface between a client and the relay. The pack
 - Times are UTC with second precision.
 - Query parameters are decimal integers: `from` and `after` are seqs, `wait` is whole seconds from 0 to 25. A missing parameter is 0. Any other value, and a path ID that is not in the format of section 14.2, is `bad_request`.
 
-A device is *registered* once it has logged in, and *active* while it is an active `device` entry of its account's chain. A registered device that is not active (an unpaired device) may append the genesis link when the account has no chain, and act as the joiner of a pairing; nothing else.
+A device is *registered* once it has logged in, and *active* while it is an active `device` entry of its account's chain. A registered device that is not active (an unpaired device) may read the chain, append the genesis link when the account has no chain, append the recovery links of section 14.9, and act as the joiner of a pairing; nothing else.
 
 ### 14.2 Identifiers
 
@@ -825,8 +842,8 @@ Both answer `LoginResult`: the account ID, the device ID (derived from the hello
 | POST `/v1/login/github` | anyone | `GitHubLogin` | `LoginResult` |
 | POST `/v1/login/email/start` | anyone | `EmailStart` | `EmailStarted` |
 | POST `/v1/login/email/finish` | anyone | `EmailFinish` | `LoginResult` |
-| GET `/v1/chain?from=N` | active | | `ChainPage` |
-| POST `/v1/chain` | active, or registered for the genesis link | `Append` | `Appended` |
+| GET `/v1/chain?from=N` | registered | | `ChainPage` |
+| POST `/v1/chain` | active, or registered for the genesis link and recovery links | `Append` | `Appended` |
 | PUT `/v1/sessions/{id}` | active | `SessionUpdate` | `Session` |
 | GET `/v1/sessions` | active | | `SessionList` |
 | POST `/v1/messages` | active | `Send` | `Sent` |
@@ -949,17 +966,19 @@ Only envelopes are queued. Other events reach the streams and polls open when th
 
 ### 14.9 Chain and sessions
 
-`GET /v1/chain?from=N` returns the links from seq `N` on, in order: at most 1 MiB of payload, signature and co-signature bytes, and at least one link when any exists at or after `N`. `seq` and `head` are the chain's current head, and `more` is true when links follow the page. A client fetches from its pinned seq, so the first link of the page can be compared with its pin.
+`GET /v1/chain?from=N` returns the links from seq `N` on, in order, to any registered device of the account: at most 1 MiB of payload, signature and co-signature bytes, and at least one link when any exists at or after `N`. `seq` and `head` are the chain's current head, and `more` is true when links follow the page. A client fetches from its pinned seq, so the first link of the page can be compared with its pin.
 
 `POST /v1/chain` appends one link. `seq` must equal the chain's length (0 for the genesis); otherwise the answer is `chain_conflict`, and the client reads the chain before deciding what to do (section 10.2). The relay accepts the link only if:
 
-- for a genesis, the account has no chain, the link's `account` is the account ID and its first device is the caller; otherwise the caller is active and is the link's signer;
+- for a genesis, the account has no chain, the link's `account` is the account ID and its first device is the caller; for a caller that is not active, the link is a recovery link (below); otherwise the caller is active and is the link's signer;
 - it is not an `enroll` link and not an `add` signed by an enrollment key, both refused in v1 with `forbidden`;
 - it applies to the relay's chain by the rules of section 5.5 (else `bad_request`);
 - after an `add`, the account's active `device` entries stay within the account's device limit, which is at most 100 (else `limit_reached`);
 - for a `rotate`, the relay holds a key uploaded by the signer whose hash is `enc_hash` (section 14.13), and the link's `time` is at least the minimum rotate interval after the later of the signer's `KeySince` and one week before the relay created the account (else `bad_request`). Link times are the account's own, so the account's creation time is what bounds how many rotates fit into its age. The interval is a relay setting from 1 second to 6.5 days, 6 days by default, so a device rotating every 7 days is never refused, even with a clock that lagged by up to about 8 days when it set its first key. Accepting the rotate marks that key named.
 
-The relay keeps a byte budget per account for its chain, which counts every link except rotates: a rotate is never refused for the budget. The relay's storage limits still count every link.
+A registered device that is not active may append, once the account has a chain, links signed by the account's active recovery entry: a `revoke` whose target is a device entry or an enrollment key, and an `add` of kind `device` whose signing key is the caller's own. Any other recovery-signed link from it is `forbidden`, and any link not signed by the recovery entry is `device_not_active`. The `seq` check comes first, so a stale `seq` is `chain_conflict` in every case. These links let a device recover (section 5.7).
+
+The relay keeps a byte budget per account for its chain, which counts every link except rotates: a rotate is never refused for the budget. A recovery-signed add of kind `device` whose signing key is the caller's own (a self-add) does not count against the budget, and neither does an add of kind `recovery` directly after it signed by the device that self-add created. The exemption is bounded by the account's age: a self-add, with its replacement, is exempt while the account's earlier exempt self-adds are fewer than one plus the whole days from the account's creation to the self-add's `time`. The relay's storage limits still count every link.
 
 The relay stores the link's bytes exactly as decoded and sends `chain` to the account's active devices. A link that makes a device active clears its 1-hour token expiry (section 14.3). A `revoke` of a device revokes its token, closes its streams and polls and deletes its queue.
 

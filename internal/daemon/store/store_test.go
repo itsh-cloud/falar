@@ -217,6 +217,61 @@ func TestOwnLinkPendingRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPinWithOwnLink(t *testing.T) {
+	s, _ := open(t)
+	links := []chain.Link{testLink(0), testLink(1)}
+	pin := chain.Pin{Genesis: links[0].Hash(), Seq: 1, Head: links[1].Hash()}
+	if err := s.SetMeta("drop", "x"); err != nil {
+		t.Fatal(err)
+	}
+	own := testLink(2)
+	if err := s.PinWithOwnLink(links, chain.Pin{Genesis: links[0].Hash()}, 2, own, nil, nil); !errors.Is(err, ErrChainGap) {
+		t.Fatalf("pin short of the last link: %v", err)
+	}
+	if err := s.PinWithOwnLink(links, pin, 2, own, map[string]string{"set": "y"}, []string{"drop"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok, err := s.Pin(); err != nil || !ok || p != pin {
+		t.Fatalf("pin %+v %v %v", p, ok, err)
+	}
+	if got, err := s.Links(); err != nil || len(got) != 2 || got[1].Hash() != links[1].Hash() {
+		t.Fatalf("links %d %v", len(got), err)
+	}
+	if seq, l, ok, err := s.PendingOwnLink(); err != nil || !ok || seq != 2 || l.Hash() != own.Hash() {
+		t.Fatalf("pending own link %d %v %v", seq, ok, err)
+	}
+	if v, ok, _ := s.GetMeta("set"); !ok || v != "y" {
+		t.Fatal("meta not set")
+	}
+	if _, ok, _ := s.GetMeta("drop"); ok {
+		t.Fatal("meta not deleted")
+	}
+	if err := s.PinWithOwnLink(links, pin, 3, testLink(3), nil, nil); !errors.Is(err, ErrChainGap) {
+		t.Fatalf("second chain stored: %v", err)
+	}
+
+	// A refused own link leaves no chain and no pin behind.
+	s2, _ := open(t)
+	if err := s2.RecordOwnLink(2, testLink(20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.SetOwnLinkStatus(testLink(20).Hash(), OwnAccepted); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.PinWithOwnLink(links, pin, 2, own, map[string]string{"set": "y"}, nil); !errors.Is(err, ErrOwnSeqUsed) {
+		t.Fatalf("own link at a used seq: %v", err)
+	}
+	if _, ok, err := s2.Pin(); err != nil || ok {
+		t.Fatalf("pin stored after a refusal: %v %v", ok, err)
+	}
+	if got, err := s2.Links(); err != nil || len(got) != 0 {
+		t.Fatalf("%d links stored after a refusal: %v", len(got), err)
+	}
+	if _, ok, _ := s2.GetMeta("set"); ok {
+		t.Fatal("meta set after a refusal")
+	}
+}
+
 func TestSessionsByPID(t *testing.T) {
 	s, _ := open(t)
 	a := Session{ID: "sa", HarnessPID: 100, Harness: "codex", Workdir: "w", Name: "m/w", Status: "active", LastActive: t0}

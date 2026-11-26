@@ -453,7 +453,7 @@ func (c *testChain) pair(t *testing.T) (pairing.Commit, pairing.Offer, pairing.R
 	if err := j.Confirm(sas); err != nil {
 		t.Fatal(err)
 	}
-	add, err := a.AddLink(t0)
+	add, err := a.AddLink(c.state, t0)
 	if err != nil {
 		t.Fatal(err)
 	}

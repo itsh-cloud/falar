@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -26,7 +25,7 @@ import (
 var Version = "dev"
 
 const usage = `usage:
-  falar login [--email ADDR] [--name NAME] [--relay URL]
+  falar login [--email ADDR] [--name NAME] [--relay URL] [--rejoin] [--recover [--keep-devices]]
   falar devices [list | approve [DEVICE-ID] | revoke DEVICE-ID]
   falar devices rotations DEVICE-ID
   falar devices activity DEVICE-ID [--entries [--days N]]
@@ -67,6 +66,10 @@ type CLI struct {
 	StartDaemon func() error
 	Admin       func() (adminAPI, error)
 	Daemon      func() (daemonAPI, error)
+	// Terminal opens the controlling terminal.
+	Terminal func() (terminal, error)
+	// ShutdownDaemon asks a running daemon to exit; it starts none.
+	ShutdownDaemon func(context.Context) error
 
 	in *bufio.Reader
 }
@@ -97,8 +100,10 @@ func Main() int {
 			_, err := daemonclient.Dial(dirs, false)
 			return err
 		},
-		Admin:  func() (adminAPI, error) { return daemonclient.Dial(dirs, true) },
-		Daemon: func() (daemonAPI, error) { return daemonclient.Dial(dirs, false) },
+		Admin:          func() (adminAPI, error) { return daemonclient.Dial(dirs, true) },
+		Daemon:         func() (daemonAPI, error) { return daemonclient.Dial(dirs, false) },
+		Terminal:       openTTY,
+		ShutdownDaemon: func(ctx context.Context) error { return daemonclient.Shutdown(ctx, dirs) },
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -164,24 +169,7 @@ func (c *CLI) readLine(ctx context.Context) (string, error) {
 	if c.in == nil {
 		c.in = bufio.NewReader(c.In)
 	}
-	type read struct {
-		line string
-		err  error
-	}
-	done := make(chan read, 1)
-	go func() {
-		line, err := c.in.ReadString('\n')
-		done <- read{line, err}
-	}()
-	select {
-	case r := <-done:
-		if r.err != nil && (r.line == "" || !errors.Is(r.err, io.EOF)) {
-			return "", r.err
-		}
-		return strings.TrimRight(r.line, "\r\n"), nil
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
+	return readLineCtx(ctx, c.in)
 }
 
 func (c *CLI) printf(format string, args ...any) {

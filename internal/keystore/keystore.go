@@ -100,6 +100,30 @@ func (k Keys) Rotate(now time.Time) (Keys, *devicekey.EncKey, error) {
 	return out, key, nil
 }
 
+// NewJoinKey replaces the current encryption key with a new random one and
+// returns its public key. It is for a device that is in no chain: every
+// pairing attempt commits to a key no earlier attempt revealed, and the
+// replaced key is dropped since no chain names it. The caller saves k
+// before it sends a Commit that names the new key.
+func (k *Keys) NewJoinKey() (devicekey.EncPublic, error) {
+	i, err := k.current()
+	if err != nil {
+		return nil, err
+	}
+	key, err := devicekey.GenerateEncKey()
+	if err != nil {
+		return nil, err
+	}
+	b, err := key.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	out := k.clone(len(k.Enc))
+	out.Enc[i] = StoredEnc{Key: b, Created: time.Now().UTC()}
+	*k = out
+	return key.Public(), nil
+}
+
 // Without returns a copy of k without the retired keys for whose KeyID drop
 // reports true. The current key is always kept, and so is an entry that
 // does not parse, which Save would refuse anyway.

@@ -410,38 +410,64 @@ const (
 )
 
 // RecordOwnLink records a link this device signed, as pending, before it is
-// uploaded. It refuses while another own link is pending or refused and
-// when an own link was already signed at seq, so the device never signs two
+// uploaded. It refuses as CheckOwnLink does, so the device never signs two
 // links at one seq.
 func (s *Store) RecordOwnLink(seq uint64, l chain.Link) error {
+	return s.RecordOwnLinkMeta(seq, l, nil)
+}
+
+// RecordOwnLinkMeta records l as RecordOwnLink does and, in the same
+// transaction, sets each key of set.
+func (s *Store) RecordOwnLinkMeta(seq uint64, l chain.Link, set map[string]string) error {
 	b, err := encodeLink(l)
 	if err != nil {
 		return err
 	}
 	h := l.Hash()
 	return s.tx(func(tx *sql.Tx) error {
-		var n int
-		if err := tx.QueryRow("SELECT count(*) FROM own_links WHERE status = 'pending'").Scan(&n); err != nil {
+		if err := ownLinkFree(tx, seq); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO own_links (seq, hash, link, status) VALUES (?, ?, ?, 'pending')", seq, h[:], b); err != nil {
 			return fmt.Errorf("store: %w", err)
 		}
-		if n > 0 {
-			return ErrOwnLinkPending
+		for k, v := range set {
+			if _, err := tx.Exec(upsertMeta, k, v); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
 		}
-		if err := tx.QueryRow("SELECT count(*) FROM own_links WHERE status = 'refused'").Scan(&n); err != nil {
-			return fmt.Errorf("store: %w", err)
-		}
-		if n > 0 {
-			return ErrOwnLinkRefused
-		}
-		if err := tx.QueryRow("SELECT count(*) FROM own_links WHERE seq = ?", seq).Scan(&n); err != nil {
-			return fmt.Errorf("store: %w", err)
-		}
-		if n > 0 {
-			return fmt.Errorf("%w: %d", ErrOwnSeqUsed, seq)
-		}
-		_, err := tx.Exec("INSERT INTO own_links (seq, hash, link, status) VALUES (?, ?, ?, 'pending')", seq, h[:], b)
-		return err
+		return nil
 	})
+}
+
+// CheckOwnLink reports why an own link at seq cannot be recorded now: while
+// another own link is pending or refused, and when one was already signed
+// at seq.
+func (s *Store) CheckOwnLink(seq uint64) error {
+	return ownLinkFree(s.db, seq)
+}
+
+func ownLinkFree(q conn, seq uint64) error {
+	var n int
+	if err := q.QueryRow("SELECT count(*) FROM own_links WHERE status = 'pending'").Scan(&n); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	if n > 0 {
+		return ErrOwnLinkPending
+	}
+	if err := q.QueryRow("SELECT count(*) FROM own_links WHERE status = 'refused'").Scan(&n); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	if n > 0 {
+		return ErrOwnLinkRefused
+	}
+	if err := q.QueryRow("SELECT count(*) FROM own_links WHERE seq = ?", seq).Scan(&n); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	if n > 0 {
+		return fmt.Errorf("%w: %d", ErrOwnSeqUsed, seq)
+	}
+	return nil
 }
 
 // PendingOwnLink returns the pending own link, exactly as recorded.
@@ -540,6 +566,69 @@ func (s *Store) IsOwnLink(h chain.Hash) (bool, error) {
 		return false, fmt.Errorf("store: %w", err)
 	}
 	return n > 0, nil
+}
+
+// PinWithOwnLink stores links as the whole chain of a store that holds no
+// chain yet, pins its last link, and records l, which this device signed at
+// seq, as a pending own link, in one transaction. In the same transaction it
+// sets each key of set and deletes each key of del. A device that recovers
+// signs its first own link on top of a chain it never pinned, so the pin and
+// that link are recorded together.
+func (s *Store) PinWithOwnLink(links []chain.Link, pin chain.Pin, seq uint64, l chain.Link, set map[string]string, del []string) error {
+	if len(links) == 0 || pin.Seq != uint64(len(links))-1 {
+		return fmt.Errorf("%w: pin %d does not name the last link", ErrChainGap, pin.Seq)
+	}
+	p, err := json.Marshal(pinRecord(pin))
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	own, err := encodeLink(l)
+	if err != nil {
+		return err
+	}
+	h := l.Hash()
+	return s.tx(func(tx *sql.Tx) error {
+		var n uint64
+		if err := tx.QueryRow("SELECT count(*) FROM chain_links").Scan(&n); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		if n != 0 {
+			return fmt.Errorf("%w: %d links stored", ErrChainGap, n)
+		}
+		var mine int
+		if err := tx.QueryRow("SELECT count(*) FROM own_links WHERE status IN ('pending', 'refused') OR seq = ?", seq).Scan(&mine); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		if mine > 0 {
+			return fmt.Errorf("%w: %d", ErrOwnSeqUsed, seq)
+		}
+		for i, l := range links {
+			b, err := encodeLink(l)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec("INSERT INTO chain_links (seq, link) VALUES (?, ?)", i, b); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+		if _, err := tx.Exec(upsertMeta, metaPin, string(p)); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		if _, err := tx.Exec("INSERT INTO own_links (seq, hash, link, status) VALUES (?, ?, ?, 'pending')", seq, h[:], own); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		for k, v := range set {
+			if _, err := tx.Exec(upsertMeta, k, v); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+		for _, k := range del {
+			if _, err := tx.Exec("DELETE FROM meta WHERE key = ?", k); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // Session is a harness session registered with this daemon.

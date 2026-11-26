@@ -123,7 +123,6 @@ type daemon struct {
 	recent       map[[sha256.Size]byte]time.Time
 	senderSyncs  map[devicekey.ID]time.Time
 	approvals    map[string]*approval
-	offering     bool                 // an approve is under way
 	warnLogged   map[string]time.Time // kind or logThrottled message to its last log line
 	waitBackoff  time.Duration        // next delay of a sync after a Wait verdict
 	waitPending  bool                 // a sync after a Wait verdict is scheduled
@@ -590,6 +589,7 @@ func Run(ctx context.Context, dirs paths.Dirs) error {
 		wg.Wait()
 	}()
 	sv := newServer(log)
+	sv.shutdown = cancel
 	for _, s := range []struct {
 		path  string
 		admin bool

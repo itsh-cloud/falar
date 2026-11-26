@@ -19,6 +19,8 @@ or, with [just](https://github.com/casey/just), `just build`. `just test`, `just
 | Command | |
 |---|---|
 | `falar login [--email ADDR] [--name NAME] [--relay URL]` | Log this device in to the relay, with GitHub or an emailed code, then create the account's device chain or join it by pairing with a device already in the account. A login that failed can be run again; it resumes with the same keys. It also replaces a token the relay once refused. |
+| `falar login --rejoin` | Pair this device again as a new device of its account, after `falar status` reports a proven fork or a link signed with this device's key that it did not make. Its old state moves to a `rejoin-` directory in the data directory, and its old ID is revoked once the new device has joined. Asks for confirmation on the terminal. |
+| `falar login --recover [--keep-devices]` | Add this device to its account with the account's recovery string, when no other device is left to approve it. The string is read from the terminal. The other devices and enrollment keys are revoked unless `--keep-devices` is given, and a new recovery string replaces the one entered. On a device already in an account, use it together with `--rejoin`. |
 | `falar devices [list]` | List the account's devices, when each was last heard from, and the devices waiting for approval. |
 | `falar devices approve [DEVICE-ID]` | Approve a waiting device: compare the code shown here with the one the new device asks for. |
 | `falar devices revoke DEVICE-ID` | Remove a device from the account. |

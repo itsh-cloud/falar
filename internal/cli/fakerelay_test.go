@@ -24,6 +24,8 @@ type appendFault int
 const (
 	appendFails       appendFault = iota + 1 // 503, nothing stored
 	appendLosesAnswer                        // stored, then 503
+	appendRefused                            // 400, nothing stored
+	appendLimit                              // limit_reached, nothing stored
 )
 
 // cliRelay is an in-memory relay for the login and pairing flows, with a
@@ -52,6 +54,8 @@ type cliRelay struct {
 	readNow  bool                   // pairing reads answer at once
 	refuse   string                 // an error code every login answers
 	padOffer bool                   // pairing reads with an offer carry a chain-sized grant
+	recovery devicekey.Seed         // the recovery seed seed used
+	onAppend func(chain.Link)       // runs at every append, under the lock
 }
 
 const githubToken = "gho_test_9c2e"
@@ -127,6 +131,10 @@ func (r *cliRelay) register(w http.ResponseWriter, h api.DeviceHello, credential
 	}
 	r.logins++
 	id := devicekey.IDFromSignKey(h.Sign)
+	if _, active := r.state.Device(id); !active && r.everAddedLocked(id) {
+		writeErr(w, api.CodeForbidden)
+		return
+	}
 	tok := "fdt_" + base64.RawURLEncoding.EncodeToString([]byte(randHex(16)))
 	r.tokens[tok] = id
 	res := api.LoginResult{Account: r.account, DeviceID: id, DeviceToken: tok, HasChain: len(r.links) > 0, ChainSeq: r.state.Seq()}
@@ -189,13 +197,21 @@ func (r *cliRelay) auth(h func(http.ResponseWriter, *http.Request, devicekey.ID)
 	}
 }
 
-func (r *cliRelay) getChain(w http.ResponseWriter, req *http.Request, dev devicekey.ID) {
+// everAddedLocked reports whether a link of the chain added id.
+func (r *cliRelay) everAddedLocked(id devicekey.ID) bool {
+	for _, l := range r.links {
+		if b, err := l.Body(); err == nil && b.Device != nil && devicekey.IDFromSignKey(b.Device.Sign) == id {
+			return true
+		}
+	}
+	return false
+}
+
+// getChain serves the chain to every registered device, unpaired ones
+// included.
+func (r *cliRelay) getChain(w http.ResponseWriter, req *http.Request, _ devicekey.ID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, active := r.state.Device(dev); !active {
-		writeErr(w, api.CodeDeviceNotActive)
-		return
-	}
 	from, _ := strconv.ParseUint(req.URL.Query().Get(api.QueryFrom), 10, 64)
 	p := api.ChainPage{Seq: r.state.Seq(), Head: r.state.Head()}
 	if from < uint64(len(r.links)) {
@@ -213,6 +229,9 @@ func (r *cliRelay) postChain(w http.ResponseWriter, req *http.Request, _ devicek
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.appended = append(r.appended, a.Link.Payload)
+	if r.onAppend != nil {
+		r.onAppend(a.Link)
+	}
 	if r.before != nil {
 		hook := r.before
 		r.before = nil
@@ -222,8 +241,15 @@ func (r *cliRelay) postChain(w http.ResponseWriter, req *http.Request, _ devicek
 	if len(r.faults) > 0 {
 		fault, r.faults = r.faults[0], r.faults[1:]
 	}
-	if fault == appendFails {
+	switch fault {
+	case appendFails:
 		writeErr(w, api.CodeUnavailable)
+		return
+	case appendRefused:
+		writeErr(w, api.CodeBadRequest)
+		return
+	case appendLimit:
+		writeErr(w, api.CodeLimitReached)
 		return
 	}
 	if a.Seq != uint64(len(r.links)) {
@@ -246,6 +272,13 @@ func (r *cliRelay) applyLocked(l chain.Link) error {
 		return err
 	}
 	r.links = append(r.links, l)
+	if b, err := l.Body(); err == nil && b.Type == chain.TypeRevoke {
+		for tok, id := range r.tokens {
+			if id == *b.Target {
+				delete(r.tokens, tok)
+			}
+		}
+	}
 	r.bump()
 	return nil
 }
@@ -264,6 +297,7 @@ func (r *cliRelay) seed(first *devicekey.Signer) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.recovery = seed
 	if err := r.applyLocked(g); err != nil {
 		r.t.Fatal(err)
 	}
@@ -277,6 +311,10 @@ func (r *cliRelay) startPairing(w http.ResponseWriter, req *http.Request, dev de
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, active := r.state.Device(dev); active {
+		writeErr(w, api.CodeForbidden)
+		return
+	}
 	id := randHex(16)
 	slot := r.slot
 	if slot == 0 {
@@ -406,7 +444,10 @@ func (r *cliRelay) approveAs(by *devicekey.Signer, typed func(sas string) string
 		if typed(sas) != sas {
 			return
 		}
-		add, err := ap.AddLink(time.Now())
+		r.mu.Lock()
+		cur := r.state.Clone()
+		r.mu.Unlock()
+		add, err := ap.AddLink(cur, time.Now())
 		if err != nil {
 			r.t.Error(err)
 			return
@@ -425,6 +466,65 @@ func (r *cliRelay) approveAs(by *devicekey.Signer, typed func(sas string) string
 			return
 		}
 		r.setPairing(id, func(p *api.PairingState) { p.Grant, p.State = &g, api.PairingGranted })
+	}()
+}
+
+// appendBy appends the link by builds from b, as another device would.
+func (r *cliRelay) appendBy(by *devicekey.Signer, b chain.Body) chain.Link {
+	r.t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l, err := chain.Append(r.state, by, b, time.Now())
+	if err == nil {
+		err = r.applyLocked(l)
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return l
+}
+
+// abortNext aborts the next pairing that opens, as an approver at its
+// machine limit does.
+func (r *cliRelay) abortNext() {
+	go func() {
+		if id, _ := r.pairingWith(api.PairingCommitted); id != "" {
+			r.setPairing(id, func(p *api.PairingState) { p.State = api.PairingAborted })
+		}
+	}()
+}
+
+// approveUntilSAS plays an approving device up to the SAS: it offers from
+// state, waits for the reveal and passes the SAS to typed. Then it runs
+// then with the add link it would append, and aborts the pairing.
+func (r *cliRelay) approveUntilSAS(by *devicekey.Signer, state *chain.State, typed func(sas string), then func(add chain.Link)) {
+	go func() {
+		id, st := r.pairingWith(api.PairingCommitted)
+		if id == "" {
+			return
+		}
+		ap, offer, err := pairing.NewApprover(by, pairing.Identity{Sign: by.PublicKey(), Name: "alpha"}, state, *st.Commit)
+		if err != nil {
+			r.t.Error(err)
+			return
+		}
+		r.setPairing(id, func(p *api.PairingState) { p.Offer, p.State = &offer, api.PairingOffered })
+		if _, st = r.pairingWith(api.PairingRevealed); st.Reveal == nil {
+			return
+		}
+		sas, err := ap.Check(*st.Reveal)
+		if err != nil {
+			r.setPairing(id, func(p *api.PairingState) { p.State = api.PairingAborted })
+			return
+		}
+		typed(sas)
+		add, err := ap.AddLink(state, time.Now())
+		if err != nil {
+			r.t.Error(err)
+			return
+		}
+		then(add)
+		r.setPairing(id, func(p *api.PairingState) { p.State = api.PairingAborted })
 	}()
 }
 

@@ -45,10 +45,6 @@ const (
 // own-link record, is in the chain already.
 var errRotationLanded = errors.New("daemon: the rotation landed")
 
-// errRotationHeld ends a rotation while this device approves a pairing:
-// its add link must directly follow the offered head.
-var errRotationHeld = errors.New("daemon: rotation waits for the pairing being approved")
-
 // errKeyUnavailable wraps a failure to get a recipient's current key from
 // the relay.
 var errKeyUnavailable = errors.New("daemon: the recipient's current key is unavailable")
@@ -110,21 +106,27 @@ func (d *daemon) pruneLoop(ctx context.Context) {
 	tickEvery(ctx, rotationCheckEvery(d.cfg.rotateEvery), d.pruneKeys)
 }
 
-// rotationTick rotates, outside a stop and while no pairing is being
-// approved, when the key is due or a rotation is in progress.
+// rotationTick settles a rejoin, then rotates, outside a stop, when the key
+// is due or a rotation is in progress. The rejoin comes first since its
+// revokes are allowed in a stop. The check runs under the rotation lock:
+// made outside it, a rotation under way that lands meanwhile would look
+// unfinished, and the rotate after it would start a second one.
 func (d *daemon) rotationTick(ctx context.Context) {
+	d.settleRejoin(ctx)
 	if d.chain.Stops().Any() {
 		return
 	}
-	st := d.chain.State()
-	e, ok := st.Device(d.self)
+	d.settleRetained()
+	d.rotateMu.Lock()
+	defer d.rotateMu.Unlock()
+	e, ok := d.chain.State().Device(d.self)
 	if !ok {
 		return
 	}
 	if _, resume := d.pendingKey(d.currentKeys(), e); !resume && d.now().Before(e.KeySince.Add(d.cfg.rotateEvery)) {
 		return
 	}
-	if err := d.rotate(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, errRotationHeld) {
+	if err := d.rotateLocked(ctx); err != nil && ctx.Err() == nil {
 		d.log.Warn("key rotation failed", "err", cutForLog(err.Error()))
 	}
 }
@@ -135,9 +137,11 @@ func (d *daemon) rotationTick(ctx context.Context) {
 func (d *daemon) rotate(ctx context.Context) error {
 	d.rotateMu.Lock()
 	defer d.rotateMu.Unlock()
-	if d.approving() {
-		return errRotationHeld
-	}
+	return d.rotateLocked(ctx)
+}
+
+// rotateLocked is rotate for a caller that holds rotateMu.
+func (d *daemon) rotateLocked(ctx context.Context) error {
 	key, err := d.rotationKey()
 	if err != nil {
 		return err
