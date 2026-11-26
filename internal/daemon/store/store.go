@@ -2,8 +2,8 @@
 // and its pin, the record of this device's own links, sessions, message
 // counters, the outbox, envelopes held for a sync, received messages,
 // warnings, the records of envelopes this device signed and accepted, text
-// held for a recipient's key, the acknowledgement queue, fetched peer keys
-// and peer positions.
+// held for a recipient's key, the acknowledgement queue, fetched peer keys,
+// peer positions, and files waiting to be sent or to land.
 package store
 
 import (
@@ -25,6 +25,7 @@ import (
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/envelope"
+	"falar.dev/falar/protocol/filecrypt"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
@@ -876,6 +877,8 @@ type Incoming struct {
 	ReceivedAt  time.Time
 	Text        string
 	SigHash     envelope.SigHash // of the envelope that carried it
+	Refs        []filecrypt.Ref  // files StoreIn stores with the message
+	Files       []InFile         // the message's files as Unread reads them
 }
 
 // markSeen records (from, id) as seen until expires and reports whether it
@@ -922,11 +925,20 @@ func (s *Store) StoreIn(m Incoming) (bool, error) {
 		if err != nil || !fresh {
 			return err
 		}
-		_, err = tx.Exec(`INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, sig_hash)
+		r, err := tx.Exec(`INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, sig_hash)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			m.ID, m.ToSession, m.FromSession, m.FromDevice.String(), unix(m.SentAt), unix(m.ReceivedAt), m.Text, m.SigHash[:])
 		if err != nil {
 			return fmt.Errorf("store: %w", err)
+		}
+		if len(m.Refs) > 0 {
+			row, err := r.LastInsertId()
+			if err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+			if err := storeInFiles(tx, row, m.Refs, m.ReceivedAt); err != nil {
+				return err
+			}
 		}
 		if err := recordAccepted(tx, m.FromDevice, m.ID, LaneText, FormText, m.SentAt, m.SigHash); err != nil {
 			return err
@@ -941,9 +953,17 @@ func (s *Store) StoreIn(m Incoming) (bool, error) {
 	return stored, err
 }
 
-// Unread returns up to limit unread messages for session, oldest first.
+// readable is the condition on inbox row i that its message is unread: a
+// sender session's messages are readable up to its first message with a
+// pending file. Unread and UnreadCount share it.
+const readable = `NOT EXISTS (SELECT 1 FROM inbox p JOIN inbox_files f ON f.row = p.row
+	WHERE f.state = 'pending' AND p.to_session = i.to_session AND p.from_device = i.from_device
+	AND p.from_session = i.from_session AND p.row <= i.row)`
+
+// Unread returns up to limit unread messages for session, oldest first,
+// with their files.
 func (s *Store) Unread(session string, limit int) ([]Incoming, error) {
-	return queryAll(s.db, func(rows *sql.Rows) (Incoming, error) {
+	ms, err := queryAll(s.db, func(rows *sql.Rows) (Incoming, error) {
 		var m Incoming
 		var from string
 		var sent, received int64
@@ -957,7 +977,16 @@ func (s *Store) Unread(session string, limit int) ([]Incoming, error) {
 		m.SentAt, m.ReceivedAt = fromUnix(sent), fromUnix(received)
 		return m, nil
 	}, `SELECT row, id, to_session, from_session, from_device, sent_at, received_at, text
-		FROM inbox WHERE to_session = ? ORDER BY row LIMIT ?`, session, limit)
+		FROM inbox i WHERE to_session = ? AND `+readable+` ORDER BY row LIMIT ?`, session, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range ms {
+		if ms[i].Files, err = s.inFiles(ms[i].Row); err != nil {
+			return nil, err
+		}
+	}
+	return ms, nil
 }
 
 // TakeRead deletes the inbox rows once their messages were handed out,
@@ -988,7 +1017,7 @@ func (s *Store) TakeRead(rows []int64, now time.Time) error {
 // UnreadCount returns the number of unread messages for session.
 func (s *Store) UnreadCount(session string) (int, error) {
 	var n int
-	if err := s.db.QueryRow("SELECT count(*) FROM inbox WHERE to_session = ?", session).Scan(&n); err != nil {
+	if err := s.db.QueryRow("SELECT count(*) FROM inbox i WHERE to_session = ? AND "+readable, session).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: %w", err)
 	}
 	return n, nil
@@ -998,8 +1027,8 @@ func (s *Store) UnreadCount(session string) (int, error) {
 // now, seen IDs and held envelopes past their expiry, records past
 // RecordRetention, and acknowledgements queued longer than AckQueueAge or
 // to a device not in active. Held text past HeldOutExpiry loses its text
-// and is deleted after RecordRetention. It then checkpoints, so deleted
-// text leaves the WAL.
+// and is deleted after RecordRetention, as are failed file sends. It then
+// checkpoints, so deleted text leaves the WAL.
 func (s *Store) Purge(now time.Time, active []devicekey.ID) error {
 	err := s.tx(func(tx *sql.Tx) error {
 		for _, q := range []struct {
@@ -1014,6 +1043,7 @@ func (s *Store) Purge(now time.Time, active []devicekey.ID) error {
 			{"DELETE FROM ack_out WHERE queued_at < ?", unix(now.Add(-AckQueueAge))},
 			{expireHeldOut, unix(now.Add(-HeldOutExpiry))},
 			{"DELETE FROM held_out WHERE created_at < ?", unix(now.Add(-RecordRetention))},
+			{"DELETE FROM file_sends WHERE error IS NOT NULL AND created_at < ?", unix(now.Add(-RecordRetention))},
 		} {
 			if _, err := tx.Exec(q.sql, q.arg); err != nil {
 				return fmt.Errorf("store: %w", err)
@@ -1204,6 +1234,11 @@ const (
 	// SignedHeld is listed for text held for its recipient's key, which is
 	// not signed yet.
 	SignedHeld SignedStatus = "held"
+	// SignedUploading and SignedFailed are listed for a send with files that
+	// is not sealed yet, and for one that failed before it was sealed. A
+	// send queued behind one is listed as SignedQueued until it is sealed.
+	SignedUploading SignedStatus = "uploading"
+	SignedFailed    SignedStatus = "failed"
 )
 
 // statusFrom lists, for each status a row can move to, the statuses it may
@@ -1218,8 +1253,9 @@ var statusFrom = map[SignedStatus]string{
 }
 
 // SignedRow records an envelope this device signed. Text held for its
-// recipient's key is listed with the same fields: SentAt is when it was
-// held, and it has no SigHash.
+// recipient's key and sends waiting in file_sends are listed with the same
+// fields: SentAt is when they were held or queued, and they have no
+// SigHash. Error is why a file send failed.
 type SignedRow struct {
 	ID          string
 	Lane        string
@@ -1233,6 +1269,7 @@ type SignedRow struct {
 	Status      SignedStatus
 	DeliveredAt time.Time
 	ReadAt      time.Time
+	Error       string
 }
 
 // RecordSigned records r as queued, kept until RecordRetention after its
@@ -1283,13 +1320,18 @@ func (s *Store) ExpireSigned(now time.Time) error {
 		unix(now.Add(-SignedExpiry)))
 }
 
-// signedUnion lists signed text and held text in the columns of scanSigned,
-// filtered by one column of both tables.
-const signedUnion = `SELECT id, lane, form, from_session, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at
+// signedUnion lists signed text, held text and file sends in the columns
+// of scanSigned, filtered by one column of all three tables.
+const signedUnion = `SELECT id, lane, form, from_session, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at, NULL
 		FROM signed WHERE form = 'text' AND %[1]s = ?1
 	UNION ALL
-	SELECT id, 'text', 'text', from_session, to_device, to_session, created_at, NULL, NULL, status, NULL, NULL
-		FROM held_out WHERE %[1]s = ?1`
+	SELECT id, 'text', 'text', from_session, to_device, to_session, created_at, NULL, NULL, status, NULL, NULL, NULL
+		FROM held_out WHERE %[1]s = ?1
+	UNION ALL
+	SELECT id, 'text', 'text', from_session, to_device, to_session, created_at, NULL, NULL,
+		CASE WHEN error IS NOT NULL THEN 'failed' WHEN EXISTS (SELECT 1 FROM out_files o WHERE o.id = file_sends.id) THEN 'uploading' ELSE 'queued' END,
+		NULL, NULL, error
+		FROM file_sends WHERE %[1]s = ?1`
 
 func scanSigned(rows *sql.Rows) (SignedRow, error) {
 	var r SignedRow
@@ -1297,7 +1339,8 @@ func scanSigned(rows *sql.Rows) (SignedRow, error) {
 	var sent int64
 	var posted, delivered, read sql.NullInt64
 	var h []byte
-	err := rows.Scan(&r.ID, &r.Lane, &r.Form, &r.FromSession, &to, &r.ToSession, &sent, &posted, &h, &r.Status, &delivered, &read)
+	var fail sql.NullString
+	err := rows.Scan(&r.ID, &r.Lane, &r.Form, &r.FromSession, &to, &r.ToSession, &sent, &posted, &h, &r.Status, &delivered, &read, &fail)
 	if err != nil {
 		return SignedRow{}, fmt.Errorf("store: %w", err)
 	}
@@ -1310,21 +1353,21 @@ func scanSigned(rows *sql.Rows) (SignedRow, error) {
 		}
 	}
 	r.SentAt, r.FirstPostAt = fromUnix(sent), fromNullUnix(posted)
-	r.DeliveredAt, r.ReadAt = fromNullUnix(delivered), fromNullUnix(read)
+	r.DeliveredAt, r.ReadAt, r.Error = fromNullUnix(delivered), fromNullUnix(read), fail.String
 	return r, nil
 }
 
 // Signed returns up to limit text messages sent from session fromSession,
-// signed or held, newest first.
+// signed, held or waiting in file_sends, newest first.
 func (s *Store) Signed(fromSession string, limit int) ([]SignedRow, error) {
 	return queryAll(s.db, scanSigned, fmt.Sprintf(signedUnion, "from_session")+" ORDER BY 7 DESC, 1 LIMIT ?2", fromSession, limit)
 }
 
-// SignedByID returns the text message id, signed or held, or the control
-// envelope id.
+// SignedByID returns the text message id, signed, held or waiting in
+// file_sends, or the control envelope id.
 func (s *Store) SignedByID(id string) (SignedRow, bool, error) {
 	rows, err := queryAll(s.db, scanSigned, fmt.Sprintf(signedUnion, "id")+
-		` UNION ALL SELECT id, lane, form, from_session, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at
+		` UNION ALL SELECT id, lane, form, from_session, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at, NULL
 		FROM signed WHERE form != 'text' AND id = ?1`, id)
 	if err != nil || len(rows) == 0 {
 		return SignedRow{}, false, err
@@ -1438,6 +1481,307 @@ func heldCount(q conn, to devicekey.ID) (int, int64, error) {
 		return 0, 0, fmt.Errorf("store: %w", err)
 	}
 	return n, size, nil
+}
+
+// MaxQueuedBehind and MaxQueuedBehindBytes bound the text-only sends that
+// wait behind sends with files, per recipient device, as MaxHeldOut and
+// MaxHeldOutBytes bound held text.
+const (
+	MaxQueuedBehind      = MaxHeldOut
+	MaxQueuedBehindBytes = MaxHeldOutBytes
+)
+
+// ErrQueuedBehindFull refuses a text-only send behind files once
+// MaxQueuedBehind or MaxQueuedBehindBytes is reached for its recipient.
+var ErrQueuedBehindFull = errors.New("store: text waiting behind files for this recipient at its limit")
+
+// FileSend is a send with files, or a send queued behind one from the same
+// session to the same recipient session, waiting to be sealed. Error is set
+// once it failed.
+type FileSend struct {
+	ID          string
+	FromSession string
+	ToDevice    devicekey.ID
+	ToSession   string
+	Text        string
+	CreatedAt   time.Time
+	Error       string
+	Files       []OutFile
+}
+
+// OutFile is one file of a FileSend: its reference without the blob ID,
+// the name of its ciphertext in the spool, and the blob ID once uploaded.
+type OutFile struct {
+	Idx    int
+	Name   string
+	Size   int64
+	SHA256 filecrypt.Hash
+	Key    filecrypt.Key
+	Spool  string
+	BlobID string
+}
+
+// Ref is f's file reference.
+func (f OutFile) Ref() filecrypt.Ref {
+	return filecrypt.Ref{Name: f.Name, Size: f.Size, SHA256: f.SHA256, Key: f.Key, BlobID: f.BlobID}
+}
+
+// QueueFileSend adds f and its files. A text-only f is refused with
+// ErrQueuedBehindFull once its recipient's limit is reached.
+func (t *Tx) QueueFileSend(f FileSend) error {
+	if len(f.Files) == 0 {
+		var n int
+		var size int64
+		err := t.tx.QueryRow(`SELECT count(*), coalesce(sum(length(CAST(text AS BLOB))), 0) FROM file_sends s
+			WHERE to_device = ? AND error IS NULL AND NOT EXISTS (SELECT 1 FROM out_files o WHERE o.id = s.id)`,
+			f.ToDevice.String()).Scan(&n, &size)
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		if n >= MaxQueuedBehind || size+int64(len(f.Text)) > MaxQueuedBehindBytes {
+			return ErrQueuedBehindFull
+		}
+	}
+	_, err := t.tx.Exec(`INSERT INTO file_sends (id, from_session, to_device, to_session, text, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		f.ID, f.FromSession, f.ToDevice.String(), f.ToSession, f.Text, unix(f.CreatedAt))
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	for _, o := range f.Files {
+		_, err := t.tx.Exec(`INSERT INTO out_files (id, idx, name, size, sha256, key, spool) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			f.ID, o.Idx, o.Name, o.Size, o.SHA256[:], o.Key[:], o.Spool)
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+	}
+	return nil
+}
+
+// FileSendWaiting reports whether a send from session from to session to
+// waits in file_sends, so a new send between them must queue behind it.
+func (s *Store) FileSendWaiting(from, to string) (bool, error) {
+	var n int
+	err := s.db.QueryRow("SELECT count(*) FROM file_sends WHERE from_session = ? AND to_session = ? AND error IS NULL",
+		from, to).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("store: %w", err)
+	}
+	return n > 0, nil
+}
+
+// FileSendHeads returns, for each pair of sending and recipient session,
+// the oldest send waiting in file_sends with its files, oldest first.
+func (s *Store) FileSendHeads() ([]FileSend, error) {
+	sends, err := queryAll(s.db, func(rows *sql.Rows) (FileSend, error) {
+		var f FileSend
+		var to string
+		var created int64
+		if err := rows.Scan(&f.ID, &f.FromSession, &to, &f.ToSession, &f.Text, &created); err != nil {
+			return FileSend{}, fmt.Errorf("store: %w", err)
+		}
+		var err error
+		if f.ToDevice, err = parseID(to); err != nil {
+			return FileSend{}, err
+		}
+		f.CreatedAt = fromUnix(created)
+		return f, nil
+	}, `SELECT id, from_session, to_device, to_session, text, created_at FROM file_sends f
+		WHERE error IS NULL AND NOT EXISTS (SELECT 1 FROM file_sends p WHERE p.error IS NULL
+			AND p.from_session = f.from_session AND p.to_session = f.to_session AND p.rowid < f.rowid)
+		ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sends {
+		if sends[i].Files, err = s.outFiles(sends[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return sends, nil
+}
+
+func (s *Store) outFiles(id string) ([]OutFile, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (OutFile, error) {
+		var o OutFile
+		var sum, key []byte
+		var spool, blob sql.NullString
+		if err := rows.Scan(&o.Idx, &o.Name, &o.Size, &sum, &key, &spool, &blob); err != nil {
+			return OutFile{}, fmt.Errorf("store: %w", err)
+		}
+		if len(sum) != len(o.SHA256) || len(key) != len(o.Key) {
+			return OutFile{}, errors.New("store: stored file reference is malformed")
+		}
+		o.SHA256, o.Key, o.Spool, o.BlobID = filecrypt.Hash(sum), filecrypt.Key(key), spool.String, blob.String
+		return o, nil
+	}, "SELECT idx, name, size, sha256, key, spool, blob_id FROM out_files WHERE id = ? ORDER BY idx", id)
+}
+
+// SetFileBlob records the blob ID file idx of send id was uploaded as.
+func (s *Store) SetFileBlob(id string, idx int, blobID string) error {
+	return s.exec("UPDATE out_files SET blob_id = ? WHERE id = ? AND idx = ?", blobID, id, idx)
+}
+
+// TakeFileSend removes the send id and its files, keys included, once it
+// is sealed or moved to held text.
+func (t *Tx) TakeFileSend(id string) error {
+	if _, err := t.tx.Exec("DELETE FROM file_sends WHERE id = ?", id); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	t.cleared = true
+	return nil
+}
+
+// FailFileSend marks the send id failed for reason, erases its text and
+// removes its files, keys included.
+func (t *Tx) FailFileSend(id, reason string) error {
+	if _, err := t.tx.Exec("DELETE FROM out_files WHERE id = ?", id); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	if _, err := t.tx.Exec("UPDATE file_sends SET error = ?, text = '' WHERE id = ?", reason, id); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	t.cleared = true
+	return nil
+}
+
+// SpoolNames returns the spool names of the files still waiting to be
+// sealed.
+func (s *Store) SpoolNames() ([]string, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (string, error) {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return "", fmt.Errorf("store: %w", err)
+		}
+		return n, nil
+	}, "SELECT spool FROM out_files WHERE spool IS NOT NULL")
+}
+
+// FileKeys counts the file keys kept at rest, sent and received.
+func (s *Store) FileKeys() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT (SELECT count(*) FROM out_files WHERE key IS NOT NULL) +
+		(SELECT count(*) FROM inbox_files WHERE key IS NOT NULL)`).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("store: %w", err)
+	}
+	return n, nil
+}
+
+// InFile is a received file as a reader sees it: Path is where it landed,
+// or Error says why it did not.
+type InFile struct {
+	Name  string
+	Size  int64
+	Path  string
+	Error string
+}
+
+// PendingFile is a received file waiting to land.
+type PendingFile struct {
+	Row        int64
+	ToSession  string
+	FromDevice devicekey.ID
+	ReceivedAt time.Time
+	Attempts   int
+	Ref        filecrypt.Ref
+	Idx        int
+	// LocalName is the name a landing chose before it linked the file, set
+	// once a landing got that far.
+	LocalName string
+}
+
+// storeInFiles stores refs as the files of inbox row, pending and due at
+// now; a reference that names no blob fails at once.
+func storeInFiles(tx *sql.Tx, row int64, refs []filecrypt.Ref, now time.Time) error {
+	for i, r := range refs {
+		state, key, fail := "pending", any(r.Key[:]), sql.NullString{}
+		if r.BlobID == "" {
+			state, key, fail = "failed", nil, sql.NullString{String: "the sender named no blob for this file", Valid: true}
+		}
+		_, err := tx.Exec(`INSERT INTO inbox_files (row, idx, name, size, sha256, key, blob_id, state, error, next_try)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row, i, r.Name, r.Size, r.SHA256[:], key, r.BlobID, state, fail, unix(now))
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) inFiles(row int64) ([]InFile, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (InFile, error) {
+		var f InFile
+		var path, fail sql.NullString
+		if err := rows.Scan(&f.Name, &f.Size, &path, &fail); err != nil {
+			return InFile{}, fmt.Errorf("store: %w", err)
+		}
+		f.Path, f.Error = path.String, fail.String
+		return f, nil
+	}, "SELECT name, size, path, error FROM inbox_files WHERE row = ? ORDER BY idx", row)
+}
+
+// PendingFiles returns the received files waiting to land that are due at
+// now, in the order their messages arrived.
+func (s *Store) PendingFiles(now time.Time) ([]PendingFile, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (PendingFile, error) {
+		var p PendingFile
+		var from string
+		var received int64
+		var sum, key []byte
+		var local sql.NullString
+		err := rows.Scan(&p.Row, &p.Idx, &p.ToSession, &from, &received, &p.Attempts, &p.Ref.Name, &p.Ref.Size, &sum, &key, &p.Ref.BlobID, &local)
+		if err != nil {
+			return PendingFile{}, fmt.Errorf("store: %w", err)
+		}
+		if p.FromDevice, err = parseID(from); err != nil {
+			return PendingFile{}, err
+		}
+		if len(sum) != len(p.Ref.SHA256) || len(key) != len(p.Ref.Key) {
+			return PendingFile{}, errors.New("store: stored file reference is malformed")
+		}
+		p.Ref.SHA256, p.Ref.Key, p.ReceivedAt, p.LocalName = filecrypt.Hash(sum), filecrypt.Key(key), fromUnix(received), local.String
+		return p, nil
+	}, `SELECT f.row, f.idx, i.to_session, i.from_device, i.received_at, f.attempts, f.name, f.size, f.sha256, f.key, f.blob_id, f.local_name
+		FROM inbox_files f JOIN inbox i ON i.row = f.row
+		WHERE f.state = 'pending' AND f.next_try <= ? ORDER BY f.row, f.idx`, unix(now))
+}
+
+// RetryFile counts a failed fetch of file idx of inbox row and sets when
+// it is tried next.
+func (s *Store) RetryFile(row int64, idx int, next time.Time) error {
+	return s.exec("UPDATE inbox_files SET attempts = attempts + 1, next_try = ? WHERE row = ? AND idx = ? AND state = 'pending'",
+		unix(next), row, idx)
+}
+
+// SetLocalName records the name a landing of file idx of inbox row is
+// about to link the file to, so a landing after a crash finds it.
+func (s *Store) SetLocalName(row int64, idx int, name string) error {
+	return s.exec("UPDATE inbox_files SET local_name = ? WHERE row = ? AND idx = ? AND state = 'pending'", name, row, idx)
+}
+
+// LandFile records that file idx of inbox row landed at path as name and
+// erases its key. checkpointErr is from the checkpoint that follows the
+// committed update.
+func (s *Store) LandFile(row int64, idx int, name, path string) (err, checkpointErr error) {
+	return s.endFile(`UPDATE inbox_files SET state = 'landed', local_name = ?, path = ?, key = NULL
+		WHERE row = ? AND idx = ? AND state = 'pending'`, name, path, row, idx)
+}
+
+// FailFile records that file idx of inbox row failed for reason and erases
+// its key. checkpointErr is from the checkpoint that follows the committed
+// update.
+func (s *Store) FailFile(row int64, idx int, reason string) (err, checkpointErr error) {
+	return s.endFile(`UPDATE inbox_files SET state = 'failed', error = ?, key = NULL
+		WHERE row = ? AND idx = ? AND state = 'pending'`, reason, row, idx)
+}
+
+// endFile runs the update that ends a received file's wait, then
+// checkpoints so its key leaves the WAL too. A failed checkpoint leaves
+// the update done.
+func (s *Store) endFile(query string, args ...any) (err, checkpointErr error) {
+	if err := s.exec(query, args...); err != nil {
+		return err, nil
+	}
+	return nil, s.checkpoint()
 }
 
 // TakeAcks removes and returns up to limit acknowledgements queued for to,

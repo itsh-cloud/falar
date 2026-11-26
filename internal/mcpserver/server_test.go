@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -79,7 +81,7 @@ func (f *fakeDaemon) Sent(_ context.Context, r daemon.SentReq) (daemon.SentRes, 
 	f.sentReqs = append(f.sentReqs, r)
 	at := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
 	return daemon.SentRes{Messages: []daemon.SentMessage{{ID: "m1", ToSession: "s1", ToDevice: devicekey.ID{2}, SentAt: at, Status: "read",
-		DeliveredAt: at, ReadAt: at}}}, nil
+		DeliveredAt: at, ReadAt: at}, {ID: "m2", ToSession: "s1", ToDevice: devicekey.ID{2}, SentAt: at, Status: "failed", Error: "recipient device revoked"}}}, nil
 }
 
 func (f *fakeDaemon) Unread(context.Context, string) (int, error) {
@@ -136,7 +138,7 @@ func TestToolsListed(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"falar_read", "falar_rename", "falar_send", "falar_sent", "falar_sessions", "falar_status", "falar_wait"}
+	want := []string{"falar_read", "falar_rename", "falar_send", "falar_send_file", "falar_sent", "falar_sessions", "falar_status", "falar_wait"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools %v", names)
 	}
@@ -158,7 +160,7 @@ func TestSendForwards(t *testing.T) {
 	if out.ID != "m1" || !out.Queued || out.Status != daemon.SendHeld {
 		t.Fatalf("out %+v", out)
 	}
-	if len(f.sends) != 1 || f.sends[0] != (daemon.SendReq{FromSession: self.ID, To: "beta/api", Text: "hi"}) {
+	if len(f.sends) != 1 || !reflect.DeepEqual(f.sends[0], daemon.SendReq{FromSession: self.ID, To: "beta/api", Text: "hi"}) {
 		t.Fatalf("sends %+v", f.sends)
 	}
 	var ss sessionsOut
@@ -188,7 +190,9 @@ func TestSentListsOwnSession(t *testing.T) {
 	if len(f.sentReqs) != 1 || f.sentReqs[0] != (daemon.SentReq{Session: self.ID, ID: "m1", Limit: 5}) {
 		t.Fatalf("requests %+v", f.sentReqs)
 	}
-	if len(out.Messages) != 1 || out.Messages[0] != (sentMsg{ID: "m1", To: "s1", SentAt: "2026-11-23T10:00:00Z", Status: "read"}) {
+	want := []sentMsg{{ID: "m1", To: "s1", SentAt: "2026-11-23T10:00:00Z", Status: "read"},
+		{ID: "m2", To: "s1", SentAt: "2026-11-23T10:00:00Z", Status: "failed: recipient device revoked"}}
+	if !slices.Equal(out.Messages, want) {
 		t.Fatalf("out %+v", out)
 	}
 }
@@ -209,6 +213,36 @@ func TestReadIsStructured(t *testing.T) {
 	}
 	if !strings.Contains(out.Source, "not from the user") || f.lastRead != (daemon.ReadReq{Session: self.ID, Limit: 5}) {
 		t.Fatalf("source %q, request %+v", out.Source, f.lastRead)
+	}
+}
+
+func TestSendFileResolvesPaths(t *testing.T) {
+	f := &fakeDaemon{}
+	cs := connect(t, f)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out sendOut
+	args := map[string]any{"to": "beta/api", "paths": []string{"notes.txt", "/srv/data/report.pdf"}, "text": "both"}
+	if res := callTool(t, cs, "falar_send_file", args, &out); res.IsError {
+		t.Fatalf("error %+v", res.Content)
+	}
+	want := daemon.SendReq{FromSession: self.ID, To: "beta/api", Text: "both", Files: []string{filepath.Join(wd, "notes.txt"), "/srv/data/report.pdf"}}
+	if len(f.sends) != 1 || !reflect.DeepEqual(f.sends[0], want) || out.ID != "m1" {
+		t.Fatalf("sends %+v, out %+v", f.sends, out)
+	}
+}
+
+func TestReadShowsFiles(t *testing.T) {
+	f := &fakeDaemon{inbox: []daemon.InMessage{{ID: "m9", FromSession: "s1", Files: []daemon.InFile{
+		{Name: "$(x).txt", Size: 3, Path: "/data/inbox/s/__x_.txt"}, {Name: "b.bin", Size: 9, Error: "the relay no longer holds the file"}}}}}
+	cs := connect(t, f)
+	var out readOut
+	callTool(t, cs, "falar_read", nil, &out)
+	want := []fileOut{{Name: "$(x).txt", Size: 3, Path: "/data/inbox/s/__x_.txt"}, {Name: "b.bin", Size: 9, Error: "the relay no longer holds the file"}}
+	if len(out.Messages) != 1 || !slices.Equal(out.Messages[0].Files, want) {
+		t.Fatalf("messages %+v", out.Messages)
 	}
 }
 

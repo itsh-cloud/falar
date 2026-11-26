@@ -7,6 +7,7 @@ import (
 
 	"falar.dev/falar/internal/canonjson"
 	"falar.dev/falar/protocol/envelope"
+	"falar.dev/falar/protocol/filecrypt"
 )
 
 // Request caps, in bytes. Byte fields travel as base64, about 4/3 of their
@@ -21,6 +22,9 @@ const (
 	// MaxKeyBody caps KeyUpload and KeyAnswer, which carry one 1,216-byte
 	// encryption public key.
 	MaxKeyBody = 8 << 10
+	// MaxBlobBody caps a blob upload and download: the ciphertext of the
+	// largest file. It is raw bytes, not JSON.
+	MaxBlobBody = filecrypt.MaxSize + filecrypt.Overhead
 )
 
 // Response caps, in bytes.
@@ -39,7 +43,8 @@ const (
 	MaxFrame     = MaxSendBody + 1<<10
 	MaxErrorBody = 4 << 10
 	// MaxSmallBody caps the answers that have no cap of their own: Config,
-	// LoginResult, EmailStarted, Appended, Sent and PairingCreated.
+	// LoginResult, EmailStarted, Appended, Sent, PairingCreated and
+	// BlobCreated.
 	MaxSmallBody = 8 << 10
 )
 

@@ -389,7 +389,7 @@ func (d *daemon) sent(_ context.Context, r SentReq) (SentRes, error) {
 	res := SentRes{Messages: make([]SentMessage, 0, len(rows))}
 	for _, row := range rows {
 		res.Messages = append(res.Messages, SentMessage{ID: row.ID, ToSession: row.ToSession, ToDevice: row.ToDevice,
-			SentAt: row.SentAt, Status: string(row.Status), DeliveredAt: row.DeliveredAt, ReadAt: row.ReadAt})
+			SentAt: row.SentAt, Status: string(row.Status), DeliveredAt: row.DeliveredAt, ReadAt: row.ReadAt, Error: row.Error})
 	}
 	return res, nil
 }

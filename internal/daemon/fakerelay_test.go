@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -88,6 +87,7 @@ type fakeRelay struct {
 	noKeyRotates int      // rotate links refused because their key was never uploaded
 	putKeyHook   func() *sendAnswer
 	getKeyHook   func(devicekey.EncHash) (devicekey.EncPublic, *sendAnswer)
+	blobs        *fakeBlobs
 }
 
 type uploadedKey struct {
@@ -106,7 +106,7 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 		links: slices.Clone(links), state: st, sessions: map[string]api.Session{},
 		queues: map[devicekey.ID][]api.Event{}, heads: map[devicekey.ID]uint64{}, sentIDs: map[string]bool{},
 		events: map[devicekey.ID][]api.Event{}, acked: map[devicekey.ID]uint64{}, pairings: map[string]*fakePairing{},
-		keys: map[devicekey.EncHash]uploadedKey{}, controls: map[devicekey.ID]int{},
+		keys: map[devicekey.EncHash]uploadedKey{}, controls: map[devicekey.ID]int{}, blobs: newFakeBlobs(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+api.PathChain, f.auth(f.getChain))
@@ -122,6 +122,9 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 	mux.HandleFunc("POST "+api.PathPairings+"/{id}/{step}", f.auth(f.pairingStep))
 	mux.HandleFunc("PUT "+api.PathKeys, f.auth(f.putKey))
 	mux.HandleFunc("GET "+api.PathKeys+"/{hash}", f.auth(f.getKey))
+	mux.HandleFunc("POST "+api.PathBlobs, f.auth(f.blobs.put))
+	mux.HandleFunc("GET "+api.PathBlobs+"/{id}", f.auth(f.blobs.get))
+	mux.HandleFunc("DELETE "+api.PathBlobs+"/{id}", f.auth(f.blobs.del))
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -838,6 +841,7 @@ type node struct {
 	keys   keystore.Keys
 	id     devicekey.ID
 	dbPath string
+	dirs   paths.Dirs
 	token  string
 	log    *syncBuffer
 	d      *daemon
@@ -943,7 +947,8 @@ func newNetWith(t *testing.T, tweak func(*config), names ...string) *testNet {
 	for _, n := range nodes {
 		n.net = tn
 		n.token = tn.relay.addToken(n.id)
-		n.dbPath = filepath.Join(t.TempDir(), "state.db")
+		n.dirs = testDirs(t)
+		n.dbPath = n.dirs.StateDB()
 		s, err := store.Open(n.dbPath)
 		if err != nil {
 			t.Fatal(err)
@@ -984,7 +989,7 @@ func (n *node) start() {
 		n.t.Fatal(err)
 	}
 	cfg := config{
-		store: s, relay: rc, keys: n.storedKeys(), keySaver: nodeKeys{n},
+		dirs: n.dirs, store: s, relay: rc, keys: n.storedKeys(), keySaver: nodeKeys{n},
 		creds:      paths.Credentials{Relay: n.net.relay.srv.URL, Account: n.net.account, DeviceID: n.id, DeviceToken: n.token},
 		log:        slog.New(slog.NewTextHandler(n.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		transports: []relay.Transport{relay.TransportSSE},

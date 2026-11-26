@@ -353,11 +353,13 @@ The file reference travels inside the encrypted message. Fields in order:
 | `size` | integer | plaintext bytes, 0 to 25 MiB |
 | `sha256` | hash | `SHA-256(ciphertext)` |
 | `key` | file key | |
-| `blob_id` | token | the relay's blob ID, omitted when empty; set after upload |
+| `blob_id` | token | the relay's blob ID (section 14.14), omitted when empty; set after upload |
 
 `sha256` is a plain SHA-256 of the ciphertext, the only hash in this specification with no domain prefix. It is a content digest of the blob, never signed on its own: it is bound by the signed and encrypted message that carries it.
 
 A reference is valid if its name is already safe, `0 <= size <= 25 MiB`, and its `blob_id`, when present, is a token. A recipient decrypts after checking, in order: the reference is valid; `len(ciphertext) = size + 29`; `SHA-256(ciphertext) = sha256` (both `ErrHashMismatch`); the first byte is 0x01; GCM opens (both `ErrDecrypt`).
+
+The ciphertext travels as a blob, uploaded to the relay before the message is sealed (section 10.11), so every reference in a sent message carries the `blob_id` the relay gave it. A recipient fails a file whose reference has none.
 
 A sender reduces a file name to its last path element. A name is safe if it is not empty, `.` or `..`, contains no `/` or `\`, is at most 255 bytes of valid UTF-8, and contains no excluded code point (section 3.3).
 
@@ -638,6 +640,28 @@ P announces every own link, so a relay that drops P's traffic to this device is 
   - an envelope this device accepted from the other device that the block does not list as signed, or lists with another `sig_hash`: the other device's key is in other hands;
   - envelopes signed but not accepted: listed as dropped or not yet delivered, with no verdict on keys.
 
+### 10.11 Files
+
+A message carries text, files or both: at most 5 files, each at most the account's file size limit, which is at most 25 MiB (section 14.14).
+
+#### Sending
+
+- The daemon checks each path, the recipient and the stops as for text, refuses a send to a recipient whose key is held, and deduplicates over the text and the SHA-256 of each file's plaintext. It encrypts each file (section 7) into its spool, `<data>/spool/`, a directory of mode 0700 holding ciphertext files of mode 0600, records the send in one transaction and answers at once with the message ID as queued. A send is refused when its ciphertext would take the spool past 1 GiB, or when the spool's file system has less than 1 GiB free.
+- Files are never held (section 10.6): a send with files to a recipient whose key is held fails, with "the recipient's encryption key is out of date; files are not held, send them again later".
+- The daemon uploads in the background, one file at a time (section 14.14). A failed upload is tried again after 30 seconds, doubling to at most 10 minutes. The send fails 2 hours after it was queued, or at once on `too_large`, `limit_reached` or `forbidden`.
+- Once every file of a send is uploaded, the daemon checks the recipient again as when sealing held text. A revoked recipient or a held key fails the send; a stop defers it (section 10.4). It then seals the text and the files' references in one message, and deletes the spooled ciphertext and the file keys in the transaction that seals it. A send that cannot be sealed within 23 hours of being queued fails, since its blobs expire 24 hours after their upload. A failed send's text, spooled ciphertext and keys are deleted, and so are the blobs it uploaded.
+- While a session has a file send to a recipient session that is not sealed yet, its later messages to that session queue behind it, text only, and are sealed in order after it. At most 256 messages or 16 MiB of text wait behind files per recipient device; a message past that is refused. Each goes through the same check at sealing; a held key moves a text-only message to the held text of section 10.6.
+
+#### Receiving
+
+- A receiver stores a message's file references with the message, in one transaction. It downloads one file at a time, reading at most `size + 29` bytes (section 14.14), and decrypts with the checks of section 7 before any byte is written to the inbox. A body over that length or a failed check fails the file and raises the relay-driven warning `file_mismatch`.
+- A failed download is tried again as an upload is. The file fails 2 hours after the message arrived, or at once on `not_found` or a failed check. Downloads wait while a stop is set or free disk space is under 1 GiB.
+- A file lands in the receiving session's inbox, `<data>/inbox/<session>/`, a directory of mode 0700 owned by the user. Its local name is the reference's name with every character other than a Unicode letter or digit, `.`, `_` or `-` replaced by `_`, and a leading `.` or `-` replaced by `_`. When that name exists, the file lands as `name-2.ext`, and so on up to `name-99.ext`; past that it fails.
+- The plaintext is written to a temporary name in the inbox, created with `O_CREAT|O_EXCL|O_NOFOLLOW` and mode 0600, synced, and hard-linked to the local name, which therefore never replaces a file or follows a symlink. The local name is recorded before the link, so a landing after a crash that finds that name holding the file's bytes takes the file as landed. The temporary name is then removed; temporary names a crash left behind are removed at start.
+- Once a file has landed or failed, the receiver deletes its blob.
+- A message with files is readable once each of its files has landed or failed. Until then neither it nor its sender session's later messages count as unread, so a session's messages are read in order; other sessions' messages are not held up. A failed file is shown with the reason.
+- A file key is kept at rest only beside its spooled or pending file and is erased once the file is sealed, landed or failed.
+
 ## 11. Limits
 
 | Limit | Value | Reference constant |
@@ -660,6 +684,7 @@ P announces every own link, so a relay that drops P's traffic to this device is 
 | Control envelope (header, sealed and signature bytes) | 96 KiB (98,304 bytes) | `api.MaxControlEnvelope` |
 | Envelope freshness | 7 days + 1 hour | `envelope.Freshness` |
 | File plaintext | 25 MiB (26,214,400 bytes) | `filecrypt.MaxSize` |
+| Blob upload and download | 25 MiB + 29 bytes (26,214,429 bytes) | `api.MaxBlobBody` |
 | File name | 255 bytes | |
 | Grant plaintext | 28,835,156 bytes | `pairing.MaxGrant` |
 | Grant `sealed` | 28,835,156 + 1,136 bytes | |
@@ -679,7 +704,16 @@ P announces every own link, so a relay that drops P's traffic to this device is 
 | Revocation not acknowledged | flagged 1 hour after the revoke link's time | client rule |
 | Relay chain fetch for fork proofs | past the first page, at most once per 10 minutes, and not again for an unchanged relay head; at most 64 pages | client rule |
 | Fork proof attempts | none for 10 minutes after a failed attempt | client rule |
+| File upload | one file at a time per device; tried again after 30 seconds, doubling to 10 minutes; the send fails when its uploads are not done 2 hours after it was queued, or it is not sealed 23 hours after | client rule |
+| Spool | 1 GiB of ciphertext; a send needs 1 GiB free on the spool's file system | client rule |
+| Text waiting behind files | 256 messages or 16 MiB per recipient device | client rule |
+| File download | one file at a time per device; tried again as uploads; fails 2 hours after the message arrived; waits while free disk space is under 1 GiB | client rule |
+| Landed file name | `name-2.ext` to `name-99.ext` on a clash, then the file fails | client rule |
 | Uploaded keys not yet named by a rotate link | 2 per device; deleted 24 hours after upload | relay |
+| Blob retention | 24 hours after upload, and 3 downloads | relay |
+| File size | 10 MiB by default, at most 25 MiB | relay setting per account |
+| File quotas | uploaded ciphertext 1 GiB per UTC calendar month, and unexpired blobs 1 GiB, by default; each upload counts at least 64 KiB toward both, and an upload whose body ends early counts the bytes it moved, at least 64 KiB, toward the month | relay setting per account |
+| Blob transfers | per device 2 at once, per account 4 at once; uploads per device a burst of 10, then 120 per hour by default; 10 minutes per transfer, cut off below 16 KiB in a 30-second window | relay setting |
 | Minimum rotate interval | 6 days after the later of the signer's `KeySince` and one week before the account's creation, by default; 1 second to 6.5 days | relay setting |
 | Control envelopes | per device a burst of 20, then 60 per minute; 50,000 per account per day by default | relay setting |
 
@@ -744,10 +778,10 @@ This section defines the HTTP interface between a client and the relay. The pack
 
 ### 14.1 Conventions
 
-- Every path starts with `/v1`. Request and response bodies are JSON in the form of section 3.1, decoded as in section 9: under the cap of section 14.6, with unknown fields and trailing data refused.
-- Every POST and PUT carries `Content-Type: application/json` and a body; a request without a payload sends the empty object `{}`.
+- Every path starts with `/v1`. Request and response bodies are JSON in the form of section 3.1, decoded as in section 9: under the cap of section 14.6, with unknown fields and trailing data refused. Blob bodies are the one exception: raw bytes (section 14.14).
+- Every POST and PUT carries `Content-Type: application/json` and a body; a request without a payload sends the empty object `{}`. A blob upload carries `Content-Type: application/octet-stream` instead.
 - Every request except `GET /v1/config` and the login endpoints carries `Authorization: Bearer <device token>`.
-- A success with a body answers 200; a success without one answers 204 with no body. A failure answers with the status and body of section 14.12.
+- A success with a body answers 200, except a blob upload, which answers 201; a success without one answers 204 with no body. A failure answers with the status and body of section 14.12.
 - Times are UTC with second precision.
 - Query parameters are decimal integers: `from` and `after` are seqs, `wait` is whole seconds from 0 to 25. A missing parameter is 0. Any other value, and a path ID that is not in the format of section 14.2, is `bad_request`.
 
@@ -809,8 +843,11 @@ Both answer `LoginResult`: the account ID, the device ID (derived from the hello
 | POST `/v1/pairings/{id}/reveal` | the joiner | `PairingReveal` | none |
 | POST `/v1/pairings/{id}/grant` | the approver that posted the offer | `PairingGrant` | none |
 | POST `/v1/pairings/{id}/abort` | the joiner or the approver that posted the offer | `{}` | none |
+| POST `/v1/blobs` | active | file ciphertext (section 14.14) | `BlobCreated`, 201 |
+| GET `/v1/blobs/{id}` | active | | file ciphertext |
+| DELETE `/v1/blobs/{id}` | active | | none |
 
-Every request is scoped to the caller's account: IDs of another account's sessions or pairings are `not_found`. A registered device calling an endpoint for active devices gets `device_not_active`.
+Every request is scoped to the caller's account: IDs of another account's sessions, pairings or blobs are `not_found`. A registered device calling an endpoint for active devices gets `device_not_active`.
 
 ### 14.5 Bodies
 
@@ -846,6 +883,7 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 | `PairingOffer` | `offer` (Offer) |
 | `PairingReveal` | `reveal` (Reveal) |
 | `PairingGrant` | `grant` (Grant) |
+| `BlobCreated` | `id` (ID), `expires` (time) |
 | error body | `error`: an object of `code` (string), `message` (string, omitted when empty), `retry_after` (integer seconds, omitted when zero) |
 
 Session values: `harness` is `claude-code`, `codex` or `other`; `status` is `active`, `idle` or `offline`. A valid session record has an ID in the format of section 14.2, a nonzero device ID, a `name` and a `workdir` that are valid names (section 3.3), one of these harness and status values, and a nonzero `last_seen`. `workdir` is the basename of the session's working directory. A session names no machine: clients show the device name from their verified chain. Clients drop, with a warning, every record that is not valid.
@@ -873,7 +911,8 @@ A receiver refuses a body larger than its cap before decoding it; the relay answ
 | Error body | `MaxErrorBody` | 4,096 |
 | `PairingGrant` | `MaxGrantBody(chain_bytes, links)` | 38,452,486 at the chain caps |
 | `PairingState` | `MaxPairingState(chain_bytes, links)` = `MaxGrantBody(chain_bytes, links)` + 16 KiB | 38,468,870 at the chain caps |
-| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated` | `MaxSmallBody` | 8,192 |
+| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated`, `BlobCreated` | `MaxSmallBody` | 8,192 |
+| Blob upload and download (raw bytes) | `MaxBlobBody` = 25 MiB + 29 | 26,214,429 |
 
 ```
 MaxGrantBody(chain_bytes, links) = (chain_bytes × 4/3 + links × 64 + 64 KiB + 1,136) × 4/3 + 4 KiB
@@ -991,3 +1030,22 @@ A device uploads each new encryption public key before it appends the rotate lin
 `GET /v1/keys/{hash}` answers `KeyAnswer` for an uploaded key whose hash is the current encryption key hash of an active device of the caller's account. Any other hash, such as a retired key or one no rotate link names yet, is `not_found`. The caller checks the hash of the bytes it received (section 10.6).
 
 An uploaded key that no rotate link names is deleted 24 hours after its latest upload. A named key that is no longer the current key of an active device is deleted within the hour. Both endpoints are rate limited per device (`rate_limited` with `retry_after`).
+
+### 14.14 Blobs
+
+A blob is the ciphertext of one file (section 7). Its ID is 16 random bytes as 32 lowercase hex characters, like the IDs of section 14.2. A blob is visible to the active devices of the account that uploaded it; to anyone else it is `not_found`.
+
+`POST /v1/blobs` uploads one blob. The body is the ciphertext as `application/octet-stream`, with a required `Content-Length`; without one the answer is `bad_request`. The relay checks the declared length before it reads the body:
+
+- above the account's file size limit plus 29 bytes, or above `MaxBlobBody`: `too_large`;
+- the account's uploaded bytes this UTC calendar month, or its unexpired blob bytes, would pass their quota: `limit_reached`. Each upload counts at least 65,536 bytes toward both;
+- the device or account has its most transfers running, or the device its most uploads for now: `rate_limited` with `retry_after`;
+- no blob store is configured, or the relay's storage is full: `unavailable`.
+
+A body shorter than declared stores nothing. A stored blob answers 201 with `BlobCreated`: its ID and when it expires, 24 hours after the upload.
+
+`GET /v1/blobs/{id}` answers the ciphertext with its `Content-Length`. Each download counts toward the device's delivered-byte budget before it starts (`rate_limited`). A blob can be downloaded 3 times; after that, after it expires and after it is deleted, it is `not_found`. The client reads at most the length its reference allows (section 10.11).
+
+`DELETE /v1/blobs/{id}` deletes a blob and answers 204.
+
+Each transfer has 10 minutes, and one that moves less than 16 KiB in a 30-second window is cut off.

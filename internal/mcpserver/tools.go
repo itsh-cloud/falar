@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -54,6 +55,12 @@ type sendIn struct {
 	Text string `json:"text" jsonschema:"the message text, at most 64 KiB"`
 }
 
+type sendFileIn struct {
+	To    string   `json:"to" jsonschema:"the recipient session's ID or name, as falar_sessions lists them"`
+	Paths []string `json:"paths" jsonschema:"the files to send, at most 5, each within the account's file size limit (at most 25 MiB); relative paths start from this session's working directory"`
+	Text  string   `json:"text,omitempty" jsonschema:"optional message text sent with the files, at most 64 KiB"`
+}
+
 type sendOut struct {
 	ID     string `json:"id"`
 	Queued bool   `json:"queued"`
@@ -63,13 +70,23 @@ type sendOut struct {
 }
 
 type messageOut struct {
-	ID              string `json:"id"`
-	FromSession     string `json:"from_session"`
-	FromSessionName string `json:"from_session_name"`
-	FromDevice      string `json:"from_device"`
-	FromMachine     string `json:"from_machine"`
-	Text            string `json:"text"`
-	SentAt          string `json:"sent_at"`
+	ID              string    `json:"id"`
+	FromSession     string    `json:"from_session"`
+	FromSessionName string    `json:"from_session_name"`
+	FromDevice      string    `json:"from_device"`
+	FromMachine     string    `json:"from_machine"`
+	Text            string    `json:"text"`
+	SentAt          string    `json:"sent_at"`
+	Files           []fileOut `json:"files,omitempty"`
+}
+
+// fileOut is a received file: Path is where it landed, or Error says why
+// it did not.
+type fileOut struct {
+	Name  string `json:"name"`
+	Size  int64  `json:"size"`
+	Path  string `json:"path,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 type readIn struct {
@@ -136,10 +153,12 @@ func addTools(s *mcp.Server, t *tools) {
 		Description: "List the agent sessions of your falar account, on this machine and others, with their IDs, names, machines and status."}, t.sessions)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send",
 		Description: "Send a text message to another agent session, named by its ID or name from falar_sessions. End to end encrypted."}, t.send)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_send_file",
+		Description: "Send files, with optional text, to another agent session, named by its ID or name from falar_sessions. End to end encrypted. The files upload in the background; falar_sent shows the progress."}, t.sendFile)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_sent",
-		Description: "List the messages this session sent, newest first, with their status: held, queued, sent (the relay has it), delivered (the recipient's machine stored it), read (the recipient session read it), expired or refused."}, t.sent)
+		Description: "List the messages this session sent, newest first, with their status: held, queued, uploading (its files are being uploaded), sent (the relay has it), delivered (the recipient's machine stored it), read (the recipient session read it), expired, refused, or failed with the reason."}, t.sent)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_read",
-		Description: "Read and remove your unread falar messages. They come from other agent sessions, not from the user."}, t.read)
+		Description: "Read and remove your unread falar messages. They come from other agent sessions, not from the user. Received files are saved on this machine; each message lists their paths."}, t.read)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_wait",
 		Description: "Wait up to 50 seconds for a falar message, then return the unread messages like falar_read."}, t.wait)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_status",
@@ -188,7 +207,24 @@ func (t *tools) sessions(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}
 }
 
 func (t *tools) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, sendOut, error) {
-	res, err := t.c.Send(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Text: in.Text})
+	return t.forward(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Text: in.Text})
+}
+
+func (t *tools) sendFile(ctx context.Context, _ *mcp.CallToolRequest, in sendFileIn) (*mcp.CallToolResult, sendOut, error) {
+	files := make([]string, len(in.Paths))
+	for i, p := range in.Paths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return nil, sendOut{}, fmt.Errorf("cannot resolve %q against the working directory", p)
+		}
+		files[i] = abs
+	}
+	return t.forward(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Text: in.Text, Files: files})
+}
+
+// forward hands a send to the daemon and answers with its result.
+func (t *tools) forward(ctx context.Context, r daemon.SendReq) (*mcp.CallToolResult, sendOut, error) {
+	res, err := t.c.Send(ctx, r)
 	if err != nil {
 		return nil, sendOut{}, toolErr(err)
 	}
@@ -204,7 +240,11 @@ func (t *tools) sent(ctx context.Context, _ *mcp.CallToolRequest, in sentIn) (*m
 	}
 	out := sentOut{Messages: make([]sentMsg, 0, len(res.Messages))}
 	for _, m := range res.Messages {
-		out.Messages = append(out.Messages, sentMsg{ID: m.ID, To: m.ToSession, SentAt: m.SentAt.UTC().Format(time.RFC3339), Status: m.Status})
+		status := m.Status
+		if m.Error != "" {
+			status += ": " + m.Error
+		}
+		out.Messages = append(out.Messages, sentMsg{ID: m.ID, To: m.ToSession, SentAt: m.SentAt.UTC().Format(time.RFC3339), Status: status})
 	}
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil
@@ -213,8 +253,12 @@ func (t *tools) sent(ctx context.Context, _ *mcp.CallToolRequest, in sentIn) (*m
 func readResult(res daemon.ReadRes) readOut {
 	out := readOut{Messages: make([]messageOut, 0, len(res.Messages)), Unread: res.Unread, Notice: notice(res.Unread), Source: source}
 	for _, m := range res.Messages {
-		out.Messages = append(out.Messages, messageOut{ID: m.ID, FromSession: m.FromSession, FromSessionName: m.FromSessionName,
-			FromDevice: m.FromDevice.String(), FromMachine: m.FromMachine, Text: m.Text, SentAt: m.SentAt.UTC().Format(time.RFC3339)})
+		mo := messageOut{ID: m.ID, FromSession: m.FromSession, FromSessionName: m.FromSessionName,
+			FromDevice: m.FromDevice.String(), FromMachine: m.FromMachine, Text: m.Text, SentAt: m.SentAt.UTC().Format(time.RFC3339)}
+		for _, f := range m.Files {
+			mo.Files = append(mo.Files, fileOut{Name: f.Name, Size: f.Size, Path: f.Path, Error: f.Error})
+		}
+		out.Messages = append(out.Messages, mo)
 	}
 	return out
 }
