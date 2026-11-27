@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +25,10 @@ const harnessTimeout = 60 * time.Second
 // runFunc runs a command and returns its combined output.
 type runFunc func(ctx context.Context, name string, args ...string) ([]byte, error)
 
+// outputFunc runs a command and returns its standard output and standard
+// error apart.
+type outputFunc func(ctx context.Context, name string, args ...string) (stdout, stderr []byte, err error)
+
 // setupOpts is what falar setup works with.
 type setupOpts struct {
 	Remove  bool
@@ -36,6 +42,12 @@ type setupOpts struct {
 	LookPath func(string) (string, error)
 	// Restart stops a running daemon and starts this version's.
 	Restart func(context.Context) error
+	// Settings is Claude Code's user settings file, "" when unknown;
+	// Terminal opens the controlling terminal to ask about it.
+	Settings string
+	Terminal func() (terminal, error)
+	// Output runs the commands whose standard output is read.
+	Output outputFunc
 }
 
 func (o setupOpts) printf(format string, args ...any) {
@@ -52,10 +64,72 @@ type setupHarness struct {
 	add, install, uninstall []string
 	update                  [][]string
 	note                    func(o setupOpts) string
+	// listed finds the marketplace named falar in the output of
+	// listMarketplaces; nil when there is none.
+	listed func(out []byte) (*marketplace, error)
 }
 
-// removeMarketplace removes falar's marketplace, in both harnesses.
-var removeMarketplace = []string{"plugin", "marketplace", "remove", "falar"}
+// removeMarketplace removes falar's marketplace, in both harnesses;
+// listMarketplaces lists the harness's marketplaces.
+var (
+	removeMarketplace = []string{"plugin", "marketplace", "remove", "falar"}
+	listMarketplaces  = []string{"plugin", "marketplace", "list", "--json"}
+)
+
+// marketplace is a harness's marketplace named falar: falar's own when it
+// is a local directory at falar's tree. source says where it is from.
+type marketplace struct {
+	local        bool
+	path, source string
+}
+
+// foreign reports where a marketplace that is not falar's at dir is from.
+func (m *marketplace) foreign(dir string) (string, bool) {
+	if m == nil || (m.local && resolved(m.path) == resolved(dir)) {
+		return "", false
+	}
+	return cmp.Or(m.source, "another source"), true
+}
+
+// resolved is path past any links, as a harness may list it, or cleaned
+// when it cannot be resolved.
+func resolved(path string) string {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p
+	}
+	return filepath.Clean(path)
+}
+
+func claudeMarketplace(out []byte) (*marketplace, error) {
+	var list []struct{ Name, Source, Path, Repo string }
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, err
+	}
+	for _, m := range list {
+		if m.Name == "falar" {
+			return &marketplace{local: m.Source == "directory", path: m.Path, source: cmp.Or(m.Path, m.Repo)}, nil
+		}
+	}
+	return nil, nil
+}
+
+func codexMarketplace(out []byte) (*marketplace, error) {
+	var list struct {
+		Marketplaces []struct {
+			Name   string
+			Source struct{ SourceType, Source string } `json:"marketplaceSource"`
+		}
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, err
+	}
+	for _, m := range list.Marketplaces {
+		if m.Name == "falar" {
+			return &marketplace{local: m.Source.SourceType == "local", path: m.Source.Source, source: m.Source.Source}, nil
+		}
+	}
+	return nil, nil
+}
 
 var setupHarnesses = []setupHarness{
 	{
@@ -65,6 +139,7 @@ var setupHarnesses = []setupHarness{
 		update:    [][]string{{"plugin", "marketplace", "update", "falar"}, {"plugin", "update", "falar@falar"}},
 		uninstall: []string{"plugin", "uninstall", "falar@falar"},
 		note:      func(setupOpts) string { return "Restart running Claude Code sessions to load the falar plugin.\n" },
+		listed:    claudeMarketplace,
 	},
 	{
 		h: integrations.Codex, name: "Codex", bin: "codex",
@@ -73,6 +148,7 @@ var setupHarnesses = []setupHarness{
 		update:    [][]string{{"plugin", "add", "falar@falar", "--json"}},
 		uninstall: []string{"plugin", "remove", "falar@falar"},
 		note:      codexNote,
+		listed:    codexMarketplace,
 	},
 }
 
@@ -99,7 +175,7 @@ func (c *CLI) setupCmd(ctx context.Context, args []string) error {
 	case len(args) > 0:
 		return usagef("setup takes only --remove")
 	}
-	if c.Executable == nil || c.LookPath == nil || c.RunCommand == nil {
+	if c.Executable == nil || c.LookPath == nil || c.RunCommand == nil || c.CommandOutput == nil {
 		return errors.New("setup is not available")
 	}
 	exe, err := c.Executable()
@@ -112,7 +188,8 @@ func (c *CLI) setupCmd(ctx context.Context, args []string) error {
 		return fmt.Errorf("the path of the falar binary, %q, contains \"=\", which the hook commands cannot hold; move the binary to a path without one and run falar setup again", escape(exe))
 	}
 	o := setupOpts{Remove: remove, Data: c.Dirs.Data, Falar: exe, Version: Version, Shell: c.Getenv("SHELL"), Out: c.Out,
-		LookPath: c.LookPath, Restart: c.restartDaemon}
+		LookPath: c.LookPath, Restart: c.restartDaemon, Settings: claudeSettingsPath(c.Getenv), Terminal: c.terminal,
+		Output: c.CommandOutput}
 	if runtime.GOOS == "linux" {
 		o.Env = map[string]string{}
 		for _, k := range integrations.EnvNames {
@@ -148,8 +225,9 @@ func (c *CLI) restartDaemon(ctx context.Context) error {
 }
 
 // setup installs, updates or removes the falar plugin of each harness it
-// finds. It changes harness state only through the harness's own plugin
-// commands.
+// finds. It changes harness state through the harness's own plugin
+// commands, and in Claude Code's settings only the allow rules for
+// falar's read tools.
 func setup(ctx context.Context, o setupOpts, run runFunc) error {
 	var failed []string
 	for _, sh := range setupHarnesses {
@@ -158,17 +236,24 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 			continue
 		}
 		var err error
+		ours := false
 		if o.Remove {
 			err = sh.remove(ctx, o, run)
 		} else {
-			err = sh.setup(ctx, o, run)
+			ours, err = sh.setup(ctx, o, run)
 		}
-		if err != nil {
+		switch {
+		case err != nil:
 			o.printf("%s: %s\n", sh.name, err)
 			failed = append(failed, sh.name)
+		case sh.h == integrations.ClaudeCode && ours:
+			offerAllowRules(ctx, o)
 		}
 	}
 	if o.Remove {
+		// Taking the rules out only narrows what Claude Code allows, so it
+		// needs neither the plugin's removal nor Claude Code.
+		removeAllowRules(o)
 		return setupFailed(failed)
 	}
 	mcp, err := integrations.MCPConfig(o.Falar, o.Env)
@@ -203,53 +288,89 @@ func (sh setupHarness) stamp(o setupOpts) string {
 // the stamp or the tree on disk does not match the rendered tree. The
 // stamp is written only once every command succeeded, so a failed or
 // interrupted update runs again next time. A failed first install leaves
-// nothing behind.
-func (sh setupHarness) setup(ctx context.Context, o setupOpts, run runFunc) error {
+// nothing behind. ours reports that the harness lists falar's
+// marketplace, or setup just added it.
+func (sh setupHarness) setup(ctx context.Context, o setupOpts, run runFunc) (ours bool, err error) {
 	if sh.h == integrations.Codex {
 		checkShell(ctx, o, run)
 	}
 	dir, stamp := sh.dir(o), sh.stamp(o)
 	tree, err := integrations.Render(sh.h, o.Falar, o.Env, o.Version)
 	if err != nil {
-		return err
+		return false, err
 	}
 	sum := integrations.Sum(tree)
+	if ours, err = sh.checkMarketplace(ctx, o); err != nil {
+		return false, err
+	}
 	_, statErr := os.Stat(dir)
 	switch old, _ := os.ReadFile(stamp); {
 	case statErr == nil && string(old) == sum && treeMatches(dir, tree):
 		o.printf("%s: the falar plugin is up to date.\n", sh.name)
-		return nil
+		return ours, nil
 	case statErr == nil:
 		if err := writeTree(dir, tree); err != nil {
-			return err
+			return false, err
 		}
 		for _, args := range sh.update {
 			if err := sh.run(ctx, run, args...); err != nil {
-				return err
+				return false, err
 			}
 		}
 		o.printf("%s: updated the falar plugin.\n", sh.name)
 	case errors.Is(statErr, fs.ErrNotExist):
 		if err := writeTree(dir, tree); err != nil {
-			return err
+			return false, err
 		}
 		if err := sh.run(ctx, run, append(sh.add, dir)...); err != nil {
 			sh.rollback(o, nil)
-			return err
+			return false, err
 		}
 		if err := sh.run(ctx, run, sh.install...); err != nil {
 			sh.rollback(o, run)
-			return err
+			return false, err
 		}
 		o.printf("%s: installed the falar plugin.\n", sh.name)
+		ours = true
 	default:
-		return statErr
+		return false, statErr
 	}
 	if err := os.WriteFile(stamp, []byte(sum), 0o644); err != nil {
-		return err
+		return false, err
 	}
 	_, _ = io.WriteString(o.Out, sh.note(o))
-	return nil
+	return ours, nil
+}
+
+// findMarketplace lists the harness's marketplaces and returns the one
+// named falar, or nil.
+func (sh setupHarness) findMarketplace(ctx context.Context, o setupOpts) (*marketplace, error) {
+	ctx, cancel := context.WithTimeout(ctx, harnessTimeout)
+	defer cancel()
+	// A warning on standard error would not decode.
+	out, stderr, err := o.Output(ctx, sh.bin, listMarketplaces...)
+	if err != nil {
+		return nil, sh.failed(listMarketplaces, err, append(stderr, out...))
+	}
+	m, err := sh.listed(out)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s printed no marketplace list: %v", sh.bin, strings.Join(listMarketplaces, " "), err)
+	}
+	return m, nil
+}
+
+// checkMarketplace refuses to add, update or keep falar's marketplace while
+// another one holds its name: Claude Code would replace that one without
+// a word. listed reports that falar's own marketplace is listed.
+func (sh setupHarness) checkMarketplace(ctx context.Context, o setupOpts) (listed bool, err error) {
+	m, err := sh.findMarketplace(ctx, o)
+	if err != nil {
+		return false, err
+	}
+	if src, ok := m.foreign(sh.dir(o)); ok {
+		return false, fmt.Errorf(`a plugin marketplace named "falar" is already configured from %s; remove it with "%s plugin marketplace remove falar" and run falar setup again`, escape(src), sh.bin)
+	}
+	return m != nil, nil
 }
 
 // rollbackTimeout bounds removing a marketplace after a failed install.
@@ -276,14 +397,22 @@ func (sh setupHarness) remove(ctx context.Context, o setupOpts, run runFunc) err
 		o.printf("%s: no falar plugin to remove.\n", sh.name)
 		return nil
 	}
+	m, err := sh.findMarketplace(ctx, o)
+	if err != nil {
+		return err
+	}
+	if src, ok := m.foreign(dir); ok {
+		if err := sh.removeTree(o); err != nil {
+			return err
+		}
+		o.printf("%s: left the plugin marketplace named \"falar\" from %s in place; it is not falar's.\n", sh.name, escape(src))
+		return nil
+	}
 	uninstallErr := sh.run(ctx, run, sh.uninstall...)
 	if err := sh.run(ctx, run, removeMarketplace...); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
-	if err := os.Remove(sh.stamp(o)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := sh.removeTree(o); err != nil {
 		return err
 	}
 	if uninstallErr != nil {
@@ -293,15 +422,29 @@ func (sh setupHarness) remove(ctx context.Context, o setupOpts, run runFunc) err
 	return nil
 }
 
+// removeTree deletes falar's tree and its stamp.
+func (sh setupHarness) removeTree(o setupOpts) error {
+	if err := os.RemoveAll(sh.dir(o)); err != nil {
+		return err
+	}
+	if err := os.Remove(sh.stamp(o)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // run runs one harness command; a failure carries the command's output.
 func (sh setupHarness) run(ctx context.Context, run runFunc, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, harnessTimeout)
 	defer cancel()
-	out, err := run(ctx, sh.bin, args...)
-	if err != nil {
-		return fmt.Errorf("%s %s failed: %v\n%s", sh.bin, strings.Join(args, " "), err, escape(strings.TrimSpace(string(out))))
+	if out, err := run(ctx, sh.bin, args...); err != nil {
+		return sh.failed(args, err, out)
 	}
 	return nil
+}
+
+func (sh setupHarness) failed(args []string, err error, out []byte) error {
+	return fmt.Errorf("%s %s failed: %v\n%s", sh.bin, strings.Join(args, " "), err, escape(strings.TrimSpace(string(out))))
 }
 
 // checkShell warns when Codex's hooks may not run as written: Codex runs
@@ -385,4 +528,15 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = time.Second
 	return cmd.CombinedOutput()
+}
+
+// commandOutput runs a harness command as runCommand does, keeping its
+// standard error apart.
+func commandOutput(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	return out, stderr.Bytes(), err
 }

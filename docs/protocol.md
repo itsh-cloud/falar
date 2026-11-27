@@ -1135,6 +1135,8 @@ followed by one line per message:
 falar: N unread message(s) from other agent sessions. Read them with the falar_read tool.
 ```
 
+A UserPromptSubmit that directly follows a SessionStart, with no other hook of the session between them, does not repeat a count line that SessionStart gave; headers not shown yet still show there.
+
 Codex's handlers for SessionStart, UserPromptSubmit and PostToolUse set `additionalContextLimit` to 0, so Codex never moves hook context into a file. During a stop (section 10.4) hooks add nothing and never block, and `read` returns no messages.
 
 ### 15.5 Turns and wakes
@@ -1189,13 +1191,17 @@ Directories are mode 0755 and files 0644; nothing in them is secret. `.mcp.json`
 
 with each value quoted for a POSIX shell. Setup refuses a binary path that contains `=`, which `/usr/bin/env` would take for a variable. The three variables hold the values setup resolved, empty where unset, so the hooks and `falar mcp` find the same directories; `.mcp.json` sets them too. On macOS, which keeps falar's directories under `~/Library/Application Support`, neither sets them and the hook command starts at the binary. The plugin's version is falar's version, a `+` and the first 12 hex digits of a SHA-256 over the rendered tree, so the harness sees any change as an update.
 
-Setup changes harness state only through the harnesses' own plugin commands, and never edits their configuration files or security settings:
+Apart from the allow rules below, setup changes harness state only through the harnesses' own plugin commands, and never edits their configuration files or security settings:
 
 | | Claude Code | Codex |
 |---|---|---|
-| First install | `claude plugin marketplace add <dir>`, `claude plugin install falar@falar --json -y` | `codex plugin marketplace add <dir>`, `codex plugin add falar@falar --json` |
-| After a change | `claude plugin marketplace update falar`, `claude plugin update falar@falar` | `codex plugin add falar@falar --json` |
-| `falar setup --remove` | `claude plugin uninstall falar@falar`, `claude plugin marketplace remove falar` | `codex plugin remove falar@falar`, `codex plugin marketplace remove falar` |
+| First install | `claude plugin marketplace list --json`, `claude plugin marketplace add <dir>`, `claude plugin install falar@falar --json -y` | `codex plugin marketplace list --json`, `codex plugin marketplace add <dir>`, `codex plugin add falar@falar --json` |
+| After a change | `claude plugin marketplace list --json`, `claude plugin marketplace update falar`, `claude plugin update falar@falar` | `codex plugin marketplace list --json`, `codex plugin add falar@falar --json` |
+| `falar setup --remove` | `claude plugin marketplace list --json`, `claude plugin uninstall falar@falar`, `claude plugin marketplace remove falar` | `codex plugin marketplace list --json`, `codex plugin remove falar@falar`, `codex plugin marketplace remove falar` |
+
+Setup also runs the list on a run that finds the plugin up to date, and reads only the list's standard output. The list finds the marketplace named `falar`. It is falar's when it is a local directory at falar's tree, with both paths compared past any links: Claude Code lists it with `source` `directory` and its `path`, Codex with `marketplaceSource.sourceType` `local` and `marketplaceSource.source`. While another marketplace holds the name, setup runs no further command for that harness, since Claude Code would replace that marketplace without a word and both harnesses' `marketplace remove falar` would remove it. An install, update or up-to-date run then fails, naming where that marketplace is from and the command that removes it, and leaves no new tree. `--remove` deletes only falar's tree and its stamp and leaves that marketplace in place. A list that fails or prints no marketplace list fails that harness's setup.
+
+Claude Code's auto mode can block falar's tools, and a plugin cannot ship permission rules. Setup offers allow rules for the read tools only: `mcp__plugin_falar_falar__falar_read`, `__falar_wait`, `__falar_sessions`, `__falar_status` and `__falar_sent`. `falar_send`, `falar_send_file` and `falar_rename` stay under Claude Code's own review. Once Claude Code's plugin is installed, or updated or up to date with falar's marketplace listed, setup reads Claude Code's user settings, `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json` when `CLAUDE_CONFIG_DIR` is unset or empty; with a relative `CLAUDE_CONFIG_DIR` it leaves the rules alone. It does nothing when `permissions.allow` already holds all five rules, `mcp__plugin_falar_falar__*` or `mcp__plugin_falar_falar`, or when `permissions.deny` or `permissions.ask` holds `mcp__plugin_falar_falar` or any rule that starts with `mcp__plugin_falar_falar__`. Otherwise it asks on the controlling terminal, never on standard input, whether to add the missing rules, naming their tools. After a `y` it reads the file again and repeats those checks, so a rule added or a link made while the question waited counts. Without a terminal it changes nothing and says to run setup in a terminal; on any other answer than `y`, or when the file is not a JSON object, it changes nothing and prints the rules to add. The edit keeps the order of the keys and every other value, writes two-space indentation and replaces the file atomically; through a link it edits the file the link points to. A new file is mode 0600 and an existing one keeps its mode. `--remove` takes exactly the five rules out of `permissions.allow` again, never a blanket rule, and without asking. It does so on every run, also when `claude` is not on the `PATH` or its removal failed, since that only narrows what Claude Code allows.
 
 Each command has 60 seconds. A failed first install removes what it added, so the next run tries again. `integrations/<harness>.sum` records the sum of the tree once every command for it succeeded, and until it matches, each run updates again; `--remove` acts only on a marketplace setup wrote, and keeps the tree when the marketplace could not be removed. Codex runs hooks with the user's login shell as `$SHELL -lc`, so setup warns when that shell is not bash, zsh, dash or sh, or when `$SHELL -lc true` prints anything. For other MCP clients setup prints the server entry to add. It then restarts the daemon, so the running one is the version that wrote the plugins.
 
@@ -1204,6 +1210,7 @@ Each command has 60 seconds. A failed first install removes what it added, so th
 - The line format of Claude Code's inbox socket is not documented (Claude Code peer protocol 1), so the Claude Code wake may stop working with a Claude Code update. Claude Code may also hold or refuse the notice under its `crossSessionInbound` setting.
 - Codex runs hooks only after the user reviews them, and asks again after each falar update. Codex starts its SessionStart hook at the first prompt of a session.
 - In Codex, `/clear`, `/new` and `/resume` start another thread and so give a new falar session. The old thread stays loaded for up to 60 seconds.
+- The question before setup adds allow rules (section 15.7) asks the person at the terminal and is no barrier to code running as the same user, which can give itself a terminal or edit Claude Code's settings file directly.
 - Sessions in bypass mode are not woken unless `wake_bypass_sessions` is set.
 - The bypass rule uses the permission mode of the session's last hook, so a mode changed while the session is idle counts only from its next hook.
 - Turns started by other automation, such as scheduled tasks or the harness's own cross-session messages, reset the wake budget as a user prompt does.

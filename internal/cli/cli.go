@@ -83,8 +83,10 @@ type CLI struct {
 	// Executable returns the resolved path of the falar binary.
 	Executable func() (string, error)
 	LookPath   func(string) (string, error)
-	// RunCommand runs a harness command and returns its combined output.
-	RunCommand runFunc
+	// RunCommand runs a harness command and returns its combined output;
+	// CommandOutput returns its standard output and error apart.
+	RunCommand    runFunc
+	CommandOutput outputFunc
 
 	in *bufio.Reader
 }
@@ -143,8 +145,9 @@ func Main() int {
 			}
 			return filepath.EvalSymlinks(exe)
 		},
-		LookPath:   exec.LookPath,
-		RunCommand: runCommand,
+		LookPath:      exec.LookPath,
+		RunCommand:    runCommand,
+		CommandOutput: commandOutput,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

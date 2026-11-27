@@ -271,6 +271,7 @@ func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (
 	}
 	if h.rec != nil {
 		c.RunCommand = h.rec.run
+		c.CommandOutput = h.rec.output
 	}
 	code := c.Run(ctx, args)
 	return code, out.String()
