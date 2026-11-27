@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -78,5 +81,103 @@ func TestDialStartsDaemon(t *testing.T) {
 	t.Cleanup(func() { startWait = 5 * time.Second })
 	if _, err := Dial(quiet, true); !errors.Is(err, ErrNoDaemon) {
 		t.Fatalf("dial without a daemon: %v", err)
+	}
+}
+
+func TestDialRunningStartsNothing(t *testing.T) {
+	d := paths.Dirs{Runtime: t.TempDir()}
+	var starts atomic.Int64
+	startDaemon = func() error { starts.Add(1); return nil }
+	t.Cleanup(func() { startDaemon = startDetached })
+	if _, err := DialRunning(d); !errors.Is(err, ErrNoDaemon) || starts.Load() != 0 {
+		t.Fatalf("dial without a daemon: %v, %d starts", err, starts.Load())
+	}
+	serveFake(t, d.DaemonSocket())
+	c, err := DialRunning(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := c.Status(context.Background()); err != nil || st.DeviceName != "alpha" || starts.Load() != 0 {
+		t.Fatalf("status %+v %v, %d starts", st, err, starts.Load())
+	}
+}
+
+func TestDialWithinDeadline(t *testing.T) {
+	d := paths.Dirs{Runtime: t.TempDir()}
+	var starts atomic.Int64
+	startDaemon = func() error { starts.Add(1); return nil }
+	t.Cleanup(func() { startDaemon = startDetached })
+	begin := time.Now()
+	if _, err := DialWithin(d, begin.Add(400*time.Millisecond)); !errors.Is(err, ErrNoDaemon) {
+		t.Fatalf("dial: %v", err)
+	}
+	if took := time.Since(begin); took > time.Second || starts.Load() != 1 {
+		t.Fatalf("took %v, %d starts", took, starts.Load())
+	}
+}
+
+func TestDaemonStartEnv(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "env")
+	script := filepath.Join(dir, "falar")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nenv > '"+out+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable = func() (string, error) { return script, nil }
+	t.Cleanup(func() { executable = os.Executable })
+	t.Setenv("CLAUDE_CODE_MESSAGING_TOKEN", "secret-token")
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/s.sock")
+	t.Setenv("FALAR_TRANSPORT", "poll")
+	startWait = 2 * time.Second
+	t.Cleanup(func() { startWait = 5 * time.Second })
+
+	if _, err := Dial(paths.Dirs{Runtime: dir}, false); !errors.Is(err, ErrNoDaemon) {
+		t.Fatalf("dial: %v", err)
+	}
+	env, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("the daemon did not start: %v", err)
+	}
+	lines := strings.Split(string(env), "\n")
+	if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "CLAUDE_CODE_") }) ||
+		!slices.Contains(lines, "FALAR_TRANSPORT=poll") || !slices.Contains(lines, "HOME="+os.Getenv("HOME")) {
+		t.Fatalf("daemon environment:\n%s", env)
+	}
+}
+
+func TestDialRefusesOtherUID(t *testing.T) {
+	d := paths.Dirs{Runtime: t.TempDir()}
+	serveFake(t, d.DaemonSocket())
+	serveFake(t, d.AdminSocket())
+	var starts atomic.Int64
+	startDaemon = func() error { starts.Add(1); return nil }
+	t.Cleanup(func() { startDaemon = startDetached })
+	c, err := Dial(d, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peerUID = func(net.Conn) (int, error) { return os.Getuid() + 1, nil }
+	t.Cleanup(func() { peerUID = daemon.PeerUID })
+	for name, dial := range map[string]func() (*Client, error){
+		"Dial":        func() (*Client, error) { return Dial(d, false) },
+		"Dial admin":  func() (*Client, error) { return Dial(d, true) },
+		"DialRunning": func() (*Client, error) { return DialRunning(d) },
+		"DialWithin":  func() (*Client, error) { return DialWithin(d, time.Now().Add(time.Second)) },
+	} {
+		if _, err := dial(); !errors.Is(err, ErrOtherUser) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := Shutdown(context.Background(), d); !errors.Is(err, ErrOtherUser) {
+		t.Errorf("Shutdown: %v", err)
+	}
+	if starts.Load() != 0 {
+		t.Errorf("%d starts", starts.Load())
+	}
+	// A client dialled before checks each new connection again.
+	c.hc.CloseIdleConnections()
+	if _, err := c.Status(context.Background()); !errors.Is(err, ErrOtherUser) {
+		t.Errorf("status over a new connection: %v", err)
 	}
 }

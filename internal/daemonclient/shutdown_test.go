@@ -14,6 +14,7 @@ import (
 
 func TestShutdownStopsDaemonNotSetUp(t *testing.T) {
 	base := t.TempDir()
+	t.Chdir(base) // daemon.Run changes the working directory to its data dir
 	d := paths.Dirs{Data: filepath.Join(base, "d"), Config: filepath.Join(base, "c"), Runtime: filepath.Join(base, "r")}
 	for _, dir := range []string{d.Data, d.Config, d.Runtime} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -25,7 +26,7 @@ func TestShutdownStopsDaemonNotSetUp(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run(ctx, d) }()
 	deadline := time.Now().Add(10 * time.Second)
-	for !answers(d.AdminSocket()) {
+	for probe(d.AdminSocket(), time.Now().Add(time.Second)) != nil {
 		if time.Now().After(deadline) {
 			t.Fatal("the daemon did not come up")
 		}

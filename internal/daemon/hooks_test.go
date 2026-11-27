@@ -1,0 +1,541 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/relay"
+	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/filecrypt"
+)
+
+// noFetch keeps received files pending: the daemon waits for disk space.
+func noFetch(c *config) { c.freeSpace = func(string) (uint64, error) { return 0, nil } }
+
+var sentAt = time.Date(2026, 11, 26, 9, 30, 0, 0, time.UTC)
+
+// deliverIn stores a message to session to from session from of device dev
+// and checks for a wake, as a delivery does, and returns its ID.
+func (n *node) deliverIn(to, from string, dev devicekey.ID, text string, refs ...filecrypt.Ref) string {
+	n.t.Helper()
+	id := randomHex(16)
+	if ok, err := n.d.store.StoreIn(store.Incoming{ID: id, ToSession: to, FromSession: from, FromDevice: dev,
+		SentAt: sentAt, ReceivedAt: n.d.nowSecond(), Text: text, Refs: refs}); err != nil || !ok {
+		n.t.Fatalf("store a message: %v %v", ok, err)
+	}
+	n.d.notifyArrival()
+	n.d.checkWake(to)
+	return id
+}
+
+// landAll lands every pending file of session.
+func (n *node) landAll(session string) {
+	n.t.Helper()
+	ps, err := n.d.store.PendingFiles(time.Now().Add(1000 * time.Hour))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	for _, p := range ps {
+		if p.ToSession != session {
+			continue
+		}
+		if err, cerr := n.d.store.LandFile(p.Row, p.Idx, p.Ref.Name, "/landed/"+p.Ref.Name); err != nil || cerr != nil {
+			n.t.Fatal(err, cerr)
+		}
+	}
+	n.d.notifyArrival()
+	n.d.checkWake(session)
+}
+
+func (n *node) answer(e HookEvent) HookAnswer {
+	n.t.Helper()
+	if e.Workdir == "" {
+		e.Workdir = "/home/x/proj"
+	}
+	a, err := n.d.hookEvent(bg, e)
+	if err != nil {
+		n.t.Fatalf("hook %+v: %v", e, err)
+	}
+	return a
+}
+
+// testSession is one harness session of a test, sending its hooks.
+type testSession struct {
+	n       *node
+	harness string
+	pid     int
+	id      string
+	falar   string
+}
+
+var nextHookPID atomic.Int64
+
+func newClaude(n *node) *testSession {
+	n.t.Helper()
+	h := &testSession{n: n, harness: api.HarnessClaudeCode, pid: int(20000 + nextHookPID.Add(1)), id: randomHex(8)}
+	h.falar = n.hook(claudeStart(h.pid, h.id, "startup")).ID
+	return h
+}
+
+func newCodex(n *node, thread string) *testSession {
+	n.t.Helper()
+	h := &testSession{n: n, harness: api.HarnessCodex, pid: 6000, id: thread}
+	start := codexEvent(HookSessionStart, thread)
+	start.Source = "startup"
+	h.falar = n.hook(start).ID
+	return h
+}
+
+func (h *testSession) event(event string) HookEvent {
+	return HookEvent{Event: event, Harness: h.harness, HarnessPID: h.pid, HarnessSessionID: h.id, PermissionMode: "default"}
+}
+
+func (h *testSession) send(event string) HookAnswer {
+	h.n.t.Helper()
+	return h.n.answer(h.event(event))
+}
+
+func (h *testSession) sendWith(event string, edit func(*HookEvent)) HookAnswer {
+	h.n.t.Helper()
+	e := h.event(event)
+	edit(&e)
+	return h.n.answer(e)
+}
+
+func (h *testSession) turn() turn {
+	h.n.d.turnMu.Lock()
+	defer h.n.d.turnMu.Unlock()
+	return *h.n.d.turnOf(h.falar)
+}
+
+func headerLine(id, session, machine, name string, bytes int, files int) string {
+	l := fmt.Sprintf("- message %s from session %s on %q", id, session, machine)
+	if name != "" {
+		l += fmt.Sprintf(" (listed as %q)", name)
+	}
+	l += fmt.Sprintf(", sent %s, %d bytes", sentAt.Format(time.RFC3339), bytes)
+	if files > 0 {
+		l += fmt.Sprintf(", %d files", files)
+	}
+	return l
+}
+
+func TestHeadersOnce(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	id1 := a.deliverIn(h.falar, "s-b1", b.id, "hello")
+	id2 := a.deliverIn(h.falar, "s-b2", b.id, "second message")
+	want := headerIntro + "\n" + headerLine(id1, "s-b1", "beta", "", 5, 0) + "\n" + headerLine(id2, "s-b2", "beta", "", 14, 0)
+	if got := h.send(HookUserPromptSubmit).Context; got != want {
+		t.Fatalf("context\n%s\nwant\n%s", got, want)
+	}
+	if got := h.send(HookPostToolUse).Context; got != "" {
+		t.Fatalf("the same turn got %q", got)
+	}
+	h.send(HookStop)
+	if got, want := h.send(HookUserPromptSubmit).Context, fmt.Sprintf(countLine, 2); got != want {
+		t.Fatalf("next turn %q, want %q", got, want)
+	}
+	if got := h.send(HookPostToolUse).Context; got != "" {
+		t.Fatalf("the count line came twice in a turn: %q", got)
+	}
+	if n := a.unread(h.falar); n != 2 {
+		t.Fatalf("unread %d, want 2", n)
+	}
+}
+
+func TestHeadersNewOnly(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	a.deliverIn(h.falar, "s-b", b.id, "one")
+	a.deliverIn(h.falar, "s-b", b.id, "two")
+	h.send(HookUserPromptSubmit)
+	id3 := a.deliverIn(h.falar, "s-b", b.id, "three")
+	if got, want := h.send(HookPostToolUse).Context, headerIntro+"\n"+headerLine(id3, "s-b", "beta", "", 5, 0); got != want {
+		t.Fatalf("context\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestHeadersFileLandsLater(t *testing.T) {
+	tn := newNetWith(t, noFetch, "alpha", "beta", "gamma")
+	a, b, c := tn.nodes[0], tn.nodes[1], tn.nodes[2]
+	h := newClaude(a)
+	id10 := a.deliverIn(h.falar, "s-a", b.id, "file", filecrypt.Ref{Name: "f.txt", Size: 3, BlobID: "blob1"})
+	id11 := a.deliverIn(h.falar, "s-c", c.id, "text")
+	if got, want := h.send(HookUserPromptSubmit).Context, headerIntro+"\n"+headerLine(id11, "s-c", "gamma", "", 4, 0); got != want {
+		t.Fatalf("context\n%s\nwant\n%s", got, want)
+	}
+	a.landAll(h.falar)
+	if got, want := h.send(HookPostToolUse).Context, headerIntro+"\n"+headerLine(id10, "s-a", "beta", "", 4, 1); got != want {
+		t.Fatalf("after the landing\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestHeadersBudget(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	for i := range 200 {
+		a.deliverIn(h.falar, "s-b", b.id, fmt.Sprintf("message %d", i))
+	}
+	got := h.send(HookUserPromptSubmit).Context
+	lines := strings.Split(got, "\n")
+	if lines[0] != headerIntro {
+		t.Fatalf("first line %q", lines[0])
+	}
+	headers := lines[1 : len(lines)-1]
+	used := 0
+	for _, l := range headers {
+		used += len(l) + 1
+	}
+	if used > headerBudget || used+len(headers[0])+1 <= headerBudget {
+		t.Fatalf("%d header bytes in %d lines", used, len(headers))
+	}
+	if want := fmt.Sprintf("- and %d more", 200-len(headers)); lines[len(lines)-1] != want {
+		t.Fatalf("last line %q, want %q", lines[len(lines)-1], want)
+	}
+	h.send(HookStop)
+	next := strings.Split(h.send(HookUserPromptSubmit).Context, "\n")
+	if next[0] != headerIntro || next[1] == headers[0] || !strings.Contains(next[1], "- message ") {
+		t.Fatalf("the next hook did not go on with the rest: %q", next[:2])
+	}
+}
+
+func TestHeadersQuoted(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	sb := b.register("/w")
+	named, err := b.d.rename(bg, RenameReq{Session: sb.ID, Name: "say\u00a0hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.d.peers(bg); err != nil {
+		t.Fatal(err)
+	}
+	id := a.deliverIn(h.falar, sb.ID, b.id, "x", filecrypt.Ref{Name: "a", Size: 1}, filecrypt.Ref{Name: "b", Size: 1})
+	want := headerIntro + "\n" + headerLine(id, sb.ID, "beta", named.Name, 1, 2)
+	got := h.send(HookUserPromptSubmit).Context
+	if got != want || !strings.Contains(got, `(listed as "beta/say\u00a0hi")`) {
+		t.Fatalf("context\n%s\nwant\n%s", got, want)
+	}
+	// A name the list gives another device's session is not shown.
+	other := a.deliverIn(h.falar, sb.ID, a.id, "y")
+	if got := h.send(HookPostToolUse).Context; got != headerIntro+"\n"+headerLine(other, sb.ID, "alpha", "", 1, 0) {
+		t.Fatalf("a name was shown for another device: %s", got)
+	}
+}
+
+// hangingNet is a net whose first node's relay answers nothing while hang
+// is set.
+func hangingNet(t *testing.T, names ...string) (*testNet, *atomic.Bool) {
+	t.Helper()
+	var srv atomic.Pointer[httptest.Server]
+	tn := newNetWith(t, func(c *config) {
+		if s := srv.Load(); s != nil {
+			rc, err := relay.New(s.URL, c.creds.DeviceToken, s.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.relay = rc
+		}
+	}, names...)
+	var hang atomic.Bool
+	release := make(chan struct{})
+	inner := tn.relay.srv.Config.Handler
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		close(release)
+		s.Close()
+	})
+	srv.Store(s)
+	tn.nodes[0].restart()
+	return tn, &hang
+}
+
+func TestHookNoRelayCall(t *testing.T) {
+	tn, hang := hangingNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	a.deliverIn(h.falar, "s-b", b.id, "hello")
+	hang.Store(true)
+	start := time.Now()
+	if got := h.send(HookUserPromptSubmit).Context; !strings.HasPrefix(got, headerIntro) {
+		t.Fatalf("context %q", got)
+	}
+	// A new session is reported to the relay later.
+	fresh := &testSession{n: a, harness: api.HarnessClaudeCode, pid: 29999, id: "c-hang"}
+	if got := fresh.sendWith(HookSessionStart, func(e *HookEvent) { e.Source, e.PermissionMode = "startup", "" }); got.Context != "" {
+		t.Fatalf("a new session got %q", got.Context)
+	}
+	if d := time.Since(start); d > hookBudget {
+		t.Fatalf("the hooks took %v", d)
+	}
+	if n := a.unread(h.falar); n != 1 {
+		t.Fatalf("unread %d, want 1", n)
+	}
+}
+
+func TestHookEvents(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	for _, ev := range []string{HookStop, HookStopFailure, HookInterrupt, HookSessionEnd} {
+		h := newClaude(a)
+		a.deliverIn(h.falar, "s-b", b.id, "x")
+		got := h.sendWith(ev, func(e *HookEvent) { e.Reason = "clear" })
+		if got != (HookAnswer{}) {
+			t.Fatalf("%s answered %+v", ev, got)
+		}
+	}
+	for _, ev := range []string{HookSessionStart, HookUserPromptSubmit, HookPostToolUse} {
+		h := newClaude(a)
+		h.send(HookStop) // the start's own injection had nothing to show
+		a.deliverIn(h.falar, "s-b", b.id, "x")
+		got := h.sendWith(ev, func(e *HookEvent) { e.Source = "clear" })
+		if !strings.HasPrefix(got.Context, headerIntro+"\n- message ") {
+			t.Fatalf("%s answered %+v", ev, got)
+		}
+	}
+}
+
+func TestHookSubagent(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newCodex(a, thread1)
+	a.deliverIn(h.falar, "s-b", b.id, "x")
+	before := h.turn()
+	for _, ev := range []string{HookUserPromptSubmit, HookPostToolUse, HookStop} {
+		if got := h.sendWith(ev, func(e *HookEvent) { e.AgentID = "agent-7" }); got != (HookAnswer{}) {
+			t.Fatalf("subagent %s answered %+v", ev, got)
+		}
+	}
+	if after := h.turn(); after.inTurn != before.inTurn || !after.lastHook.Equal(before.lastHook) || len(after.shown) != 0 {
+		t.Fatalf("turn changed: %+v, was %+v", after, before)
+	}
+}
+
+func TestTurnState(t *testing.T) {
+	clk := &testClock{}
+	clk.pin()
+	tn := newNetWith(t, withClock(clk), "alpha")
+	a := tn.nodes[0]
+	h := newClaude(a)
+	for i, step := range []struct {
+		event, source string
+		want          bool
+	}{
+		{HookUserPromptSubmit, "", true},
+		{HookStopFailure, "", false},
+		{HookPostToolUse, "", true},
+		{HookInterrupt, "", false},
+		{HookPostToolUse, "", true},
+		{HookSessionStart, "compact", true},
+		{HookSessionStart, "clear", false},
+		{HookUserPromptSubmit, "", true},
+		{HookStop, "", false},
+	} {
+		h.sendWith(step.event, func(e *HookEvent) { e.Source = step.source })
+		if got := h.turn().inTurn; got != step.want {
+			t.Fatalf("step %d %s %s: in turn %v", i, step.event, step.source, got)
+		}
+	}
+
+	x := newCodex(a, thread1)
+	x.send(HookUserPromptSubmit)
+	a.deliverIn(x.falar, "s-b", a.id, "x")
+	if got := x.send(HookStop); !got.Block || !x.turn().inTurn {
+		t.Fatalf("a blocked stop: %+v, in turn %v", got, x.turn().inTurn)
+	}
+
+	// A turn without hooks for 10 minutes has ended.
+	h.send(HookUserPromptSubmit)
+	clk.add(turnIdle)
+	h.sendWith(HookSessionStart, func(e *HookEvent) { e.Source = "compact" })
+	if h.turn().inTurn {
+		t.Fatal("still in a turn after 10 minutes without hooks")
+	}
+}
+
+func TestCodexStopBlocksOnce(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newCodex(a, thread1)
+	h.send(HookUserPromptSubmit)
+	a.deliverIn(h.falar, "s-b", b.id, "one")
+	a.deliverIn(h.falar, "s-b", b.id, "two")
+	if got, want := h.send(HookStop), (HookAnswer{Block: true, Reason: fmt.Sprintf(stopReason, 2)}); got != want {
+		t.Fatalf("first stop %+v, want %+v", got, want)
+	}
+	if got := h.send(HookStop); got.Block {
+		t.Fatalf("a second stop without new rows blocked: %+v", got)
+	}
+	h.send(HookUserPromptSubmit)
+	a.deliverIn(h.falar, "s-b", b.id, "three")
+	if got := h.sendWith(HookStop, func(e *HookEvent) { e.StopHookActive = true }); got.Block {
+		t.Fatalf("stop_hook_active blocked: %+v", got)
+	}
+	if got, want := h.send(HookStop), (HookAnswer{Block: true, Reason: fmt.Sprintf(stopReason, 3)}); got != want {
+		t.Fatalf("after a new arrival %+v, want %+v", got, want)
+	}
+}
+
+func TestClaudeStopNeverBlocks(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	h.send(HookUserPromptSubmit)
+	a.deliverIn(h.falar, "s-b", b.id, "x")
+	if got := h.send(HookStop); got != (HookAnswer{}) {
+		t.Fatalf("stop answered %+v", got)
+	}
+}
+
+func TestHookInStop(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	cl, cx := newClaude(a), newCodex(a, thread1)
+	for _, h := range []*testSession{cl, cx} {
+		h.send(HookUserPromptSubmit)
+		a.deliverIn(h.falar, "s-b", b.id, "x")
+	}
+	setStop(t, a, true)
+	for _, h := range []*testSession{cl, cx} {
+		for _, ev := range []string{HookSessionStart, HookUserPromptSubmit, HookPostToolUse, HookStop} {
+			if got := h.sendWith(ev, func(e *HookEvent) { e.Source = "clear" }); got != (HookAnswer{}) {
+				t.Fatalf("%s %s in a stop answered %+v", h.harness, ev, got)
+			}
+		}
+	}
+}
+
+func TestReadInStop(t *testing.T) {
+	var waited atomic.Bool
+	tn := newNetWith(t, func(c *config) {
+		c.waitTimer = func(d time.Duration) <-chan time.Time {
+			ch := make(chan time.Time, 1)
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				waited.Store(true)
+				ch <- time.Now()
+			}()
+			return ch
+		}
+	}, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	a.deliverIn(h.falar, "s-b", b.id, "x")
+	setStop(t, a, true)
+	if res, err := a.d.read(bg, ReadReq{Session: h.falar}); err != nil || len(res.Messages) != 0 || res.Unread != 0 {
+		t.Fatalf("read in a stop: %+v %v", res, err)
+	}
+	if res, err := a.d.unread(bg, UnreadReq{Session: h.falar}); err != nil || res.Unread != 0 {
+		t.Fatalf("unread in a stop: %+v %v", res, err)
+	}
+	res, err := a.d.wait(context.Background(), WaitReq{Session: h.falar, Seconds: 5})
+	if err != nil || len(res.Messages) != 0 || res.Unread != 0 || !waited.Load() {
+		t.Fatalf("wait in a stop: %+v %v, waited its time %v", res, err, waited.Load())
+	}
+	if n := a.unread(h.falar); n != 1 {
+		t.Fatalf("unread %d after reads in a stop, want 1", n)
+	}
+	setStop(t, a, false)
+	if res, err := a.d.read(bg, ReadReq{Session: h.falar}); err != nil || len(res.Messages) != 1 {
+		t.Fatalf("read after the stop: %+v %v", res, err)
+	}
+}
+
+func TestHookRoute(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	sock, _ := serveNode(t, a, nil)
+	h := newClaude(a)
+	a.deliverIn(h.falar, "s-b", b.id, "x")
+	e := h.event(HookUserPromptSubmit)
+	e.Workdir = "/home/x/proj"
+	var ans HookAnswer
+	if code, msg := call(t, sock, http.MethodPost, PathHookEvent, e, &ans); code != 200 || !strings.HasPrefix(ans.Context, headerIntro) {
+		t.Fatalf("hook: %d %s %+v", code, msg, ans)
+	}
+	if code, _ := call(t, sock, http.MethodPost, PathHookEvent, map[string]any{"event": HookStop, "extra": 1}, nil); code != http.StatusBadRequest {
+		t.Fatalf("unknown field accepted: %d", code)
+	}
+	e.Workdir = "relative"
+	if code, _ := call(t, sock, http.MethodPost, PathHookEvent, e, nil); code != http.StatusBadRequest {
+		t.Fatalf("an invalid event: %d", code)
+	}
+}
+
+func TestHookDroppedAnswer(t *testing.T) {
+	tn, rig := wakeNet(t, false, func(c *config) { c.hookBudget = 100 * time.Millisecond }, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	x := newCodex(a, thread1)
+	x.send(HookUserPromptSubmit)
+	a.deliverIn(x.falar, "s-b", b.id, "one")
+	late := func(event string) HookAnswer {
+		a.d.turnMu.Lock()
+		ch := make(chan HookAnswer, 1)
+		go func() {
+			e := x.event(event)
+			e.Workdir = "/home/x/proj"
+			got, _ := a.d.hookEvent(bg, e)
+			ch <- got
+		}()
+		got := <-ch
+		a.d.turnMu.Unlock()
+		return got
+	}
+	if got := late(HookStop); got != (HookAnswer{}) {
+		t.Fatalf("a late stop answered %+v", got)
+	}
+	// The stop counts as not blocked: the turn ended and a wake was checked.
+	eventually(t, "the wake after the dropped stop", func() bool { return rig.runCount() == 1 })
+	if tr := x.turn(); tr.inTurn || len(tr.blocked) != 0 {
+		t.Fatalf("turn after the dropped stop: in turn %v, blocked %v", tr.inTurn, tr.blocked)
+	}
+	if got := late(HookUserPromptSubmit); got != (HookAnswer{}) {
+		t.Fatalf("a late prompt answered %+v", got)
+	}
+	eventually(t, "the dropped prompt's turn", func() bool { return x.turn().inTurn })
+	if got := x.send(HookPostToolUse).Context; !strings.HasPrefix(got, headerIntro+"\n- message ") {
+		t.Fatalf("the header of the dropped answer was not shown later: %q", got)
+	}
+}
+
+func TestReadStopDuringRead(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	a.deliverIn(h.falar, "s-b", b.id, "x")
+	tn.relay.mu.Lock()
+	tn.relay.sessionsHook = func(list []api.Session) []api.Session {
+		setStop(t, a, true)
+		return list
+	}
+	tn.relay.mu.Unlock()
+	a.d.dropPeers()
+	if res, err := a.d.read(bg, ReadReq{Session: h.falar}); err != nil || len(res.Messages) != 0 {
+		t.Fatalf("read across a stop: %+v %v", res, err)
+	}
+	if n := a.unread(h.falar); n != 1 {
+		t.Fatalf("unread %d, want 1", n)
+	}
+}

@@ -708,7 +708,14 @@ func TestNoAcksInStop(t *testing.T) {
 	}
 	tn.relay.inject(a.id, c.seal(a, randomHex(16), sa.ID, 1, "claims ahead", seq+1, ahead.Hash()))
 	eventually(t, "a claim stop", func() bool { return a.d.chain.Stops().Claims[c.id] != "" })
-	readAll(t, a, sa.ID)
+	// A read hands nothing out in a stop: the message was read just before.
+	rows, err := a.d.store.ReadableUnreadRows(sa.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("unread rows %v %v", rows, err)
+	}
+	if err := a.d.store.TakeRead(rows, a.d.nowSecond()); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(300 * time.Millisecond)
 	if n := len(entries(t, a, b, store.DirSigned, store.FormAck)); n != 1 {
 		t.Fatalf("%d acknowledgement envelopes during the stop", n)

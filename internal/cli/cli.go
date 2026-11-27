@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -34,6 +36,8 @@ const usage = `usage:
   falar status
   falar daemon
   falar mcp
+  falar setup [--remove]
+  falar hook EVENT --harness HARNESS
   falar version
 `
 
@@ -70,6 +74,17 @@ type CLI struct {
 	Terminal func() (terminal, error)
 	// ShutdownDaemon asks a running daemon to exit; it starts none.
 	ShutdownDaemon func(context.Context) error
+	// HookDaemon dials the daemon socket for falar hook. With start it may
+	// start the daemon, waiting for it until deadline.
+	HookDaemon func(start bool, deadline time.Time) (hookAPI, error)
+	// Parent returns the parent and the name of a process.
+	Parent  func(pid int) (int, string, error)
+	Getppid func() int
+	// Executable returns the resolved path of the falar binary.
+	Executable func() (string, error)
+	LookPath   func(string) (string, error)
+	// RunCommand runs a harness command and returns its combined output.
+	RunCommand runFunc
 
 	in *bufio.Reader
 }
@@ -88,10 +103,14 @@ func usagef(format string, args ...any) error {
 func Main() int {
 	dirs, err := paths.Resolve()
 	if err != nil {
+		if len(os.Args) > 1 && os.Args[1] == "hook" {
+			return 0
+		}
 		fmt.Fprintln(os.Stderr, "falar:", escape(err.Error()))
 		return 1
 	}
 	mcpserver.Version = Version
+	daemon.Version = Version
 	c := &CLI{
 		In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Dirs: dirs, Getenv: os.Getenv,
 		HTTP:     &http.Client{Timeout: 2 * time.Minute},
@@ -104,6 +123,28 @@ func Main() int {
 		Daemon:         func() (daemonAPI, error) { return daemonclient.Dial(dirs, false) },
 		Terminal:       openTTY,
 		ShutdownDaemon: func(ctx context.Context) error { return daemonclient.Shutdown(ctx, dirs) },
+		HookDaemon: func(start bool, deadline time.Time) (hookAPI, error) {
+			dial := daemonclient.DialRunning
+			if start {
+				dial = func(d paths.Dirs) (*daemonclient.Client, error) { return daemonclient.DialWithin(d, deadline) }
+			}
+			c, err := dial(dirs)
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		},
+		Parent:  procParent,
+		Getppid: os.Getppid,
+		Executable: func() (string, error) {
+			exe, err := os.Executable()
+			if err != nil {
+				return "", err
+			}
+			return filepath.EvalSymlinks(exe)
+		},
+		LookPath:   exec.LookPath,
+		RunCommand: runCommand,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -141,6 +182,11 @@ func (c *CLI) dispatch(ctx context.Context, args []string) error {
 		return c.login(ctx, args[1:])
 	case "devices":
 		return c.devices(ctx, args[1:])
+	case "hook":
+		c.hook(ctx, args[1:])
+		return nil
+	case "setup":
+		return c.setupCmd(ctx, args[1:])
 	}
 	noArgs := map[string]func(context.Context) error{
 		"sessions": c.sessions,

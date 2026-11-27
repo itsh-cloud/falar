@@ -109,6 +109,7 @@ func startFailureLog(t *testing.T, chainAccount, credsAccount string, linkTime t
 	_ = st.Close()
 	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
 	defer cancel()
+	t.Chdir(t.TempDir()) // Run changes the working directory
 	if err := Run(ctx, dirs); err == nil {
 		t.Fatal("the daemon started")
 	}
@@ -216,6 +217,7 @@ func TestDaemonReloadsAfterNewLogin(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(bg)
 	done := make(chan error, 1)
+	t.Chdir(t.TempDir()) // Run changes the working directory
 	go func() { done <- Run(ctx, dirs) }()
 	defer func() {
 		cancel()
@@ -286,6 +288,7 @@ func TestDaemonTakesTokenStoredWhileRunning(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(bg)
 	done := make(chan error, 1)
+	t.Chdir(t.TempDir()) // Run changes the working directory
 	go func() { done <- Run(ctx, dirs) }()
 	defer func() {
 		cancel()
@@ -389,4 +392,28 @@ func TestRevokeRerunSupersededReportsActualSeq(t *testing.T) {
 	if err != nil || got.Seq != 4 {
 		t.Fatalf("rerun: %+v %v, want gamma's revoke at seq 4", got, err)
 	}
+}
+
+func TestRunWorksInDataDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dirs := testDirs(t)
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, dirs) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("daemon: %v", err)
+		}
+	}()
+	want, err := filepath.EvalSymlinks(dirs.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the daemon to work in its data directory", func() bool {
+		var st Status
+		code, _ := call(t, dirs.DaemonSocket(), "GET", "/status", nil, &st)
+		wd, err := os.Getwd()
+		return code == 200 && err == nil && wd == want && st.Version == Version
+	})
 }

@@ -1,0 +1,4 @@
+{
+  "name": "falar",
+  "plugins": [{"name": "falar", "source": "./falar"}]
+}

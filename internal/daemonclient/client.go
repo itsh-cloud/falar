@@ -26,6 +26,10 @@ import (
 // ErrNoDaemon means the daemon did not answer, even after a start.
 var ErrNoDaemon = errors.New("the falar daemon is not running and did not start; see its log")
 
+// ErrOtherUser means a daemon socket is served by a process of another
+// user, or one whose user cannot be told. Such a socket is never used.
+var ErrOtherUser = errors.New("the falar daemon socket is not served by this user")
+
 // Error is a failed request; Text is the daemon's client-side text.
 type Error struct {
 	Status int
@@ -40,10 +44,14 @@ var startWait = 5 * time.Second
 // startDaemon starts the daemon in the background. Tests replace it.
 var startDaemon = startDetached
 
+// executable locates the falar binary startDetached runs. Tests replace it.
+var executable = os.Executable
+
 // startDetached runs "falar daemon" from this executable in a session of
-// its own, so it outlives the caller.
+// its own, so it outlives the caller. It gets only daemon.AllowedEnv of the
+// caller's environment: a harness's own secrets must not outlive it.
 func startDetached() error {
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
 		return err
 	}
@@ -53,6 +61,7 @@ func startDetached() error {
 	}
 	defer func() { _ = null.Close() }()
 	cmd := exec.Command(exe, "daemon")
+	cmd.Env = daemon.AllowedEnv(os.Environ())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -74,36 +83,88 @@ func Dial(d paths.Dirs, admin bool) (*Client, error) {
 	if admin {
 		path = d.AdminSocket()
 	}
-	if answers(path) {
+	return dial(path, time.Now().Add(startWait))
+}
+
+// DialWithin connects to the daemon socket, starting the daemon when
+// nothing answers and waiting for it until deadline.
+func DialWithin(d paths.Dirs, deadline time.Time) (*Client, error) {
+	return dial(d.DaemonSocket(), deadline)
+}
+
+// DialRunning connects to the daemon socket of a running daemon; it never
+// starts one.
+func DialRunning(d paths.Dirs) (*Client, error) {
+	path := d.DaemonSocket()
+	if err := probe(path, time.Now().Add(time.Second)); err != nil {
+		if errors.Is(err, ErrOtherUser) {
+			return nil, err
+		}
+		return nil, ErrNoDaemon
+	}
+	return newClient(path), nil
+}
+
+func dial(path string, deadline time.Time) (*Client, error) {
+	err := probe(path, deadline)
+	if err == nil {
 		return newClient(path), nil
+	}
+	if errors.Is(err, ErrOtherUser) {
+		return nil, err
 	}
 	if err := startDaemon(); err != nil {
 		return nil, fmt.Errorf("start the falar daemon: %w", err)
 	}
-	deadline := time.Now().Add(startWait)
 	for time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-		if answers(path) {
+		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
+		switch err := probe(path, deadline); {
+		case err == nil:
 			return newClient(path), nil
+		case errors.Is(err, ErrOtherUser):
+			return nil, err
 		}
 	}
 	return nil, ErrNoDaemon
 }
 
-func answers(path string) bool {
-	c, err := net.DialTimeout("unix", path, time.Second)
+// peerUID is daemon.PeerUID; tests replace it.
+var peerUID = daemon.PeerUID
+
+// dialSocket connects to the unix socket at path and keeps the connection
+// only when a process of this user serves it.
+func dialSocket(ctx context.Context, path string) (net.Conn, error) {
+	var dl net.Dialer
+	c, err := dl.DialContext(ctx, "unix", path)
 	if err != nil {
-		return false
+		return nil, err
 	}
-	_ = c.Close()
-	return true
+	if uid, err := peerUID(c); err != nil || uid != os.Getuid() {
+		_ = c.Close()
+		return nil, ErrOtherUser
+	}
+	return c, nil
+}
+
+// probe connects to the socket at path once, within a second and before
+// deadline.
+func probe(path string, deadline time.Time) error {
+	if limit := time.Now().Add(time.Second); limit.Before(deadline) {
+		deadline = limit
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	c, err := dialSocket(ctx, path)
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }
 
 func newClient(path string) *Client {
 	return &Client{hc: &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var dl net.Dialer
-			return dl.DialContext(ctx, "unix", path)
+			return dialSocket(ctx, path)
 		},
 	}}}
 }
@@ -152,6 +213,16 @@ func call[T any](ctx context.Context, c *Client, method, path string, in any) (T
 
 func (c *Client) Status(ctx context.Context) (daemon.Status, error) {
 	return call[daemon.Status](ctx, c, http.MethodGet, "/status", nil)
+}
+
+// HookEvent passes one harness hook event to the daemon.
+func (c *Client) HookEvent(ctx context.Context, e daemon.HookEvent) (daemon.HookAnswer, error) {
+	return call[daemon.HookAnswer](ctx, c, http.MethodPost, daemon.PathHookEvent, e)
+}
+
+// WakeWait waits, up to the daemon's limit, until session should be woken.
+func (c *Client) WakeWait(ctx context.Context, w daemon.WakeWait) (daemon.WakeAnswer, error) {
+	return call[daemon.WakeAnswer](ctx, c, http.MethodPost, daemon.PathSessionsWake, w)
 }
 
 func (c *Client) Register(ctx context.Context, r daemon.Register) (daemon.LocalSession, error) {

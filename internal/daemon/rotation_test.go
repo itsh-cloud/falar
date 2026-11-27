@@ -726,6 +726,7 @@ func TestPruneWhileTokenRefused(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(bg)
 	done := make(chan error, 1)
+	t.Chdir(t.TempDir()) // Run changes the working directory
 	go func() { done <- Run(ctx, dirs) }()
 	defer func() {
 		cancel()

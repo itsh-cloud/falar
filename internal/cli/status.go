@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/protocol/api"
 )
 
 // status shows the daemon's state, alarms and warnings.
@@ -56,7 +59,63 @@ func (c *CLI) status(ctx context.Context) error {
 		c.printf("Warning: %s\n", replacementUnsettled)
 	}
 	c.printf("Unread messages: %d\n", st.Unread)
+	switch {
+	case st.Version == "":
+		c.printf("an older falar daemon is running; restart it by running falar setup again\n")
+	case st.Version != Version:
+		c.printf("the running falar daemon is version %s; restart it by running falar setup again\n", escape(st.Version))
+	}
+	if len(st.Sessions) > 0 {
+		c.printf("Sessions on this device:\n")
+	}
+	for _, s := range st.Sessions {
+		c.printf("%s %q %s, %s, %s, %s\n", escape(s.ID), escape(s.Name), escape(s.Harness), escape(s.Status), hooksSeen(s), wakeText(s.Wake))
+	}
 	return nil
+}
+
+// hooksSeen says when the session's hooks were last seen, or what makes
+// them run.
+func hooksSeen(s daemon.LocalSessionInfo) string {
+	switch {
+	case !s.HookSeen.IsZero():
+		return "hooks seen " + ago(time.Since(s.HookSeen)) + " ago"
+	case s.Harness == api.HarnessCodex:
+		return "hooks: not seen (run falar setup, then choose Review hooks in Codex)"
+	case s.Harness == api.HarnessClaudeCode:
+		return "hooks: not seen (run falar setup)"
+	}
+	return "hooks: none"
+}
+
+// ago writes d in its largest whole unit.
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", max(int(d/time.Second), 0))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+}
+
+// wakeText says how the daemon wakes the session.
+func wakeText(w string) string {
+	switch w {
+	case daemon.WakeInbox:
+		return "wake: inbox notice (Claude Code may hold or refuse it per its crossSessionInbound setting)"
+	case daemon.WakeCodexQueue:
+		return "wake: codex queue"
+	case daemon.WakePaused:
+		return "wake: paused after 5 wakes in a row; it resumes when the user next prompts"
+	case daemon.WakeBypass:
+		return "wake: off for sessions in bypass mode (wake_bypass_sessions in config.json)"
+	case daemon.WakeNone, "":
+		return "wake: none"
+	}
+	return "wake: " + escape(w)
 }
 
 // recoveryUnsettled reports whether a replacement of the recovery key is

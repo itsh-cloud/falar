@@ -249,4 +249,15 @@ CREATE TABLE inbox_files (
 ) STRICT;
 CREATE INDEX inbox_files_pending ON inbox_files (next_try) WHERE state = 'pending';
 `,
+	// Harness correlation. harness_session_id is the harness's own ID for
+	// the session, hook_seen_at the last hook from it (unix seconds),
+	// codex_home the CODEX_HOME its hooks reported and permission_mode the
+	// last mode they reported.
+	`
+ALTER TABLE sessions ADD COLUMN harness_session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN hook_seen_at INTEGER;
+ALTER TABLE sessions ADD COLUMN codex_home TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT '';
+CREATE INDEX sessions_live_harness ON sessions (harness, harness_session_id) WHERE ended_at IS NULL;
+`,
 }

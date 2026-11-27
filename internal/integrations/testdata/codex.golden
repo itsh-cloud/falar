@@ -1,0 +1,28 @@
+== .agents/plugins/marketplace.json
+{
+  "name": "falar",
+  "plugins": [{"name": "falar", "source": "./falar"}]
+}
+== falar/.codex-plugin/plugin.json
+{
+  "name": "falar",
+  "version": "1.2.3+b57a15c05d36",
+  "description": "Messages between the agent sessions of a falar account, on this machine and others."
+}
+== falar/.mcp.json
+{
+  "mcpServers": {
+    "falar": {"args":["mcp"],"command":"/opt/fa lar/bin/falar","env":{"XDG_CONFIG_HOME":"","XDG_DATA_HOME":"/home/u/.local/share","XDG_RUNTIME_DIR":"/run/user/1000"}}
+  }
+}
+== falar/hooks/hooks.json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook session-start --harness codex", "timeout": 10, "additionalContextLimit": 0}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook user-prompt-submit --harness codex", "timeout": 10, "additionalContextLimit": 0}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook post-tool-use --harness codex", "timeout": 10, "additionalContextLimit": 0}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook stop --harness codex", "timeout": 10}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook interrupt --harness codex", "timeout": 3}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook session-end --harness codex", "timeout": 3}]}]
+  }
+}

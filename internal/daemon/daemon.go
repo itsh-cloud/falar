@@ -38,6 +38,9 @@ const (
 	maxSenderSyncs = 1024
 )
 
+// Version is reported by /status; the command sets it.
+var Version = "dev"
+
 // relayDriven are the warning kinds an unauthenticated relay can cause at
 // will: they come before a signature is verified or from relay answers.
 // They are stored apart from alarms so they cannot evict them.
@@ -77,6 +80,17 @@ type config struct {
 	// afterTemp runs once a received file's temporary copy is written; an
 	// error ends that landing.
 	afterTemp func(string) error
+
+	// wakeBypass lets sessions in bypass mode be woken (config.json
+	// wake_bypass_sessions).
+	wakeBypass bool
+	// codexQueue queues notice on a Codex thread; nil: codex queue in the
+	// data directory.
+	codexQueue func(ctx context.Context, bin, codexHome, thread, notice string) error
+	// afterFunc runs f after d; nil: time.AfterFunc.
+	afterFunc func(d time.Duration, f func())
+	// hookBudget bounds a hook answer; zero: 3 s.
+	hookBudget time.Duration
 }
 
 // daemon is the running state of one device's daemon.
@@ -133,6 +147,16 @@ type daemon struct {
 	// keyRetry maps a device to the earliest next fetch of its key for
 	// its acknowledgements.
 	keyRetry map[devicekey.ID]time.Time
+
+	pushes *dirtySet // sessions to report to the relay
+	wakes  *dirtySet // sessions to check for a wake
+	// mcpPIDs holds, per Codex session, the falar mcp processes that
+	// registered for it in this run, under sessMu.
+	mcpPIDs map[string]map[int]bool
+
+	turnMu      sync.Mutex
+	turns       map[string]*turn             // by session
+	wakeWaiters map[string][]chan WakeAnswer // by session
 }
 
 func newDaemon(cfg config) (*daemon, error) {
@@ -150,6 +174,15 @@ func newDaemon(cfg config) (*daemon, error) {
 	}
 	if cfg.freeSpace == nil {
 		cfg.freeSpace = statfsFree
+	}
+	if cfg.codexQueue == nil {
+		cfg.codexQueue = codexQueue(cfg.dirs.Data)
+	}
+	if cfg.hookBudget == 0 {
+		cfg.hookBudget = hookBudget
+	}
+	if cfg.afterFunc == nil {
+		cfg.afterFunc = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
 	if cfg.retryBase == 0 {
 		cfg.retryBase = 2 * time.Second
@@ -200,6 +233,8 @@ func newDaemon(cfg config) (*daemon, error) {
 		recent: map[[sha256.Size]byte]time.Time{}, senderSyncs: map[devicekey.ID]time.Time{},
 		approvals: map[string]*approval{}, warnLogged: map[string]time.Time{}, raised: map[string]raisedWarning{},
 		keyRetry: map[devicekey.ID]time.Time{}, files: newFileState(),
+		pushes: newDirtySet(), wakes: newDirtySet(), mcpPIDs: map[string]map[int]bool{}, turns: map[string]*turn{},
+		wakeWaiters: map[string][]chan WakeAnswer{},
 	}
 	cm.beforeResend = d.reuploadKey
 	cm.onAccepted = d.requestAnnounce
@@ -265,6 +300,8 @@ func (d *daemon) run(ctx context.Context) {
 	wg.Go(func() { d.announceLoop(ctx) })
 	wg.Go(func() { d.uploadLoop(ctx) })
 	wg.Go(func() { d.fetchLoop(ctx) })
+	wg.Go(func() { d.pushes.drain(ctx, d.pushStored) })
+	wg.Go(func() { d.wakes.drain(ctx, func(_ context.Context, id string) { d.checkWake(id) }) })
 	wg.Wait()
 }
 
@@ -522,7 +559,7 @@ func (d *daemon) status() Status {
 	state, s := d.state, d.stream
 	d.mu.Unlock()
 	out := Status{State: state, Account: d.account, DeviceID: d.self, DeviceName: d.deviceName(),
-		ChainSeq: st.Seq(), Stops: d.chain.Stops(), Warnings: []Warning{}}
+		ChainSeq: st.Seq(), Stops: d.chain.Stops(), Warnings: []Warning{}, Version: Version, Sessions: []LocalSessionInfo{}}
 	if s != nil && state == StateRunning {
 		out.Transport = string(s.Transport())
 		out.Connected = out.Transport != ""
@@ -541,6 +578,11 @@ func (d *daemon) status() Status {
 			if n, err := d.store.UnreadCount(ls.ID); err == nil {
 				out.Unread += n
 			}
+			d.turnMu.Lock()
+			wake := d.wakeMode(ls)
+			d.turnMu.Unlock()
+			out.Sessions = append(out.Sessions, LocalSessionInfo{ID: ls.ID, Name: ls.Name, Harness: ls.Harness,
+				Status: ls.Status, HookSeen: ls.HookSeenAt, Wake: wake})
 		}
 	}
 	return out
@@ -562,10 +604,15 @@ var (
 const setupPoll = 2 * time.Second
 
 // Run is the daemon process: it holds the daemon lock, serves both sockets
-// and, once the device is set up, the relay connection, until ctx ends.
+// and, once the device is set up, the relay connection, until ctx ends. It
+// works in the data directory, so it holds no directory of whoever started
+// it.
 func Run(ctx context.Context, dirs paths.Dirs) error {
 	if err := fipsCheck(); err != nil {
 		return ErrFIPSOnly
+	}
+	if err := os.Chdir(dirs.Data); err != nil {
+		return err
 	}
 	lock, err := os.OpenFile(dirs.DaemonLock(), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -704,7 +751,13 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 		_ = st.Close()
 		return nil, nil, err
 	}
-	d, err := newDaemon(config{dirs: dirs, store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, log: log, rotateEvery: rotation})
+	// An unreadable config.json only keeps bypass-mode sessions asleep.
+	conf, err := paths.LoadConfig(dirs)
+	if err != nil {
+		log.Warn("cannot read config.json; sessions in bypass mode are not woken", "err", err)
+	}
+	d, err := newDaemon(config{dirs: dirs, store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, log: log, rotateEvery: rotation,
+		wakeBypass: conf.WakeBypassSessions})
 	if err != nil {
 		_ = st.Close()
 		return nil, nil, err

@@ -154,9 +154,11 @@ func writePrivate(path string, data []byte) error {
 	return d.Sync()
 }
 
-// Config is Config/config.json.
+// Config is Config/config.json. WakeBypassSessions lets sessions in
+// bypass mode be woken.
 type Config struct {
-	Relay string `json:"relay"`
+	Relay              string `json:"relay"`
+	WakeBypassSessions bool   `json:"wake_bypass_sessions,omitempty"`
 }
 
 // LoadConfig reads Config/config.json; a missing file or relay means

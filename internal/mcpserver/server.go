@@ -28,6 +28,7 @@ Use falar_sessions to see the sessions, falar_send to message one by its ID or n
 
 // daemonAPI is the part of the daemon client the tools use.
 type daemonAPI interface {
+	Register(context.Context, daemon.Register) (daemon.LocalSession, error)
 	Peers(context.Context) ([]daemon.Peer, error)
 	Send(context.Context, daemon.SendReq) (daemon.SendRes, error)
 	Read(context.Context, daemon.ReadReq) (daemon.ReadRes, error)
@@ -38,8 +39,9 @@ type daemonAPI interface {
 	Sent(context.Context, daemon.SentReq) (daemon.SentRes, error)
 }
 
-// Run registers the calling session, whose harness is the parent process,
-// and serves MCP on stdin and stdout until the client disconnects.
+// Run registers the calling session and serves MCP on stdin and stdout
+// until the client disconnects. The harness is the parent process. Under
+// Claude Code it also posts wakes to the session's inbox socket.
 func Run(ctx context.Context, d paths.Dirs) error {
 	c, err := daemonclient.Dial(d, false)
 	if err != nil {
@@ -51,16 +53,44 @@ func Run(ctx context.Context, d paths.Dirs) error {
 	if err != nil {
 		return err
 	}
-	s, err := c.Register(ctx, daemon.Register{HarnessPID: ppid, Harness: harnessOf(comm), Workdir: wd})
+	t, err := start(ctx, c, harnessOf(comm), ppid, wd, os.Getenv)
 	if err != nil {
 		return err
 	}
-	return newServer(c, s).Run(ctx, &mcp.StdioTransport{})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if t.harness == api.HarnessClaudeCode {
+		go wakeLoop(ctx, c, t.session().ID, os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"), os.Getenv("CLAUDE_CODE_MESSAGING_TOKEN"),
+			postNotice, sleepCtx)
+	}
+	return newServer(t).Run(ctx, &mcp.StdioTransport{})
 }
 
-func newServer(c daemonAPI, s daemon.LocalSession) *mcp.Server {
+// start registers the session of a harness other than Codex. A Codex
+// session is registered on its first tool call instead, since one Codex
+// process hosts many sessions and only the call names its own.
+func start(ctx context.Context, c daemonAPI, harness string, ppid int, wd string, getenv func(string) string) (*tools, error) {
+	t := &tools{c: c, harness: harness, ppid: ppid, workdir: wd}
+	if harness == api.HarnessCodex {
+		return t, nil
+	}
+	r := daemon.Register{HarnessPID: ppid, Harness: harness, Workdir: wd}
+	// Claude Code passes its session ID at spawn; the SessionStart hook
+	// keeps the daemon's copy current after that.
+	if id := getenv("CLAUDE_CODE_SESSION_ID"); harness == api.HarnessClaudeCode && daemon.ValidHarnessSessionID(harness, id) {
+		r.HarnessSessionID = id
+	}
+	s, err := c.Register(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	t.self, t.bound = s, true
+	return t, nil
+}
+
+func newServer(t *tools) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "falar", Version: Version}, &mcp.ServerOptions{Instructions: instructions})
-	addTools(srv, &tools{c: c, self: s})
+	addTools(srv, t)
 	return srv
 }
 

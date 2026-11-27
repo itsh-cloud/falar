@@ -15,6 +15,7 @@ import (
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/envelope"
+	"falar.dev/falar/protocol/filecrypt"
 )
 
 var t0 = time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
@@ -304,6 +305,68 @@ func TestSessionsByPID(t *testing.T) {
 	}
 }
 
+func TestSessionsByHarnessID(t *testing.T) {
+	s, _ := open(t)
+	a := Session{ID: "sa", HarnessPID: 100, Harness: "codex", Workdir: "w", Name: "m/w", Status: "active", LastActive: t0,
+		HarnessSessionID: "h1", HookSeenAt: t0, CodexHome: "/home/x/.codex", PermissionMode: "default"}
+	if err := s.UpsertSession(a); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := s.LiveSessionByHarnessID("codex", "h1"); err != nil || !ok || got != a {
+		t.Fatalf("live by harness ID: %+v %v %v", got, ok, err)
+	}
+	if _, ok, err := s.LiveSessionByHarnessID("claude-code", "h1"); err != nil || ok {
+		t.Fatalf("found under another harness: %v %v", ok, err)
+	}
+	if _, ok, err := s.EndedSessionByHarnessID("codex", "h1"); err != nil || ok {
+		t.Fatalf("a live session found as ended: %v %v", ok, err)
+	}
+	b := a
+	b.ID, b.HookSeenAt = "sb", time.Time{}
+	b.EndedAt = t0.Add(2 * time.Minute)
+	a.EndedAt = t0.Add(time.Minute)
+	for _, se := range []Session{a, b} {
+		if err := s.UpsertSession(se); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok, err := s.LiveSessionByHarnessID("codex", "h1"); err != nil || ok {
+		t.Fatalf("an ended session found as live: %v %v", ok, err)
+	}
+	if got, ok, err := s.EndedSessionByHarnessID("codex", "h1"); err != nil || !ok || got != b {
+		t.Fatalf("ended by harness ID: %+v %v %v, want the last ended", got, ok, err)
+	}
+}
+
+func TestMigration4KeepsSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := prepareFile(path); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path+dsnParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qs := append([]string(nil), migrations[:3]...)
+	qs = append(qs, "PRAGMA user_version = 3", fmt.Sprintf(`INSERT INTO sessions (id, harness_pid, harness, workdir, name, status, last_active)
+		VALUES ('sa', 7, 'claude-code', 'w', 'm/w', 'active', %d)`, unix(t0)))
+	for _, q := range qs {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	_ = db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	want := Session{ID: "sa", HarnessPID: 7, Harness: "claude-code", Workdir: "w", Name: "m/w", Status: "active", LastActive: t0}
+	if got, ok, err := s.Session("sa"); err != nil || !ok || got != want {
+		t.Fatalf("migrated session: %+v %v %v", got, ok, err)
+	}
+}
+
 func queue(t *testing.T, s *Store, to devicekey.ID, id string, at time.Time) uint64 {
 	t.Helper()
 	return queueLane(t, s, to, LaneText, id, at)
@@ -583,6 +646,146 @@ func TestHeldFromReadsOneSender(t *testing.T) {
 
 func incoming(id string, from devicekey.ID, text string, at time.Time) Incoming {
 	return Incoming{ID: id, ToSession: "to", FromSession: "from", FromDevice: from, SentAt: at, ReceivedAt: at, Text: text}
+}
+
+func TestUnreadHeaders(t *testing.T) {
+	s, _ := open(t)
+	withFile := incoming(msgID(1), dev(1), "héllo", t0)
+	withFile.Refs = []filecrypt.Ref{{Name: "a.txt", Size: 3, BlobID: "b1"}, {Name: "b.txt", Size: 4, BlobID: "b2"}}
+	behind := incoming(msgID(2), dev(1), "behind the file", t0)
+	other := incoming(msgID(3), dev(2), "other sender", t0)
+	other.FromSession = "from2"
+	for _, m := range []Incoming{withFile, behind, other} {
+		if ok, err := s.StoreIn(m); err != nil || !ok {
+			t.Fatalf("store %s: %v %v", m.ID, ok, err)
+		}
+	}
+	hs, err := s.UnreadHeaders("to")
+	if err != nil || len(hs) != 1 || hs[0].ID != msgID(3) || hs[0].Bytes != int64(len("other sender")) || hs[0].Files != 0 ||
+		hs[0].FromDevice != dev(2) || hs[0].FromSession != "from2" || !hs[0].SentAt.Equal(t0) {
+		t.Fatalf("headers with a file pending: %+v %v", hs, err)
+	}
+	for idx := range 2 {
+		if err, cerr := s.LandFile(hs[0].Row-2, idx, "f", "/p/f"); err != nil || cerr != nil {
+			t.Fatal(err, cerr)
+		}
+	}
+	hs, err = s.UnreadHeaders("to")
+	if err != nil || len(hs) != 3 || hs[0].ID != msgID(1) || hs[0].Bytes != int64(len("héllo")) || hs[0].Files != 2 {
+		t.Fatalf("headers after the files landed: %+v %v", hs, err)
+	}
+	rows, err := s.ReadableUnreadRows("to")
+	if err != nil || len(rows) != 3 || rows[0] != hs[0].Row || rows[2] != hs[2].Row {
+		t.Fatalf("rows %v %v", rows, err)
+	}
+}
+
+func TestReadableScales(t *testing.T) {
+	s, _ := open(t)
+	const n = 20000
+	_, err := s.db.Exec(fmt.Sprintf(`WITH RECURSIVE k(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM k WHERE x < %d)
+		INSERT INTO inbox (row, id, to_session, from_session, from_device, sent_at, received_at, text)
+		SELECT x, printf('%%032x', x), 'to', 'from', '%s', %d, %d, 'text' FROM k`, n, dev(1), unix(t0), unix(t0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(fmt.Sprintf(`INSERT INTO inbox_files (row, idx, name, size, sha256, key, blob_id, state, next_try)
+		VALUES (%d, 0, 'f', 1, X'00', X'00', 'b', 'pending', 0)`, n)); err != nil {
+		t.Fatal(err)
+	}
+	// About 1 s each under -race; a per-row subquery takes minutes.
+	const bound = 10 * time.Second
+	for name, q := range map[string]func() (int, error){
+		"Unread":             func() (int, error) { ms, err := s.Unread("to", 100); return len(ms), err },
+		"UnreadCount":        func() (int, error) { return s.UnreadCount("to") },
+		"UnreadHeaders":      func() (int, error) { hs, err := s.UnreadHeaders("to"); return len(hs), err },
+		"ReadableUnreadRows": func() (int, error) { rs, err := s.ReadableUnreadRows("to"); return len(rs), err },
+	} {
+		start := time.Now()
+		got, err := q()
+		want := n - 1
+		if name == "Unread" {
+			want = 100
+		}
+		if took := time.Since(start); err != nil || got != want || took > bound {
+			t.Errorf("%s: %d rows %v in %v", name, got, err, took)
+		}
+	}
+}
+
+// TestReadableMatchesRule checks the readable rule over mixed senders and
+// file states: a sender session's messages are readable below its first
+// message with a pending file.
+func TestReadableMatchesRule(t *testing.T) {
+	s, _ := open(t)
+	type sender struct {
+		dev     devicekey.ID
+		session string
+	}
+	senders := []sender{{dev(1), "s1"}, {dev(1), "s2"}, {dev(2), "s1"}, {dev(3), "s3"}}
+	firstPending := map[sender]int64{}
+	var want, all []int64
+	for i := range 60 {
+		snd := senders[(i*7)%len(senders)]
+		m := incoming(msgID(i), snd.dev, fmt.Sprintf("m%d", i), t0)
+		m.FromSession = snd.session
+		state := i % 5 // 0, 1: no file; 2: pending; 3: landed; 4: failed
+		if state >= 2 {
+			m.Refs = []filecrypt.Ref{{Name: "a", Size: 1, BlobID: "b"}, {Name: "c", Size: 1, BlobID: "d"}}
+		}
+		if i%11 == 0 {
+			m.ToSession = "other"
+		}
+		if ok, err := s.StoreIn(m); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		row := int64(i + 1)
+		switch state {
+		case 3, 4:
+			for idx := range 2 {
+				end := s.LandFile
+				if state == 4 {
+					end = func(row int64, idx int, name, _ string) (error, error) { return s.FailFile(row, idx, name) }
+				}
+				if err, cerr := end(row, idx, "x", "/x"); err != nil || cerr != nil {
+					t.Fatal(err, cerr)
+				}
+			}
+		}
+		if m.ToSession != "to" {
+			continue
+		}
+		all = append(all, row)
+		if _, ok := firstPending[snd]; !ok && state == 2 {
+			firstPending[snd] = row
+		}
+	}
+	for _, row := range all {
+		snd := senders[((int(row)-1)*7)%len(senders)]
+		if fp, ok := firstPending[snd]; !ok || row < fp {
+			want = append(want, row)
+		}
+	}
+	rows, err := s.ReadableUnreadRows("to")
+	if err != nil || !slices.Equal(rows, want) || len(want) == len(all) || len(want) == 0 {
+		t.Fatalf("readable rows %v %v, want %v", rows, err, want)
+	}
+	if n, err := s.UnreadCount("to"); err != nil || n != len(want) {
+		t.Fatalf("count %d %v, want %d", n, err, len(want))
+	}
+	hs, err := s.UnreadHeaders("to")
+	if err != nil || len(hs) != len(want) {
+		t.Fatalf("headers %d %v", len(hs), err)
+	}
+	ms, err := s.Unread("to", 1000)
+	if err != nil || len(ms) != len(want) {
+		t.Fatalf("unread %d %v", len(ms), err)
+	}
+	for i := range want {
+		if hs[i].Row != want[i] || ms[i].Row != want[i] {
+			t.Fatalf("row %d: header %d, message %d, want %d", i, hs[i].Row, ms[i].Row, want[i])
+		}
+	}
 }
 
 func TestStoreInDedupes(t *testing.T) {

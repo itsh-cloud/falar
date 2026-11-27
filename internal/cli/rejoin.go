@@ -31,28 +31,38 @@ func (l *loginRun) stopDaemon(ctx context.Context) error {
 	if l.unlock != nil {
 		return nil
 	}
-	if l.c.ShutdownDaemon != nil {
-		// The lock below is what counts: a daemon that did not answer
-		// either is not running or still holds it.
-		_ = l.c.ShutdownDaemon(ctx)
-	}
-	f, err := os.OpenFile(l.c.Dirs.DaemonLock(), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := l.c.takeDaemonLock(ctx)
 	if err != nil {
 		return err
+	}
+	l.unlock = func() { _ = f.Close() }
+	return nil
+}
+
+// takeDaemonLock asks a running daemon to exit and takes its lock once it
+// has; closing the file releases the lock.
+func (c *CLI) takeDaemonLock(ctx context.Context) (*os.File, error) {
+	if c.ShutdownDaemon != nil {
+		// The lock below is what counts: a daemon that did not answer
+		// either is not running or still holds it.
+		_ = c.ShutdownDaemon(ctx)
+	}
+	f, err := os.OpenFile(c.Dirs.DaemonLock(), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
 	}
 	deadline := time.Now().Add(lockWait)
 	for unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		if !time.Now().Before(deadline) {
 			_ = f.Close()
-			return fmt.Errorf("the falar daemon still runs after %s; stop it, then run the command again", lockWait)
+			return nil, fmt.Errorf("the falar daemon still runs after %s; stop it, then run the command again", lockWait)
 		}
 		if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {
 			_ = f.Close()
-			return err
+			return nil, err
 		}
 	}
-	l.unlock = func() { _ = f.Close() }
-	return nil
+	return f, nil
 }
 
 // releaseDaemon gives the daemon lock back.

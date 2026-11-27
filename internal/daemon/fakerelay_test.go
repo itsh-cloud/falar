@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -1007,6 +1008,8 @@ func (n *node) start() {
 		tick:       20 * time.Millisecond,
 		ackEvery:   50 * time.Millisecond,
 		pidAlive:   func(int) bool { return true },
+		// Tests never run a real codex; wakeNet records the runs instead.
+		codexQueue: func(context.Context, string, string, string, string) error { return errors.New("no codex in tests") },
 	}
 	if n.net.tweak != nil {
 		n.net.tweak(&cfg)
