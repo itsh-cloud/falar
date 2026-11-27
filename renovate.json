@@ -6,7 +6,7 @@
   ],
   "packageRules": [
     {
-      "description": "Soak period before an update is eligible. Scoped by datasource on purpose: minimumReleaseAgeBehaviour defaults to timestamp-required, so a bare global value would withhold FOREVER anything whose datasource reports no release timestamp. docker is excluded for that reason (it reports a timestamp only for Docker Hub), which does mean container images get no soak and rely on review instead.",
+      "description": "Soak period before an update is eligible. Scoped by datasource because minimumReleaseAgeBehaviour defaults to timestamp-required, which would hold back for good every update whose datasource reports no release timestamp. docker reports one only for Docker Hub, so it is left out and images get no soak.",
       "matchDatasources": [
         "go",
         "maven",
