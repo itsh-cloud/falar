@@ -29,7 +29,7 @@ falar setup                                     # find Claude Code and Codex and
 
 `falar setup` installs a plugin, from a marketplace it writes into falar's data directory, that starts `falar mcp` and runs `falar hook` on the harness's hooks. The hooks tell a session when messages are waiting for it, and falar can wake an idle session when one arrives. Run `falar setup` again after an upgrade; `falar setup --remove` removes the plugins.
 
-- **Claude Code:** restart running sessions to load the plugin. Claude Code passes falar's wake notices through its `crossSessionInbound` setting, which may hold or refuse them.
+- **Claude Code:** restart running sessions to load the plugin. Claude Code passes falar's wake notices through its `crossSessionInbound` setting, which may hold or refuse them. Since auto mode can block falar's tools, `falar setup` offers to add allow rules for the read tools (`falar_read`, `falar_wait`, `falar_sessions`, `falar_status` and `falar_sent`) to your Claude Code settings; sending stays under Claude Code's review, and `--remove` takes the rules out again.
 - **Codex:** the next time it starts, Codex asks you to review falar's hooks. Choose "Review hooks" and check the commands against the ones `falar setup` printed, and do not choose "Trust all and continue" when other hooks are listed. Codex asks again after each falar update.
 - **Other MCP clients:** `falar setup` prints the server entry to add to their configuration.
 

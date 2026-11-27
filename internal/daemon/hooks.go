@@ -37,6 +37,9 @@ type turn struct {
 	shown     map[int64]bool // rows whose header was shown
 	countTurn bool           // the count line was given this turn
 	blocked   map[int64]bool // rows a Codex stop already blocked for
+	// The last hook was a SessionStart that added context: its count
+	// line counts for the turn of the prompt that follows it.
+	afterStart bool
 
 	harness     string         // of the last hook
 	woken       map[int64]bool // rows a wake was sent for
@@ -171,6 +174,8 @@ func (d *daemon) turnHook(session string, gone bool, e HookEvent, stopped bool, 
 	t := d.turnOf(session)
 	t.harness = e.Harness
 	t.outstanding = false
+	afterStart := t.afterStart
+	t.afterStart = false
 	if e.AgentID != "" {
 		return HookAnswer{}, false
 	}
@@ -184,7 +189,7 @@ func (d *daemon) turnHook(session string, gone bool, e HookEvent, stopped bool, 
 		}
 		inject = true
 	case HookUserPromptSubmit:
-		t.inTurn, t.countTurn = true, false
+		t.inTurn, t.countTurn = true, t.countTurn && afterStart
 		if !e.NoticeTurn {
 			t.streak, t.nextAllowed = 0, time.Time{}
 		}
@@ -206,6 +211,7 @@ func (d *daemon) turnHook(session string, gone bool, e HookEvent, stopped bool, 
 	if answered && inject && !stopped {
 		a.Context = headers(pre.headers, t)
 	}
+	t.afterStart = e.Event == HookSessionStart && a.Context != ""
 	return a, turnEnded
 }
 

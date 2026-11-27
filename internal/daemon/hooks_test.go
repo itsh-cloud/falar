@@ -153,6 +153,59 @@ func TestHeadersOnce(t *testing.T) {
 	}
 }
 
+func TestHookCountOnceAfterSessionStart(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	h := newClaude(a)
+	a.deliverIn(h.falar, "s-b", b.id, "hello")
+	if got := h.send(HookUserPromptSubmit).Context; !strings.HasPrefix(got, headerIntro) {
+		t.Fatalf("context %q", got)
+	}
+	h.send(HookStop)
+	count := fmt.Sprintf(countLine, 1)
+	if got := h.sendWith(HookSessionStart, func(e *HookEvent) { e.Source = "clear" }).Context; got != count {
+		t.Fatalf("session start %q, want %q", got, count)
+	}
+	if got := h.send(HookUserPromptSubmit).Context; got != "" {
+		t.Fatalf("the prompt after the session start got %q", got)
+	}
+	h.send(HookStop)
+	if got := h.send(HookUserPromptSubmit).Context; got != count {
+		t.Fatalf("next turn %q, want %q", got, count)
+	}
+}
+
+func TestHookCountAfterCompaction(t *testing.T) {
+	compact := func(e *HookEvent) { e.Source = "compact" }
+	for _, tc := range []struct {
+		name  string
+		steps []string // the hooks between the shown header and the prompt
+	}{
+		{"between turns", []string{HookStop, HookSessionStart}},
+		{"from a prompt", []string{HookStop, HookUserPromptSubmit, HookSessionStart}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tn := newNet(t, "alpha", "beta")
+			a, b := tn.nodes[0], tn.nodes[1]
+			h := newClaude(a)
+			a.deliverIn(h.falar, "s-b", b.id, "hello")
+			if got := h.send(HookUserPromptSubmit).Context; !strings.HasPrefix(got, headerIntro) {
+				t.Fatalf("context %q", got)
+			}
+			for _, e := range tc.steps {
+				if e == HookSessionStart {
+					h.sendWith(e, compact)
+				} else {
+					h.send(e)
+				}
+			}
+			if got, want := h.send(HookUserPromptSubmit).Context, fmt.Sprintf(countLine, 1); got != want {
+				t.Fatalf("the prompt after the compaction got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestHeadersNewOnly(t *testing.T) {
 	tn := newNet(t, "alpha", "beta")
 	a, b := tn.nodes[0], tn.nodes[1]
