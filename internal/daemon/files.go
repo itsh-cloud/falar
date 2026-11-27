@@ -257,6 +257,7 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 	d.fileCheckpointFailed(cerr)
 	d.deleteBlob(ctx, p.Ref.BlobID)
 	d.notifyArrival()
+	d.wakes.add(p.ToSession)
 }
 
 func (d *daemon) retryFile(p store.PendingFile, now time.Time, err error) {
@@ -289,6 +290,7 @@ func (d *daemon) failFile(ctx context.Context, p store.PendingFile, reason strin
 		d.deleteBlob(ctx, p.Ref.BlobID)
 	}
 	d.notifyArrival()
+	d.wakes.add(p.ToSession)
 }
 
 // fileCheckpointFailed logs a checkpoint that failed after a received

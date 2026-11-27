@@ -631,31 +631,37 @@ func (s *Store) PinWithOwnLink(links []chain.Link, pin chain.Pin, seq uint64, l 
 	})
 }
 
-// Session is a harness session registered with this daemon.
+// Session is a harness session registered with this daemon. HarnessPID
+// is the process whose exit ends it, 0 when none is known.
 type Session struct {
-	ID         string
-	HarnessPID int
-	Harness    string
-	Workdir    string
-	Name       string
-	Status     string
-	LastActive time.Time
-	EndedAt    time.Time // zero while the session is live
+	ID               string
+	HarnessPID       int
+	Harness          string
+	Workdir          string
+	Name             string
+	Status           string
+	LastActive       time.Time
+	EndedAt          time.Time // zero while the session is live
+	HarnessSessionID string
+	HookSeenAt       time.Time // zero until a hook from the session arrived
+	CodexHome        string
+	PermissionMode   string
 }
 
-const sessionCols = "id, harness_pid, harness, workdir, name, status, last_active, ended_at"
+const sessionCols = "id, harness_pid, harness, workdir, name, status, last_active, ended_at, " +
+	"harness_session_id, hook_seen_at, codex_home, permission_mode"
 
 func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var se Session
 	var last int64
-	var ended sql.NullInt64
-	if err := row.Scan(&se.ID, &se.HarnessPID, &se.Harness, &se.Workdir, &se.Name, &se.Status, &last, &ended); err != nil {
+	var ended, hookSeen sql.NullInt64
+	if err := row.Scan(&se.ID, &se.HarnessPID, &se.Harness, &se.Workdir, &se.Name, &se.Status, &last, &ended,
+		&se.HarnessSessionID, &hookSeen, &se.CodexHome, &se.PermissionMode); err != nil {
 		return Session{}, err
 	}
 	se.LastActive = fromUnix(last)
-	if ended.Valid {
-		se.EndedAt = fromUnix(ended.Int64)
-	}
+	se.EndedAt = fromNullUnix(ended)
+	se.HookSeenAt = fromNullUnix(hookSeen)
 	return se, nil
 }
 
@@ -665,15 +671,18 @@ func nullTime(t time.Time) sql.NullInt64 {
 
 // UpsertSession creates or replaces the session with se.ID.
 func (s *Store) UpsertSession(se Session) error {
-	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET harness_pid = excluded.harness_pid, harness = excluded.harness,
 		workdir = excluded.workdir, name = excluded.name, status = excluded.status,
-		last_active = excluded.last_active, ended_at = excluded.ended_at`,
-		se.ID, se.HarnessPID, se.Harness, se.Workdir, se.Name, se.Status, unix(se.LastActive), nullTime(se.EndedAt))
+		last_active = excluded.last_active, ended_at = excluded.ended_at,
+		harness_session_id = excluded.harness_session_id, hook_seen_at = excluded.hook_seen_at,
+		codex_home = excluded.codex_home, permission_mode = excluded.permission_mode`,
+		se.ID, se.HarnessPID, se.Harness, se.Workdir, se.Name, se.Status, unix(se.LastActive), nullTime(se.EndedAt),
+		se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode)
 }
 
-func (s *Store) oneSession(where string, arg any) (Session, bool, error) {
-	se, err := scanSession(s.db.QueryRow("SELECT "+sessionCols+" FROM sessions WHERE "+where, arg))
+func (s *Store) oneSession(where string, args ...any) (Session, bool, error) {
+	se, err := scanSession(s.db.QueryRow("SELECT "+sessionCols+" FROM sessions WHERE "+where, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, false, nil
 	}
@@ -691,6 +700,18 @@ func (s *Store) Session(id string) (Session, bool, error) {
 // SessionByPID returns the live session of the harness process pid.
 func (s *Store) SessionByPID(pid int) (Session, bool, error) {
 	return s.oneSession("harness_pid = ? AND ended_at IS NULL ORDER BY last_active DESC, id LIMIT 1", pid)
+}
+
+// LiveSessionByHarnessID returns the live session of harness with the
+// harness session ID id.
+func (s *Store) LiveSessionByHarnessID(harness, id string) (Session, bool, error) {
+	return s.oneSession("harness = ? AND harness_session_id = ? AND ended_at IS NULL ORDER BY last_active DESC, id LIMIT 1", harness, id)
+}
+
+// EndedSessionByHarnessID returns the session of harness with the harness
+// session ID id that ended last.
+func (s *Store) EndedSessionByHarnessID(harness, id string) (Session, bool, error) {
+	return s.oneSession("harness = ? AND harness_session_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id LIMIT 1", harness, id)
 }
 
 // ListSessions returns the live sessions ordered by ID.
@@ -1042,12 +1063,19 @@ func (s *Store) StoreIn(m Incoming) (bool, error) {
 	return stored, err
 }
 
-// readable is the condition on inbox row i that its message is unread: a
-// sender session's messages are readable up to its first message with a
-// pending file. Unread and UnreadCount share it.
-const readable = `NOT EXISTS (SELECT 1 FROM inbox p JOIN inbox_files f ON f.row = p.row
-	WHERE f.state = 'pending' AND p.to_session = i.to_session AND p.from_device = i.from_device
-	AND p.from_session = i.from_session AND p.row <= i.row)`
+// readableInbox selects cols from the unread messages of session ?1 as
+// inbox i: a sender session's messages are readable up to its first
+// message with a pending file. Unread, UnreadCount, UnreadHeaders and
+// ReadableUnreadRows share it. The first pending row is found once per
+// sender, so the cost grows with the rows, not with their square.
+func readableInbox(cols string) string {
+	return `WITH first_pending AS (SELECT p.from_device, p.from_session, min(p.row) AS r
+		FROM inbox_files f JOIN inbox p ON p.row = f.row
+		WHERE f.state = 'pending' AND p.to_session = ?1 GROUP BY 1, 2)
+	SELECT ` + cols + ` FROM inbox i LEFT JOIN first_pending fp
+		ON fp.from_device = i.from_device AND fp.from_session = i.from_session
+	WHERE i.to_session = ?1 AND (fp.r IS NULL OR i.row < fp.r)`
+}
 
 // Unread returns up to limit unread messages for session, oldest first,
 // with their files.
@@ -1065,8 +1093,8 @@ func (s *Store) Unread(session string, limit int) ([]Incoming, error) {
 		}
 		m.SentAt, m.ReceivedAt = fromUnix(sent), fromUnix(received)
 		return m, nil
-	}, `SELECT row, id, to_session, from_session, from_device, sent_at, received_at, text
-		FROM inbox i WHERE to_session = ? AND `+readable+` ORDER BY row LIMIT ?`, session, limit)
+	}, readableInbox("i.row, i.id, i.to_session, i.from_session, i.from_device, i.sent_at, i.received_at, i.text")+
+		" ORDER BY i.row LIMIT ?2", session, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1076,6 +1104,50 @@ func (s *Store) Unread(session string, limit int) ([]Incoming, error) {
 		}
 	}
 	return ms, nil
+}
+
+// InHeader is what a hook shows of an unread message: its sender, its
+// size in bytes and how many files it has, never its text.
+type InHeader struct {
+	Row         int64
+	ID          string
+	FromSession string
+	FromDevice  devicekey.ID
+	SentAt      time.Time
+	Bytes       int64
+	Files       int
+}
+
+// UnreadHeaders returns the headers of the unread messages of session,
+// oldest first.
+func (s *Store) UnreadHeaders(session string) ([]InHeader, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (InHeader, error) {
+		var h InHeader
+		var from string
+		var sent int64
+		if err := rows.Scan(&h.Row, &h.ID, &h.FromSession, &from, &sent, &h.Bytes, &h.Files); err != nil {
+			return InHeader{}, fmt.Errorf("store: %w", err)
+		}
+		var err error
+		if h.FromDevice, err = parseID(from); err != nil {
+			return InHeader{}, err
+		}
+		h.SentAt = fromUnix(sent)
+		return h, nil
+	}, readableInbox(`i.row, i.id, i.from_session, i.from_device, i.sent_at, length(CAST(i.text AS BLOB)),
+		(SELECT count(*) FROM inbox_files f WHERE f.row = i.row)`)+" ORDER BY i.row", session)
+}
+
+// ReadableUnreadRows returns the rows of the unread messages of session,
+// oldest first.
+func (s *Store) ReadableUnreadRows(session string) ([]int64, error) {
+	return queryAll(s.db, func(rows *sql.Rows) (int64, error) {
+		var r int64
+		if err := rows.Scan(&r); err != nil {
+			return 0, fmt.Errorf("store: %w", err)
+		}
+		return r, nil
+	}, readableInbox("i.row")+" ORDER BY i.row", session)
 }
 
 // TakeRead deletes the inbox rows once their messages were handed out,
@@ -1106,7 +1178,7 @@ func (s *Store) TakeRead(rows []int64, now time.Time) error {
 // UnreadCount returns the number of unread messages for session.
 func (s *Store) UnreadCount(session string) (int, error) {
 	var n int
-	if err := s.db.QueryRow("SELECT count(*) FROM inbox i WHERE to_session = ? AND "+readable, session).Scan(&n); err != nil {
+	if err := s.db.QueryRow(readableInbox("count(*)"), session).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: %w", err)
 	}
 	return n, nil

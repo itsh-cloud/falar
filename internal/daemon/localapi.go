@@ -57,15 +57,93 @@ type Status struct {
 	Stops      Stops        `json:"stops"`
 	Warnings   []Warning    `json:"warnings"`
 	// MoreWarnings counts the stored warnings Warnings leaves out.
-	MoreWarnings int `json:"more_warnings,omitempty"`
-	Unread       int `json:"unread"`
+	MoreWarnings int                `json:"more_warnings,omitempty"`
+	Unread       int                `json:"unread"`
+	Version      string             `json:"version"`
+	Sessions     []LocalSessionInfo `json:"sessions"`
 }
 
-// Register is daemon POST /sessions/register.
+// LocalSessionInfo is a live session of this device as /status shows it.
+// Wake says how the session is woken: one of the Wake values.
+type LocalSessionInfo struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Harness  string    `json:"harness"`
+	Status   string    `json:"status"`
+	HookSeen time.Time `json:"hook_seen,omitzero"`
+	Wake     string    `json:"wake"`
+}
+
+// Wake values of LocalSessionInfo.
+const (
+	WakeInbox      = "inbox"       // through its falar mcp's inbox socket
+	WakeCodexQueue = "codex_queue" // through codex queue
+	WakePaused     = "paused"      // the wake budget is used up
+	WakeBypass     = "bypass"      // its permission mode is bypass or unknown
+	WakeNone       = "none"
+)
+
+// Routes of daemon.sock for the harness integrations.
+const (
+	PathHookEvent    = "/hooks/event"
+	PathSessionsWake = "/sessions/wake"
+)
+
+// Register is daemon POST /sessions/register. MCPPID is the registering
+// falar mcp process, which ends a Codex session once it exits.
 type Register struct {
-	HarnessPID int    `json:"harness_pid"`
-	Harness    string `json:"harness"`
-	Workdir    string `json:"workdir"`
+	HarnessPID       int    `json:"harness_pid"`
+	Harness          string `json:"harness"`
+	Workdir          string `json:"workdir"`
+	HarnessSessionID string `json:"harness_session_id,omitempty"`
+	MCPPID           int    `json:"mcp_pid,omitempty"`
+}
+
+// HookEvent is daemon POST /hooks/event: one harness hook, as falar hook
+// passes it on. Event is one of the Hook values.
+type HookEvent struct {
+	Event            string `json:"event"`
+	Harness          string `json:"harness"`
+	HarnessSessionID string `json:"harness_session_id"`
+	HarnessPID       int    `json:"harness_pid"`
+	Workdir          string `json:"workdir"`
+	Source           string `json:"source,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	PermissionMode   string `json:"permission_mode,omitempty"`
+	AgentID          string `json:"agent_id,omitempty"`
+	StopHookActive   bool   `json:"stop_hook_active,omitempty"`
+	NoticeTurn       bool   `json:"notice_turn,omitempty"`
+	CodexHome        string `json:"codex_home,omitempty"`
+}
+
+// Hook events.
+const (
+	HookSessionStart     = "session_start"
+	HookUserPromptSubmit = "user_prompt_submit"
+	HookPostToolUse      = "post_tool_use"
+	HookStop             = "stop"
+	HookStopFailure      = "stop_failure"
+	HookInterrupt        = "interrupt"
+	HookSessionEnd       = "session_end"
+)
+
+// HookAnswer answers a hook event: Context to add to the model's context,
+// or, for a Codex stop, Block with its Reason.
+type HookAnswer struct {
+	Context string `json:"context,omitempty"`
+	Block   bool   `json:"block,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// WakeWait is daemon POST /sessions/wake.
+type WakeWait struct {
+	Session string `json:"session"`
+}
+
+// WakeAnswer answers a wake wait; Wake is false when it timed out.
+type WakeAnswer struct {
+	Wake   bool `json:"wake"`
+	Unread int  `json:"unread"`
 }
 
 // LocalSession answers a register or a rename.
@@ -314,7 +392,7 @@ type server struct {
 }
 
 func newServer(log *slog.Logger) *server {
-	return &server{uid: os.Getuid(), peerUID: peerUID, log: log}
+	return &server{uid: os.Getuid(), peerUID: PeerUID, log: log}
 }
 
 // listen opens a unix socket at path with mode 0600. Callers hold the
@@ -410,13 +488,15 @@ func (sv *server) handler(admin bool) http.Handler {
 		return mux
 	}
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
-		st := Status{State: StateNotSetUp}
+		st := Status{State: StateNotSetUp, Version: Version, Sessions: []LocalSessionInfo{}}
 		if d := sv.core.Load(); d != nil {
 			st = d.status()
 		}
 		writeLocal(w, http.StatusOK, st)
 	})
 	mux.HandleFunc("POST /sessions/register", route(sv, (*daemon).register))
+	mux.HandleFunc("POST "+PathHookEvent, route(sv, (*daemon).hookEvent))
+	mux.HandleFunc("POST "+PathSessionsWake, route(sv, (*daemon).wakeWait))
 	mux.HandleFunc("GET /peers", route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]Peer, error) {
 		return d.activePeers(ctx)
 	}))

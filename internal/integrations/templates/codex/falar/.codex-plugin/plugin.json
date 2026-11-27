@@ -1,0 +1,5 @@
+{
+  "name": "falar",
+  "version": {{json .Version}},
+  "description": "Messages between the agent sessions of a falar account, on this machine and others."
+}

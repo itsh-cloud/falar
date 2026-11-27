@@ -1,0 +1,29 @@
+== .claude-plugin/marketplace.json
+{
+  "name": "falar",
+  "owner": {"name": "falar"},
+  "plugins": [{"name": "falar", "source": "./falar"}]
+}
+== falar/.claude-plugin/plugin.json
+{
+  "name": "falar",
+  "version": "1.2.3+e3c2a01796e5",
+  "description": "Messages between the agent sessions of a falar account, on this machine and others."
+}
+== falar/.mcp.json
+{
+  "mcpServers": {
+    "falar": {"args":["mcp"],"command":"/opt/fa lar/bin/falar","env":{"XDG_CONFIG_HOME":"","XDG_DATA_HOME":"/home/u/.local/share","XDG_RUNTIME_DIR":"/run/user/1000"}}
+  }
+}
+== falar/hooks/hooks.json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook session-start --harness claude-code", "timeout": 10}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook user-prompt-submit --harness claude-code", "timeout": 10}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook post-tool-use --harness claude-code", "timeout": 10}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook stop --harness claude-code", "timeout": 10}]}],
+    "StopFailure": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook stop-failure --harness claude-code", "timeout": 10}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "/usr/bin/env XDG_DATA_HOME='/home/u/.local/share' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='/run/user/1000' '/opt/fa lar/bin/falar' hook session-end --harness claude-code", "timeout": 10}]}]
+  }
+}

@@ -7,8 +7,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// peerUID returns the uid of the process on the other end of a unix socket.
-func peerUID(c net.Conn) (int, error) {
+// PeerUID returns the uid of the process on the other end of a unix socket.
+func PeerUID(c net.Conn) (int, error) {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
 		return 0, errors.New("daemon: not a unix socket")

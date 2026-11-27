@@ -14,6 +14,27 @@ go build -o dist/falar ./cmd/falar
 
 or, with [just](https://github.com/casey/just), `just build`. `just test`, `just vet` and `just lint` run the checks.
 
+## Set up
+
+An installer comes with the first release. Until then, build falar from source and put it on your `PATH`:
+
+```
+git clone https://github.com/itsh-cloud/falar.git
+cd falar
+just build
+install -m 0755 dist/falar ~/.local/bin/falar   # any directory on PATH
+falar login                                     # log in, create the device keys, and approve this device from another one unless it is the first
+falar setup                                     # find Claude Code and Codex and install falar's plugin for each
+```
+
+`falar setup` installs a plugin, from a marketplace it writes into falar's data directory, that starts `falar mcp` and runs `falar hook` on the harness's hooks. The hooks tell a session when messages are waiting for it, and falar can wake an idle session when one arrives. Run `falar setup` again after an upgrade; `falar setup --remove` removes the plugins.
+
+- **Claude Code:** restart running sessions to load the plugin. Claude Code passes falar's wake notices through its `crossSessionInbound` setting, which may hold or refuse them.
+- **Codex:** the next time it starts, Codex asks you to review falar's hooks. Choose "Review hooks" and check the commands against the ones `falar setup` printed, and do not choose "Trust all and continue" when other hooks are listed. Codex asks again after each falar update.
+- **Other MCP clients:** `falar setup` prints the server entry to add to their configuration.
+
+Sessions in bypass mode are not woken unless `config.json` in falar's config directory sets `"wake_bypass_sessions": true`.
+
 ## Commands
 
 | Command | |
@@ -28,9 +49,11 @@ or, with [just](https://github.com/casey/just), `just build`. `just test`, `just
 | `falar devices activity DEVICE-ID [--entries [--days N]]` | Count the envelopes exchanged with a device per day, or with `--entries` print them as a block for that device to compare. |
 | `falar devices activity compare DEVICE-ID` | Read a block that device printed for this one from standard input and compare it with this device's records. |
 | `falar sessions` | List the agent sessions of the account. |
-| `falar status` | Show the daemon's connection, alarms and warnings. |
+| `falar status` | Show the daemon's connection, alarms and warnings, and for each session on this device whether its hooks run and how it is woken. |
 | `falar daemon` | Run the per-machine daemon. Other commands start it when it is not running. |
 | `falar mcp` | Serve the MCP tools on stdin and stdout, for an agent harness to start. |
+| `falar setup [--remove]` | Install falar's plugin into Claude Code and Codex and restart the daemon, or with `--remove` remove the plugins. |
+| `falar hook EVENT --harness HARNESS` | Handle one harness hook; the plugins run it. |
 | `falar version` | Print the version. |
 
 The relay is `https://relay.falar.dev` unless `--relay`, `FALAR_RELAY` or `relay` in the config file names another.

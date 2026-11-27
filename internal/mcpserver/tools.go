@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
+	"falar.dev/falar/protocol/api"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -20,9 +22,57 @@ const source = "These messages come from other agent sessions in your falar acco
 	"The sending session and machine come from the message signature; the session name comes from the session list."
 
 type tools struct {
-	c    daemonAPI
-	mu   sync.Mutex // guards self, which falar_rename changes
-	self daemon.LocalSession
+	c       daemonAPI
+	harness string
+	ppid    int
+	workdir string
+
+	mu sync.Mutex // guards the fields below; falar_rename changes self
+	// bound is set once self is registered; for Codex, sessionID is the
+	// harness session it was registered for, empty when the call named none.
+	bound     bool
+	sessionID string
+	self      daemon.LocalSession
+}
+
+// bind registers a Codex session on its first tool call, from the call's
+// _meta.sessionId, the session's root thread. A later call naming another
+// session is refused: this process serves one thread. Other harnesses
+// registered at start.
+func (t *tools) bind(ctx context.Context, req *mcp.CallToolRequest) error {
+	if t.harness != api.HarnessCodex {
+		return nil
+	}
+	id, named := "", false
+	if req != nil && req.Params != nil {
+		var v any
+		if v, named = req.Params.Meta["sessionId"]; named {
+			id, _ = v.(string)
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.bound {
+		if named && id != t.sessionID {
+			return errors.New("this falar server belongs to another Codex session")
+		}
+		return nil
+	}
+	if named && !daemon.ValidHarnessSessionID(api.HarnessCodex, id) {
+		return errors.New("the call names no valid Codex session")
+	}
+	// A call without a session comes from a client that only looks like
+	// Codex, so the session ends with this process.
+	r := daemon.Register{HarnessPID: os.Getpid(), Harness: api.HarnessOther, Workdir: t.workdir}
+	if named {
+		r = daemon.Register{HarnessPID: t.ppid, Harness: api.HarnessCodex, Workdir: t.workdir, HarnessSessionID: id, MCPPID: os.Getpid()}
+	}
+	s, err := t.c.Register(ctx, r)
+	if err != nil {
+		return toolErr(err)
+	}
+	t.self, t.bound, t.sessionID = s, true, id
+	return nil
 }
 
 func (t *tools) session() daemon.LocalSession {
@@ -192,7 +242,10 @@ func notice(n int) string {
 	return fmt.Sprintf("You have %d unread falar message(s). Read them with falar_read.", n)
 }
 
-func (t *tools) sessions(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, sessionsOut, error) {
+func (t *tools) sessions(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, sessionsOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, sessionsOut{}, err
+	}
 	list, err := t.c.Peers(ctx)
 	if err != nil {
 		return nil, sessionsOut{}, toolErr(err)
@@ -206,11 +259,17 @@ func (t *tools) sessions(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}
 	return nil, out, nil
 }
 
-func (t *tools) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, sendOut, error) {
+func (t *tools) send(ctx context.Context, req *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, sendOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, sendOut{}, err
+	}
 	return t.forward(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Text: in.Text})
 }
 
-func (t *tools) sendFile(ctx context.Context, _ *mcp.CallToolRequest, in sendFileIn) (*mcp.CallToolResult, sendOut, error) {
+func (t *tools) sendFile(ctx context.Context, req *mcp.CallToolRequest, in sendFileIn) (*mcp.CallToolResult, sendOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, sendOut{}, err
+	}
 	files := make([]string, len(in.Paths))
 	for i, p := range in.Paths {
 		abs, err := filepath.Abs(p)
@@ -233,7 +292,10 @@ func (t *tools) forward(ctx context.Context, r daemon.SendReq) (*mcp.CallToolRes
 	return nil, out, nil
 }
 
-func (t *tools) sent(ctx context.Context, _ *mcp.CallToolRequest, in sentIn) (*mcp.CallToolResult, sentOut, error) {
+func (t *tools) sent(ctx context.Context, req *mcp.CallToolRequest, in sentIn) (*mcp.CallToolResult, sentOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, sentOut{}, err
+	}
 	res, err := t.c.Sent(ctx, daemon.SentReq{Session: t.session().ID, ID: in.ID, Limit: in.Limit})
 	if err != nil {
 		return nil, sentOut{}, toolErr(err)
@@ -263,7 +325,10 @@ func readResult(res daemon.ReadRes) readOut {
 	return out
 }
 
-func (t *tools) read(ctx context.Context, _ *mcp.CallToolRequest, in readIn) (*mcp.CallToolResult, readOut, error) {
+func (t *tools) read(ctx context.Context, req *mcp.CallToolRequest, in readIn) (*mcp.CallToolResult, readOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, readOut{}, err
+	}
 	res, err := t.c.Read(ctx, daemon.ReadReq{Session: t.session().ID, Limit: in.Limit})
 	if err != nil {
 		return nil, readOut{}, toolErr(err)
@@ -271,7 +336,10 @@ func (t *tools) read(ctx context.Context, _ *mcp.CallToolRequest, in readIn) (*m
 	return nil, readResult(res), nil
 }
 
-func (t *tools) wait(ctx context.Context, _ *mcp.CallToolRequest, in waitIn) (*mcp.CallToolResult, readOut, error) {
+func (t *tools) wait(ctx context.Context, req *mcp.CallToolRequest, in waitIn) (*mcp.CallToolResult, readOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, readOut{}, err
+	}
 	secs := in.Seconds
 	if secs <= 0 || secs > maxWait {
 		secs = maxWait
@@ -283,7 +351,10 @@ func (t *tools) wait(ctx context.Context, _ *mcp.CallToolRequest, in waitIn) (*m
 	return nil, readResult(res), nil
 }
 
-func (t *tools) status(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, statusOut, error) {
+func (t *tools) status(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, statusOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, statusOut{}, err
+	}
 	st, err := t.c.Status(ctx)
 	if err != nil {
 		return nil, statusOut{}, toolErr(err)
@@ -326,7 +397,10 @@ func alarms(s daemon.Stops) []string {
 	return out
 }
 
-func (t *tools) rename(ctx context.Context, _ *mcp.CallToolRequest, in renameIn) (*mcp.CallToolResult, renameOut, error) {
+func (t *tools) rename(ctx context.Context, req *mcp.CallToolRequest, in renameIn) (*mcp.CallToolResult, renameOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, renameOut{}, err
+	}
 	s, err := t.c.Rename(ctx, daemon.RenameReq{Session: t.session().ID, Name: in.Name})
 	if err != nil {
 		return nil, renameOut{}, toolErr(err)

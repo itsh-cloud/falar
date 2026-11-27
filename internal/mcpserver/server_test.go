@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,6 +32,20 @@ type fakeDaemon struct {
 	sendErr  error
 	lastRead daemon.ReadReq
 	sentReqs []daemon.SentReq
+	regs     []daemon.Register
+}
+
+func (f *fakeDaemon) Register(_ context.Context, r daemon.Register) (daemon.LocalSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.regs = append(f.regs, r)
+	return daemon.LocalSession{ID: fmt.Sprintf("session-%d", len(f.regs)), Name: "alpha/w"}, nil
+}
+
+func (f *fakeDaemon) registers() []daemon.Register {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]daemon.Register(nil), f.regs...)
 }
 
 func (f *fakeDaemon) Peers(context.Context) ([]daemon.Peer, error) {
@@ -94,9 +109,14 @@ var self = daemon.LocalSession{ID: "own-session", Name: "alpha/w"}
 
 func connect(t *testing.T, f *fakeDaemon) *mcp.ClientSession {
 	t.Helper()
+	return connectTools(t, &tools{c: f, self: self})
+}
+
+func connectTools(t *testing.T, tl *tools) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
-	if _, err := newServer(f, self).Connect(ctx, st, nil); err != nil {
+	if _, err := newServer(tl).Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).Connect(ctx, ct, nil)
@@ -109,7 +129,13 @@ func connect(t *testing.T, f *fakeDaemon) *mcp.ClientSession {
 
 func callTool(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any, out any) *mcp.CallToolResult {
 	t.Helper()
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	return callParams(t, cs, &mcp.CallToolParams{Name: name, Arguments: args}, out)
+}
+
+// callParams makes the call p and decodes its structured result into out.
+func callParams(t *testing.T, cs *mcp.ClientSession, p *mcp.CallToolParams, out any) *mcp.CallToolResult {
+	t.Helper()
+	res, err := cs.CallTool(context.Background(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,5 +343,105 @@ func TestHarnessDetection(t *testing.T) {
 	}
 	if name, err := processName(os.Getpid()); err != nil || name == "" {
 		t.Fatalf("own process name %q %v", name, err)
+	}
+}
+
+func TestClaudeRegistersSessionID(t *testing.T) {
+	for id, want := range map[string]string{"3f1c2b9e-claude": "3f1c2b9e-claude", "": "", "bad\x1bid": "", strings.Repeat("a", 129): ""} {
+		f := &fakeDaemon{}
+		env := map[string]string{"CLAUDE_CODE_SESSION_ID": id}
+		tl, err := start(context.Background(), f, api.HarnessClaudeCode, 4242, "/w/api", func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		regs := f.registers()
+		if len(regs) != 1 || regs[0] != (daemon.Register{HarnessPID: 4242, Harness: api.HarnessClaudeCode, Workdir: "/w/api", HarnessSessionID: want}) {
+			t.Fatalf("session ID %q: registers %+v", id, regs)
+		}
+		if tl.session().ID != "session-1" {
+			t.Fatalf("session %+v", tl.session())
+		}
+	}
+	// Another harness registers at start too, without a session ID.
+	f := &fakeDaemon{}
+	if _, err := start(context.Background(), f, api.HarnessOther, 7, "/w", func(string) string { return "x" }); err != nil {
+		t.Fatal(err)
+	}
+	if regs := f.registers(); len(regs) != 1 || regs[0] != (daemon.Register{HarnessPID: 7, Harness: api.HarnessOther, Workdir: "/w"}) {
+		t.Fatalf("registers %+v", regs)
+	}
+}
+
+const codexSession = "0199a3b2-7c4d-7e8f-9a0b-1c2d3e4f5a6b"
+
+func codexServer(t *testing.T) (*fakeDaemon, *mcp.ClientSession) {
+	t.Helper()
+	f := &fakeDaemon{}
+	tl, err := start(context.Background(), f, api.HarnessCodex, 4242, "/w/api", func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, connectTools(t, tl)
+}
+
+func callMeta(t *testing.T, cs *mcp.ClientSession, name string, meta mcp.Meta, out any) *mcp.CallToolResult {
+	t.Helper()
+	var args map[string]any
+	if name == "falar_send" {
+		args = map[string]any{"to": "x", "text": "y"}
+	}
+	return callParams(t, cs, &mcp.CallToolParams{Name: name, Meta: meta, Arguments: args}, out)
+}
+
+func TestCodexBindsOnFirstCall(t *testing.T) {
+	f, cs := codexServer(t)
+	if regs := f.registers(); len(regs) != 0 {
+		t.Fatalf("registered at start: %+v", regs)
+	}
+	meta := mcp.Meta{"sessionId": codexSession, "threadId": "0199a3b2-0000-7e8f-9a0b-1c2d3e4f5a6b"}
+	var out sendOut
+	if res := callMeta(t, cs, "falar_send", meta, &out); res.IsError {
+		t.Fatalf("error %+v", res.Content)
+	}
+	want := daemon.Register{HarnessPID: 4242, Harness: api.HarnessCodex, Workdir: "/w/api", HarnessSessionID: codexSession, MCPPID: os.Getpid()}
+	if regs := f.registers(); len(regs) != 1 || regs[0] != want {
+		t.Fatalf("registers %+v", regs)
+	}
+	if len(f.sends) != 1 || f.sends[0].FromSession != "session-1" {
+		t.Fatalf("sends %+v", f.sends)
+	}
+	for _, name := range []string{"falar_sessions", "falar_read", "falar_status"} {
+		if res := callMeta(t, cs, name, meta, nil); res.IsError {
+			t.Fatalf("%s: %+v", name, res.Content)
+		}
+	}
+	if regs := f.registers(); len(regs) != 1 {
+		t.Fatalf("registered again: %+v", regs)
+	}
+	res := callMeta(t, cs, "falar_send", mcp.Meta{"sessionId": "0199a3b2-1111-7e8f-9a0b-1c2d3e4f5a6b"}, nil)
+	if !res.IsError || len(f.sends) != 1 || len(f.registers()) != 1 {
+		t.Fatalf("a call for another session: %+v, %d sends", res, len(f.sends))
+	}
+}
+
+func TestCodexNoSessionID(t *testing.T) {
+	f, cs := codexServer(t)
+	if res := callMeta(t, cs, "falar_sessions", nil, nil); res.IsError {
+		t.Fatalf("error %+v", res.Content)
+	}
+	if regs := f.registers(); len(regs) != 1 || regs[0] != (daemon.Register{HarnessPID: os.Getpid(), Harness: api.HarnessOther, Workdir: "/w/api"}) {
+		t.Fatalf("registers %+v", regs)
+	}
+}
+
+func TestCodexBadSessionID(t *testing.T) {
+	f, cs := codexServer(t)
+	for _, id := range []any{strings.ToUpper(codexSession), "s1", "", 7, nil} {
+		if res := callMeta(t, cs, "falar_send", mcp.Meta{"sessionId": id}, nil); !res.IsError {
+			t.Fatalf("session ID %v: %+v", id, res)
+		}
+	}
+	if regs := f.registers(); len(regs) != 0 || len(f.sends) != 0 {
+		t.Fatalf("registers %+v, sends %+v", regs, f.sends)
 	}
 }

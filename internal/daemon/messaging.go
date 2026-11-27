@@ -560,6 +560,7 @@ func (d *daemon) deliver(ctx context.Context, h envelope.Header, e envelope.Enve
 		if len(m.Files) > 0 {
 			wakeUp(d.files.fetchWake)
 		}
+		d.wakes.add(h.ToSession)
 	}
 	return true
 }
@@ -647,6 +648,10 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 	case limit > 100:
 		limit = 100
 	}
+	// Nothing is delivered in a stop, and nothing then asks for a read.
+	if d.chain.Stops().Any() {
+		return ReadRes{Messages: []InMessage{}}, nil
+	}
 	d.readMu.Lock()
 	defer d.readMu.Unlock()
 	ms, err := d.store.Unread(s.ID, limit)
@@ -677,6 +682,10 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 			res.Messages = append(res.Messages, im)
 			rows[i] = m.Row
 		}
+		// The session list fetch above can take long enough for a stop.
+		if d.chain.Stops().Any() {
+			return ReadRes{Messages: []InMessage{}}, nil
+		}
 		if err := d.store.TakeRead(rows, d.nowSecond()); err != nil {
 			return ReadRes{}, err
 		}
@@ -692,8 +701,40 @@ func (d *daemon) unread(_ context.Context, r UnreadReq) (UnreadRes, error) {
 	if _, err := d.session(r.Session); err != nil {
 		return UnreadRes{}, err
 	}
+	if d.chain.Stops().Any() {
+		return UnreadRes{}, nil
+	}
 	n, err := d.store.UnreadCount(r.Session)
 	return UnreadRes{Unread: n}, err
+}
+
+// unreadHeaders returns the headers of the unread messages of session
+// from local state: the machine from the verified chain, the name from the
+// cached session list, however old, so a hook never waits on the relay.
+func (d *daemon) unreadHeaders(session string) ([]header, error) {
+	hs, err := d.store.UnreadHeaders(session)
+	if err != nil || len(hs) == 0 {
+		return nil, err
+	}
+	d.mu.Lock()
+	names := make(map[string]Peer, len(d.peerCache))
+	for _, p := range d.peerCache {
+		names[p.ID] = p
+	}
+	d.mu.Unlock()
+	st := d.chain.State()
+	out := make([]header, len(hs))
+	for i, h := range hs {
+		out[i] = header{row: h.Row, id: h.ID, session: h.FromSession, machine: h.FromDevice.String(),
+			sentAt: h.SentAt, bytes: h.Bytes, files: h.Files}
+		if e, ok := st.Device(h.FromDevice); ok {
+			out[i].machine = e.Name
+		}
+		if p, ok := names[h.FromSession]; ok && p.DeviceID == h.FromDevice {
+			out[i].name = p.Name
+		}
+	}
+	return out, nil
 }
 
 // maxWait caps a wait below the tool timeouts of the harnesses.
@@ -717,7 +758,7 @@ waiting:
 		if err != nil {
 			return ReadRes{}, err
 		}
-		if n > 0 {
+		if n > 0 && !d.chain.Stops().Any() {
 			break
 		}
 		select {

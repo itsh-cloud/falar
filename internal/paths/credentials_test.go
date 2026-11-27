@@ -63,6 +63,12 @@ func TestLoadConfig(t *testing.T) {
 	if c, err := LoadConfig(d); err != nil || c.Relay != "https://relay.example" {
 		t.Fatalf("config %+v %v", c, err)
 	}
+	if err := os.WriteFile(d.ConfigFile(), []byte(`{"relay":"x","wake_bypass_sessions":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := LoadConfig(d); err != nil || !c.WakeBypassSessions {
+		t.Fatalf("wake_bypass_sessions: %+v %v", c, err)
+	}
 	if err := os.WriteFile(d.ConfigFile(), []byte(`{"relay":"x","other":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

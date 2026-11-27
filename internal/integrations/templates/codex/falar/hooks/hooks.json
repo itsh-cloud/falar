@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": {{hook "session-start"}}, "timeout": 10, "additionalContextLimit": 0}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": {{hook "user-prompt-submit"}}, "timeout": 10, "additionalContextLimit": 0}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": {{hook "post-tool-use"}}, "timeout": 10, "additionalContextLimit": 0}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": {{hook "stop"}}, "timeout": 10}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": {{hook "interrupt"}}, "timeout": 3}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": {{hook "session-end"}}, "timeout": 3}]}]
+  }
+}

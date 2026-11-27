@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -113,6 +114,21 @@ type harness struct {
 	term      *fakeTerm
 	noTerm    bool // the command runs without a controlling terminal
 	shutdowns int
+	hook      *fakeHook
+	ppid      int
+	procs     map[int]proc // the process table falar hook walks
+	// exe is the falar binary falar setup finds, bins the harness
+	// commands on its PATH; rec records the commands it runs.
+	exe        string
+	bins       map[string]bool
+	rec        *recorder
+	onShutdown func()
+}
+
+// proc is a process of a test's process table.
+type proc struct {
+	ppid int
+	name string
 }
 
 // fakeTerm is the controlling terminal of a test. ReadLine answers from
@@ -227,7 +243,34 @@ func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (
 			}
 			return h.term, nil
 		},
-		ShutdownDaemon: func(context.Context) error { h.shutdowns++; return nil },
+		ShutdownDaemon: func(context.Context) error {
+			h.shutdowns++
+			if h.onShutdown != nil {
+				h.onShutdown()
+			}
+			return nil
+		},
+		Executable: func() (string, error) { return h.exe, nil },
+		LookPath: func(name string) (string, error) {
+			if !h.bins[name] {
+				return "", exec.ErrNotFound
+			}
+			return "/usr/bin/" + name, nil
+		},
+		Parent: func(pid int) (int, string, error) {
+			p, ok := h.procs[pid]
+			if !ok {
+				return 0, "", os.ErrNotExist
+			}
+			return p.ppid, p.name, nil
+		},
+		Getppid: func() int { return h.ppid },
+	}
+	if h.hook != nil {
+		c.HookDaemon = h.hook.dial
+	}
+	if h.rec != nil {
+		c.RunCommand = h.rec.run
 	}
 	code := c.Run(ctx, args)
 	return code, out.String()
