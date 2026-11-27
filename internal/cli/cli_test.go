@@ -57,6 +57,13 @@ type fakeAdmin struct {
 	rotations    []daemon.RotationInfo
 	activity     daemon.ActivityReport
 	activityReqs []daemon.ActivityReq
+
+	// linkReqs records the link requests in order; invite and linkInfo
+	// answer them.
+	linkReqs []any
+	invite   daemon.LinkInvite
+	linkInfo daemon.LinkInfo
+	sessions []daemon.LinkSession
 }
 
 func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }
@@ -98,10 +105,16 @@ type fakeDaemon struct {
 	st    daemon.Status
 	err   error
 	peers []daemon.Peer
+	links []daemon.LinkInfo
+	calls int
 }
 
-func (f *fakeDaemon) Status(context.Context) (daemon.Status, error) { return f.st, f.err }
-func (f *fakeDaemon) Peers(context.Context) ([]daemon.Peer, error)  { return f.peers, nil }
+func (f *fakeDaemon) Status(context.Context) (daemon.Status, error) { f.calls++; return f.st, f.err }
+func (f *fakeDaemon) Peers(context.Context) ([]daemon.Peer, error)  { f.calls++; return f.peers, nil }
+func (f *fakeDaemon) Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error) {
+	f.calls++
+	return f.links, nil
+}
 
 type harness struct {
 	daemon    *fakeDaemon

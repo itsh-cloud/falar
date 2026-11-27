@@ -295,3 +295,39 @@ func (c *Client) Rotations(ctx context.Context, id devicekey.ID) ([]daemon.Rotat
 func (c *Client) Activity(ctx context.Context, r daemon.ActivityReq) (daemon.ActivityReport, error) {
 	return call[daemon.ActivityReport](ctx, c, http.MethodPost, "/devices/activity", r)
 }
+
+// Links lists the links of this device, or those r.Session holds.
+func (c *Client) Links(ctx context.Context, r daemon.LinksReq) ([]daemon.LinkInfo, error) {
+	return call[[]daemon.LinkInfo](ctx, c, http.MethodPost, daemon.PathLinks, r)
+}
+
+// LinkSessions lists the live sessions with their directories on the
+// admin socket.
+func (c *Client) LinkSessions(ctx context.Context) ([]daemon.LinkSession, error) {
+	return call[[]daemon.LinkSession](ctx, c, http.MethodGet, daemon.PathLinkSessions, nil)
+}
+
+// LinkInvite creates an invite for a session on the admin socket.
+func (c *Client) LinkInvite(ctx context.Context, r daemon.LinkInviteReq) (daemon.LinkInvite, error) {
+	return call[daemon.LinkInvite](ctx, c, http.MethodPost, daemon.PathLinkInvite, r)
+}
+
+// LinkRedeem redeems an invite for a session on the admin socket.
+func (c *Client) LinkRedeem(ctx context.Context, r daemon.LinkRedeemReq) (daemon.LinkInfo, error) {
+	return call[daemon.LinkInfo](ctx, c, http.MethodPost, daemon.PathLinkRedeem, r)
+}
+
+// LinkAccept accepts the redemption of link, an ID or a label.
+func (c *Client) LinkAccept(ctx context.Context, link string, r daemon.LinkAcceptReq) (daemon.LinkInfo, error) {
+	return call[daemon.LinkInfo](ctx, c, http.MethodPost, daemon.LinkPath(link, daemon.LinkStepAccept), r)
+}
+
+// LinkScope sets this side's inbound scope of link.
+func (c *Client) LinkScope(ctx context.Context, link string, s daemon.LinkScope) (daemon.LinkInfo, error) {
+	return call[daemon.LinkInfo](ctx, c, http.MethodPost, daemon.LinkPath(link, daemon.LinkStepScope), s)
+}
+
+// LinkRevoke ends link.
+func (c *Client) LinkRevoke(ctx context.Context, link string) (daemon.LinkInfo, error) {
+	return call[daemon.LinkInfo](ctx, c, http.MethodPost, daemon.LinkPath(link, daemon.LinkStepRevoke), nil)
+}

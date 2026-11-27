@@ -102,8 +102,12 @@ func (d *daemon) rotationLoop(ctx context.Context) {
 // check, for as long as the process runs: deletion needs no relay, so it
 // goes on while the relay refuses the token.
 func (d *daemon) pruneLoop(ctx context.Context) {
-	d.pruneKeys()
-	tickEvery(ctx, rotationCheckEvery(d.cfg.rotateEvery), d.pruneKeys)
+	prune := func() {
+		d.pruneKeys()
+		d.pruneLinkKeys()
+	}
+	prune()
+	tickEvery(ctx, rotationCheckEvery(d.cfg.rotateEvery), prune)
 }
 
 // rotationTick settles a rejoin, then rotates, outside a stop, when the key
@@ -119,6 +123,7 @@ func (d *daemon) rotationTick(ctx context.Context) {
 	d.settleRetained()
 	d.rotateMu.Lock()
 	defer d.rotateMu.Unlock()
+	d.rotateLinks(ctx)
 	e, ok := d.chain.State().Device(d.self)
 	if !ok {
 		return

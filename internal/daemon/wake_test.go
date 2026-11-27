@@ -601,3 +601,48 @@ func TestCodexQueueOrphanedOutput(t *testing.T) {
 		t.Fatalf("a run that exited 0 with a grandchild holding the output: %v after %v", err, took)
 	}
 }
+
+func TestLinkNoWakeByDefault(t *testing.T) {
+	tn, rig := wakeNet(t, false, nil, "alpha")
+	a := tn.nodes[0]
+	c := newClaude(a)
+	cLink := holdLink(t, c, "quiet claude", false)
+	c.send(HookUserPromptSubmit)
+	c.idle()
+	w := c.waitWake()
+	linkIn(t, a, cLink, 1, "no wake")
+	w.notWoken(t)
+
+	x := newCodex(a, thread1)
+	xLink := holdLink(t, x, "quiet codex", false)
+	x.send(HookUserPromptSubmit)
+	linkIn(t, a, xLink, 1, "no wake")
+	if got := x.send(HookStop); got.Block {
+		t.Fatalf("a Codex stop blocked for a quiet link: %+v", got)
+	}
+	if rig.runCount() != 0 {
+		t.Fatal("a quiet link woke Codex")
+	}
+	if got := x.send(HookUserPromptSubmit).Context; !strings.Contains(got, linkHeaderIntro) {
+		t.Fatalf("no header for the quiet link: %q", got)
+	}
+
+	loud := newCodex(a, thread2)
+	lLink := holdLink(t, loud, "loud", true)
+	loud.send(HookUserPromptSubmit)
+	linkIn(t, a, lLink, 1, "wake")
+	if got := loud.send(HookStop); !got.Block || got.Reason != fmt.Sprintf(stopReason, 1) {
+		t.Fatalf("a loud link did not block the stop: %+v", got)
+	}
+	if got := loud.send(HookStop); got.Block {
+		t.Fatal("the stop blocked twice")
+	}
+	linkIn(t, a, lLink, 2, "wake again")
+	eventually(t, "a wake", func() bool { return rig.runCount() == 1 })
+	rig.mu.Lock()
+	notice := rig.runs[0].notice
+	rig.mu.Unlock()
+	if notice != WakeNotice(2) {
+		t.Fatalf("notice %q", notice)
+	}
+}

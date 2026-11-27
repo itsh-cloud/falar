@@ -50,7 +50,10 @@ const (
 var clearedByRevoke = map[string]bool{warnAckConflict: true, warnSilentPeer: true, warnAckMissing: true}
 
 func (d *daemon) ackLoop(ctx context.Context) {
-	tickEvery(ctx, d.cfg.ackEvery, func() { d.flushAcks(ctx) })
+	tickEvery(ctx, d.cfg.ackEvery, func() {
+		d.flushAcks(ctx)
+		d.flushLinkAcks(ctx)
+	})
 }
 
 // flushAcks seals the queued acknowledgements, up to envelope.MaxAcks per
@@ -388,8 +391,12 @@ func (d *daemon) sent(_ context.Context, r SentReq) (SentRes, error) {
 	}
 	res := SentRes{Messages: make([]SentMessage, 0, len(rows))}
 	for _, row := range rows {
-		res.Messages = append(res.Messages, SentMessage{ID: row.ID, ToSession: row.ToSession, ToDevice: row.ToDevice,
-			SentAt: row.SentAt, Status: string(row.Status), DeliveredAt: row.DeliveredAt, ReadAt: row.ReadAt, Error: row.Error})
+		m := SentMessage{ID: row.ID, ToSession: row.ToSession, ToDevice: row.ToDevice,
+			SentAt: row.SentAt, Status: string(row.Status), DeliveredAt: row.DeliveredAt, ReadAt: row.ReadAt, Error: row.Error}
+		if row.Link != "" {
+			m.Link = d.linkLabel(row.Link)
+		}
+		res.Messages = append(res.Messages, m)
 	}
 	return res, nil
 }

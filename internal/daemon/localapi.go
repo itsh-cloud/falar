@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sync/atomic"
 	"time"
@@ -61,6 +62,8 @@ type Status struct {
 	Unread       int                `json:"unread"`
 	Version      string             `json:"version"`
 	Sessions     []LocalSessionInfo `json:"sessions"`
+	// Links counts the links that have not ended.
+	Links int `json:"links"`
 }
 
 // LocalSessionInfo is a live session of this device as /status shows it.
@@ -164,12 +167,14 @@ type Peer struct {
 	Self     bool         `json:"self"`
 }
 
-// SendReq is daemon POST /send. To is a session ID or a session name.
-// Files are absolute paths of files to send with the text, at most
+// SendReq is daemon POST /send. To is a session ID or a session name;
+// Link, instead of To, is the label or ID of a link the sending session
+// holds. Files are absolute paths of files to send with the text, at most
 // envelope.MaxFiles; with files the text may be empty.
 type SendReq struct {
 	FromSession string   `json:"from_session"`
 	To          string   `json:"to"`
+	Link        string   `json:"link,omitempty"`
 	Text        string   `json:"text"`
 	Files       []string `json:"files,omitempty"`
 }
@@ -211,12 +216,15 @@ type ReadRes struct {
 
 // InMessage is a received message. FromSession and FromDevice come from the
 // signed header, FromMachine from the verified chain, and FromSessionName
-// from the session list only when it maps FromSession to FromDevice.
+// from the session list only when it maps FromSession to FromDevice. A
+// message over a link has Link, this side's label for it, and none of the
+// From fields.
 type InMessage struct {
 	ID              string       `json:"id"`
+	Link            string       `json:"link,omitempty"`
 	FromSession     string       `json:"from_session"`
 	FromSessionName string       `json:"from_session_name,omitempty"`
-	FromDevice      devicekey.ID `json:"from_device"`
+	FromDevice      devicekey.ID `json:"from_device,omitzero"`
 	FromMachine     string       `json:"from_machine"`
 	Text            string       `json:"text"`
 	SentAt          time.Time    `json:"sent_at"`
@@ -247,16 +255,124 @@ type SentRes struct {
 
 // SentMessage is a text message a session sent. Status is held, queued,
 // uploading, sent, delivered, read, expired, refused or failed; Error says
-// why a send failed.
+// why a send failed. A send over a link has Link, the link's label, and no
+// To fields.
 type SentMessage struct {
 	ID          string       `json:"id"`
+	Link        string       `json:"link,omitempty"`
 	ToSession   string       `json:"to_session"`
-	ToDevice    devicekey.ID `json:"to_device"`
+	ToDevice    devicekey.ID `json:"to_device,omitzero"`
 	SentAt      time.Time    `json:"sent_at"`
 	Status      string       `json:"status"`
 	DeliveredAt time.Time    `json:"delivered_at,omitzero"`
 	ReadAt      time.Time    `json:"read_at,omitzero"`
 	Error       string       `json:"error,omitempty"`
+}
+
+// Link routes. PathLinks on daemon.sock lists links; the others are
+// admin.sock routes, LinkPath naming one link by its ID or label.
+const (
+	PathLinks        = "/links"
+	PathLinkInvite   = "/links/invite"
+	PathLinkRedeem   = "/links/redeem"
+	PathLinkSessions = "/links/sessions"
+
+	LinkStepAccept = "accept"
+	LinkStepScope  = "scope"
+	LinkStepRevoke = "revoke"
+)
+
+// LinkPath is the admin route of step for the link with ID or label link.
+func LinkPath(link, step string) string {
+	return PathLinks + "/" + url.PathEscape(link) + "/" + step
+}
+
+// Link roles and states of LinkInfo.
+const (
+	LinkRoleInviter  = "inviter"
+	LinkRoleRedeemer = "redeemer"
+
+	LinkInvited   = "invited"
+	LinkRedeeming = "redeeming"
+	LinkRedeemed  = "redeemed"
+	LinkActive    = "active"
+	LinkEnded     = "ended"
+)
+
+// LinkInfo is a link of this device. Session is the linked session name
+// and Holder the live session holding it, if any. FilesIn and Wake are this
+// side's inbound scope, FilesOut whether the other side accepts files.
+// Ended is the end reason's text.
+type LinkInfo struct {
+	ID          string    `json:"id"`
+	Label       string    `json:"label"`
+	Session     string    `json:"session"`
+	Holder      string    `json:"holder,omitempty"`
+	Role        string    `json:"role"`
+	State       string    `json:"state"`
+	Fingerprint string    `json:"fingerprint,omitempty"`
+	FilesIn     bool      `json:"files_in"`
+	Wake        bool      `json:"wake"`
+	FilesOut    bool      `json:"files_out"`
+	ExpiresAt   time.Time `json:"expires_at,omitzero"`
+	Ended       string    `json:"ended,omitempty"`
+	// Unread counts the messages the link delivered that are still unread.
+	Unread int `json:"unread,omitempty"`
+}
+
+// LinksReq is daemon POST /links: every link of the device with an empty
+// Session, else the links Session holds.
+type LinksReq struct {
+	Session string `json:"session,omitempty"`
+}
+
+// LinkInviteReq is admin POST /links/invite. Dir is the session's
+// directory as the terminal showed it; the daemon refuses another.
+type LinkInviteReq struct {
+	Session string `json:"session"`
+	Dir     string `json:"dir"`
+	Label   string `json:"label"`
+}
+
+// LinkInvite answers an invite. Invite is the invite string, shown only on
+// the terminal.
+type LinkInvite struct {
+	ID        string    `json:"id"`
+	Invite    string    `json:"invite"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// LinkSession is a live session of this device as admin GET
+// /links/sessions lists it, with the directory a link of it binds to.
+type LinkSession struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Dir  string `json:"dir"`
+}
+
+// LinkRedeemReq is admin POST /links/redeem; Files and Wake are this
+// side's inbound scope, and Dir is as for LinkInviteReq.
+type LinkRedeemReq struct {
+	Session string `json:"session"`
+	Dir     string `json:"dir"`
+	Invite  string `json:"invite"`
+	Label   string `json:"label"`
+	Files   bool   `json:"files"`
+	Wake    bool   `json:"wake"`
+}
+
+// LinkScope is admin POST /links/{link}/scope: this side's inbound scope.
+type LinkScope struct {
+	Files bool `json:"files"`
+	Wake  bool `json:"wake"`
+}
+
+// LinkAcceptReq is admin POST /links/{link}/accept. Fingerprint is the one
+// the terminal showed; the daemon refuses another.
+type LinkAcceptReq struct {
+	Fingerprint string `json:"fingerprint"`
+	Files       bool   `json:"files"`
+	Wake        bool   `json:"wake"`
 }
 
 // UnreadReq is daemon POST /unread.
@@ -465,6 +581,14 @@ func (sv *server) handler(admin bool) http.Handler {
 		mux.HandleFunc("POST /pairings/{id}/abort", routeID(sv, func(d *daemon, ctx context.Context, id string) (struct{}, error) {
 			return struct{}{}, d.abortPairing(ctx, id)
 		}))
+		mux.HandleFunc("GET "+PathLinkSessions, route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]LinkSession, error) {
+			return d.linkSessions()
+		}))
+		mux.HandleFunc("POST "+PathLinkInvite, route(sv, (*daemon).inviteLink))
+		mux.HandleFunc("POST "+PathLinkRedeem, route(sv, (*daemon).redeemLink))
+		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepAccept, routeLink(sv, (*daemon).acceptLink))
+		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepScope, routeLink(sv, (*daemon).scopeLink))
+		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepRevoke, routeID(sv, (*daemon).revokeLink))
 		mux.HandleFunc("POST /devices/{id}/revoke", routeID(sv, func(d *daemon, ctx context.Context, id string) (Revoked, error) {
 			dev, err := devicekey.ParseID(id)
 			if err != nil {
@@ -506,6 +630,7 @@ func (sv *server) handler(admin bool) http.Handler {
 	mux.HandleFunc("POST /rename", route(sv, (*daemon).rename))
 	mux.HandleFunc("POST /unread", route(sv, (*daemon).unread))
 	mux.HandleFunc("POST /sent", route(sv, (*daemon).sent))
+	mux.HandleFunc("POST "+PathLinks, route(sv, (*daemon).links))
 	return mux
 }
 
@@ -542,6 +667,24 @@ func routeID[Res any](sv *server, fn func(*daemon, context.Context, string) (Res
 			return
 		}
 		res, err := fn(d, r.Context(), r.PathValue("id"))
+		sv.answer(w, res, err)
+	}
+}
+
+// routeLink is route for a request on the link its path names.
+func routeLink[Req, Res any](sv *server, fn func(*daemon, context.Context, string, Req) (Res, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		d := sv.core.Load()
+		if d == nil {
+			sv.fail(w, errNotSetUp)
+			return
+		}
+		var req Req
+		if err := api.Decode(r.Body, MaxLocalSmall, &req); err != nil {
+			sv.fail(w, userErr(http.StatusBadRequest, "malformed request"))
+			return
+		}
+		res, err := fn(d, r.Context(), r.PathValue("id"), req)
 		sv.answer(w, res, err)
 	}
 }

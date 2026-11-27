@@ -132,6 +132,7 @@ func TestFiles(t *testing.T) {
 	d := Dirs{Data: "/d", Config: "/c", Runtime: "/r"}
 	for _, c := range []struct{ got, want string }{
 		{d.KeysFile(), "/d/keys/keys.json"},
+		{d.LinkKeysFile(), "/d/keys/links.json"},
 		{d.CredentialsFile(), "/d/credentials.json"},
 		{d.StateDB(), "/d/state.db"},
 		{d.DaemonLog(), "/d/daemon.log"},

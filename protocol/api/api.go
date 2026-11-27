@@ -18,6 +18,7 @@ import (
 	"falar.dev/falar/protocol/envelope"
 	"falar.dev/falar/protocol/names"
 	"falar.dev/falar/protocol/pairing"
+	"falar.dev/falar/protocol/xlink"
 )
 
 // Prefix is the base path of every endpoint.
@@ -26,7 +27,8 @@ const Prefix = "/v1"
 // Paths. A session or pairing ID follows PathSessions or PathPairings as
 // one more segment, built by SessionPath, PairingPath and PairingStepPath;
 // an encryption key hash follows PathKeys, built by KeyPath; a blob ID
-// follows PathBlobs, built by BlobPath.
+// follows PathBlobs, built by BlobPath; a link ID follows PathLinks, built
+// by LinkPath, LinkStepPath and LinkBlobPath.
 const (
 	PathConfig      = Prefix + "/config"
 	PathLoginGitHub = Prefix + "/login/github"
@@ -42,6 +44,7 @@ const (
 	PathPairings    = Prefix + "/pairings"
 	PathKeys        = Prefix + "/keys"
 	PathBlobs       = Prefix + "/blobs"
+	PathLinks       = Prefix + "/xlinks"
 )
 
 // Pairing steps, the last segment of a pairing step path.
@@ -50,6 +53,17 @@ const (
 	StepReveal = "reveal"
 	StepGrant  = "grant"
 	StepAbort  = "abort"
+)
+
+// Link steps, the segment after a link ID.
+const (
+	LinkStepOffer    = "offer"
+	LinkStepRedeem   = "redeem"
+	LinkStepAccept   = "accept"
+	LinkStepAnnounce = "announce"
+	LinkStepEnd      = "end"
+	LinkStepMessages = "messages"
+	LinkStepBlobs    = "blobs"
 )
 
 // Query parameters.
@@ -84,6 +98,12 @@ func KeyPath(h devicekey.EncHash) string {
 }
 
 func BlobPath(id string) string { return PathBlobs + "/" + id }
+
+func LinkPath(id string) string { return PathLinks + "/" + id }
+
+func LinkStepPath(id, step string) string { return LinkPath(id) + "/" + step }
+
+func LinkBlobPath(link, blob string) string { return LinkStepPath(link, LinkStepBlobs) + "/" + blob }
 
 // Config is the answer to GET /v1/config. An empty GitHubClientID means
 // GitHub login is off.
@@ -202,19 +222,23 @@ const (
 	EventPairing   = "pairing"
 	EventReady     = "ready"
 	EventHeartbeat = "heartbeat"
+	EventLink      = "xlink"
 )
 
 // Event is one frame of a delivery stream or one element of a poll answer.
-// message carries Seq (the queue position) and Envelope; chain carries
-// ChainSeq and ChainHead; pairing carries PairingID; ready carries Seq (the
-// queue head); sessions and heartbeat carry nothing else.
+// message carries Seq (the queue position) and exactly one of Envelope and
+// LinkEnvelope, the second with LinkID; chain carries ChainSeq and
+// ChainHead; pairing carries PairingID; xlink carries LinkID; ready carries
+// Seq (the queue head); sessions and heartbeat carry nothing else.
 type Event struct {
-	Type      string             `json:"type"`
-	Seq       uint64             `json:"seq,omitempty"`
-	Envelope  *envelope.Envelope `json:"envelope,omitempty"`
-	ChainSeq  uint64             `json:"chain_seq,omitempty"`
-	ChainHead chain.Hash         `json:"chain_head,omitzero"`
-	PairingID string             `json:"pairing_id,omitempty"`
+	Type         string             `json:"type"`
+	Seq          uint64             `json:"seq,omitempty"`
+	Envelope     *envelope.Envelope `json:"envelope,omitempty"`
+	ChainSeq     uint64             `json:"chain_seq,omitempty"`
+	ChainHead    chain.Hash         `json:"chain_head,omitzero"`
+	PairingID    string             `json:"pairing_id,omitempty"`
+	LinkID       string             `json:"link_id,omitempty"`
+	LinkEnvelope *xlink.Envelope    `json:"link_envelope,omitempty"`
 }
 
 // Poll answers GET /v1/poll.
@@ -289,6 +313,93 @@ type PairingGrant struct {
 
 // PairingAbort is the body of an abort, the empty object.
 type PairingAbort struct{}
+
+// Link states, as the relay serves them.
+const (
+	LinkInvited  = "invited"
+	LinkRedeemed = "redeemed"
+	LinkActive   = "active"
+	LinkEnded    = "ended"
+)
+
+// End reasons the relay sets itself, next to the signed reasons of
+// protocol/xlink. The relay ends a removed device's links with EndRelay, so
+// the other account never learns that a device left its chain.
+const (
+	EndExpired = "expired"
+	EndRelay   = "relay"
+)
+
+// LinkCreate is POST /v1/xlinks: the signed offer and the full key its
+// enc_hash names.
+type LinkCreate struct {
+	Offer xlink.Record        `json:"offer"`
+	Enc   devicekey.EncPublic `json:"enc"`
+}
+
+type LinkCreated struct {
+	ID        string    `json:"id"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// LinkOffer answers GET /v1/xlinks/{id}/offer.
+type LinkOffer struct {
+	Offer xlink.Record        `json:"offer"`
+	Enc   devicekey.EncPublic `json:"enc"`
+}
+
+// LinkRedeem is POST /v1/xlinks/{id}/redeem: the sealed redemption and the
+// full key its enc_hash names, which the relay cannot check.
+type LinkRedeem struct {
+	Sealed []byte              `json:"sealed"`
+	Enc    devicekey.EncPublic `json:"enc"`
+}
+
+type LinkAccept struct {
+	Accept xlink.Record `json:"accept"`
+}
+
+type LinkAnnounce struct {
+	Announce xlink.Record        `json:"announce"`
+	Enc      devicekey.EncPublic `json:"enc"`
+}
+
+type LinkEnd struct {
+	End xlink.Record `json:"end"`
+}
+
+// LinkSend is POST /v1/xlinks/{id}/messages, answered by Sent.
+type LinkSend struct {
+	Envelope xlink.Envelope `json:"envelope"`
+}
+
+// LinkEndpoint is one side's newest announcement and the full key its
+// enc_hash names; the inviter's Enc is the offer's key until it announces.
+type LinkEndpoint struct {
+	Announce *xlink.Record       `json:"announce,omitempty"`
+	Enc      devicekey.EncPublic `json:"enc,omitempty"`
+}
+
+// LinkState answers GET /v1/xlinks/{id} and is an element of LinkList. It
+// names no account, device or session of either side.
+type LinkState struct {
+	ID        string        `json:"id"`
+	Role      xlink.Role    `json:"role"` // the caller's
+	State     string        `json:"state"`
+	ExpiresAt time.Time     `json:"expires_at"`
+	Offer     xlink.Record  `json:"offer"`
+	Redeem    []byte        `json:"redeem,omitempty"`
+	Accept    *xlink.Record `json:"accept,omitempty"`
+	Inviter   LinkEndpoint  `json:"inviter"`
+	Redeemer  LinkEndpoint  `json:"redeemer"`
+	End       *xlink.Record `json:"end,omitempty"`
+	EndReason string        `json:"end_reason,omitempty"`
+}
+
+// LinkList answers GET /v1/xlinks.
+type LinkList struct {
+	Links []LinkState `json:"links"`
+}
 
 // ErrBadSession wraps every ValidSession failure.
 var ErrBadSession = errors.New("api: invalid session")

@@ -23,13 +23,17 @@ var ErrBlobTooLarge = errors.New("relay: blob larger than allowed")
 // PutBlob uploads size bytes of file ciphertext from r. An answer whose ID
 // is not in the format of api.ValidID is an error wrapping ErrBadID.
 func (c *Client) PutBlob(ctx context.Context, r io.Reader, size int64) (api.BlobCreated, error) {
+	return c.putBlob(ctx, api.PathBlobs, r, size)
+}
+
+func (c *Client) putBlob(ctx context.Context, path string, r io.Reader, size int64) (api.BlobCreated, error) {
 	var out api.BlobCreated
 	if size < 0 || size > api.MaxBlobBody {
 		return out, ErrBlobTooLarge
 	}
 	ctx, cancel := context.WithTimeout(ctx, blobTimeout)
 	defer cancel()
-	req, err := c.newRequest(ctx, http.MethodPost, api.PathBlobs, nil, true, nil)
+	req, err := c.newRequest(ctx, http.MethodPost, path, nil, true, nil)
 	if err != nil {
 		return out, err
 	}
@@ -39,7 +43,7 @@ func (c *Client) PutBlob(ctx context.Context, r io.Reader, size int64) (api.Blob
 		req.Body = io.NopCloser(r)
 	}
 	req.Header.Set("Content-Type", api.BlobContentType)
-	if err := c.do(c.long, req, api.PathBlobs, api.MaxSmallBody, &out); err != nil {
+	if err := c.do(c.long, req, path, api.MaxSmallBody, &out); err != nil {
 		return out, err
 	}
 	if !api.ValidID(out.ID) {
@@ -54,9 +58,12 @@ func (c *Client) GetBlob(ctx context.Context, id string, max int64) ([]byte, err
 	if !api.ValidID(id) {
 		return nil, ErrBadID
 	}
+	return c.getBlob(ctx, api.BlobPath(id), max)
+}
+
+func (c *Client) getBlob(ctx context.Context, path string, max int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, blobTimeout)
 	defer cancel()
-	path := api.BlobPath(id)
 	req, err := c.newRequest(ctx, http.MethodGet, path, nil, true, nil)
 	if err != nil {
 		return nil, err
@@ -88,7 +95,11 @@ func (c *Client) DeleteBlob(ctx context.Context, id string) error {
 	if !api.ValidID(id) {
 		return ErrBadID
 	}
+	return c.deleteBlob(ctx, api.BlobPath(id))
+}
+
+func (c *Client) deleteBlob(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, blobTimeout)
 	defer cancel()
-	return c.call(ctx, c.long, http.MethodDelete, api.BlobPath(id), nil, true, nil, 0, nil)
+	return c.call(ctx, c.long, http.MethodDelete, path, nil, true, nil, 0, nil)
 }

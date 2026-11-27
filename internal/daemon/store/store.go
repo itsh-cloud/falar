@@ -646,17 +646,20 @@ type Session struct {
 	HookSeenAt       time.Time // zero until a hook from the session arrived
 	CodexHome        string
 	PermissionMode   string
+	// Dir is the directory the name came from, cleaned and with symlinks
+	// resolved; empty when it is not known.
+	Dir string
 }
 
 const sessionCols = "id, harness_pid, harness, workdir, name, status, last_active, ended_at, " +
-	"harness_session_id, hook_seen_at, codex_home, permission_mode"
+	"harness_session_id, hook_seen_at, codex_home, permission_mode, dir"
 
 func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var se Session
 	var last int64
 	var ended, hookSeen sql.NullInt64
 	if err := row.Scan(&se.ID, &se.HarnessPID, &se.Harness, &se.Workdir, &se.Name, &se.Status, &last, &ended,
-		&se.HarnessSessionID, &hookSeen, &se.CodexHome, &se.PermissionMode); err != nil {
+		&se.HarnessSessionID, &hookSeen, &se.CodexHome, &se.PermissionMode, &se.Dir); err != nil {
 		return Session{}, err
 	}
 	se.LastActive = fromUnix(last)
@@ -671,14 +674,14 @@ func nullTime(t time.Time) sql.NullInt64 {
 
 // UpsertSession creates or replaces the session with se.ID.
 func (s *Store) UpsertSession(se Session) error {
-	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET harness_pid = excluded.harness_pid, harness = excluded.harness,
 		workdir = excluded.workdir, name = excluded.name, status = excluded.status,
 		last_active = excluded.last_active, ended_at = excluded.ended_at,
 		harness_session_id = excluded.harness_session_id, hook_seen_at = excluded.hook_seen_at,
-		codex_home = excluded.codex_home, permission_mode = excluded.permission_mode`,
+		codex_home = excluded.codex_home, permission_mode = excluded.permission_mode, dir = excluded.dir`,
 		se.ID, se.HarnessPID, se.Harness, se.Workdir, se.Name, se.Status, unix(se.LastActive), nullTime(se.EndedAt),
-		se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode)
+		se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode, se.Dir)
 }
 
 func (s *Store) oneSession(where string, args ...any) (Session, bool, error) {
@@ -976,10 +979,12 @@ func (s *Store) DropHeld(sender devicekey.ID, id string) error {
 }
 
 // Incoming is a received message for a local session. Row orders the inbox
-// and names the row for TakeRead.
+// and names the row for TakeRead. A message over a link has Link, its link
+// ID, and no sessions or device.
 type Incoming struct {
 	Row         int64
 	ID          string
+	Link        string
 	ToSession   string
 	FromSession string
 	FromDevice  devicekey.ID
@@ -1064,17 +1069,31 @@ func (s *Store) StoreIn(m Incoming) (bool, error) {
 }
 
 // readableInbox selects cols from the unread messages of session ?1 as
-// inbox i: a sender session's messages are readable up to its first
-// message with a pending file. Unread, UnreadCount, UnreadHeaders and
-// ReadableUnreadRows share it. The first pending row is found once per
-// sender, so the cost grows with the rows, not with their square.
+// inbox i: its own messages, and the messages of the links whose session
+// name it holds while it is live and in the link's directory, as long as
+// the link has not ended. A sender session's messages, or a link's, are
+// readable up to its first message with a pending file. Unread,
+// UnreadCount, UnreadHeaders, ReadableUnreadRows and WakeableUnreadRows
+// share it. The first pending row is found once per sender, so the cost
+// grows with the rows, not with their square.
 func readableInbox(cols string) string {
-	return `WITH first_pending AS (SELECT p.from_device, p.from_session, min(p.row) AS r
+	return `WITH held AS (SELECT x.id FROM xlinks x JOIN sessions s ON s.name = x.session_name AND s.dir = x.workdir AND s.dir != ''
+		AND s.ended_at IS NULL WHERE s.id = ?1 AND x.state != 'ended'),
+	first_pending AS (SELECT p.from_device, p.from_session, p.link_id, min(p.row) AS r
 		FROM inbox_files f JOIN inbox p ON p.row = f.row
-		WHERE f.state = 'pending' AND p.to_session = ?1 GROUP BY 1, 2)
+		WHERE f.state = 'pending' AND (p.to_session = ?1 OR p.link_id IN (SELECT id FROM held)) GROUP BY 1, 2, 3)
 	SELECT ` + cols + ` FROM inbox i LEFT JOIN first_pending fp
-		ON fp.from_device = i.from_device AND fp.from_session = i.from_session
-	WHERE i.to_session = ?1 AND (fp.r IS NULL OR i.row < fp.r)`
+		ON fp.from_device = i.from_device AND fp.from_session = i.from_session AND fp.link_id = i.link_id
+	WHERE (i.to_session = ?1 AND i.link_id = '' OR i.link_id IN (SELECT id FROM held)) AND (fp.r IS NULL OR i.row < fp.r)`
+}
+
+// parseFrom parses the stored from_device of an inbox row, which is empty
+// for a link row.
+func parseFrom(link, from string) (devicekey.ID, error) {
+	if link != "" {
+		return devicekey.ID{}, nil
+	}
+	return parseID(from)
 }
 
 // Unread returns up to limit unread messages for session, oldest first,
@@ -1084,16 +1103,16 @@ func (s *Store) Unread(session string, limit int) ([]Incoming, error) {
 		var m Incoming
 		var from string
 		var sent, received int64
-		err := rows.Scan(&m.Row, &m.ID, &m.ToSession, &m.FromSession, &from, &sent, &received, &m.Text)
+		err := rows.Scan(&m.Row, &m.ID, &m.Link, &m.ToSession, &m.FromSession, &from, &sent, &received, &m.Text)
 		if err != nil {
 			return Incoming{}, fmt.Errorf("store: %w", err)
 		}
-		if m.FromDevice, err = parseID(from); err != nil {
+		if m.FromDevice, err = parseFrom(m.Link, from); err != nil {
 			return Incoming{}, err
 		}
 		m.SentAt, m.ReceivedAt = fromUnix(sent), fromUnix(received)
 		return m, nil
-	}, readableInbox("i.row, i.id, i.to_session, i.from_session, i.from_device, i.sent_at, i.received_at, i.text")+
+	}, readableInbox("i.row, i.id, i.link_id, i.to_session, i.from_session, i.from_device, i.sent_at, i.received_at, i.text")+
 		" ORDER BY i.row LIMIT ?2", session, limit)
 	if err != nil {
 		return nil, err
@@ -1106,11 +1125,12 @@ func (s *Store) Unread(session string, limit int) ([]Incoming, error) {
 	return ms, nil
 }
 
-// InHeader is what a hook shows of an unread message: its sender, its
-// size in bytes and how many files it has, never its text.
+// InHeader is what a hook shows of an unread message: its sender or its
+// link, its size in bytes and how many files it has, never its text.
 type InHeader struct {
 	Row         int64
 	ID          string
+	Link        string
 	FromSession string
 	FromDevice  devicekey.ID
 	SentAt      time.Time
@@ -1125,40 +1145,59 @@ func (s *Store) UnreadHeaders(session string) ([]InHeader, error) {
 		var h InHeader
 		var from string
 		var sent int64
-		if err := rows.Scan(&h.Row, &h.ID, &h.FromSession, &from, &sent, &h.Bytes, &h.Files); err != nil {
+		if err := rows.Scan(&h.Row, &h.ID, &h.Link, &h.FromSession, &from, &sent, &h.Bytes, &h.Files); err != nil {
 			return InHeader{}, fmt.Errorf("store: %w", err)
 		}
 		var err error
-		if h.FromDevice, err = parseID(from); err != nil {
+		if h.FromDevice, err = parseFrom(h.Link, from); err != nil {
 			return InHeader{}, err
 		}
 		h.SentAt = fromUnix(sent)
 		return h, nil
-	}, readableInbox(`i.row, i.id, i.from_session, i.from_device, i.sent_at, length(CAST(i.text AS BLOB)),
+	}, readableInbox(`i.row, i.id, i.link_id, i.from_session, i.from_device, i.sent_at, length(CAST(i.text AS BLOB)),
 		(SELECT count(*) FROM inbox_files f WHERE f.row = i.row)`)+" ORDER BY i.row", session)
 }
 
 // ReadableUnreadRows returns the rows of the unread messages of session,
 // oldest first.
 func (s *Store) ReadableUnreadRows(session string) ([]int64, error) {
+	return s.rows(readableInbox("i.row")+" ORDER BY i.row", session)
+}
+
+// WakeableUnreadRows is ReadableUnreadRows without the messages of links
+// whose wake is off.
+func (s *Store) WakeableUnreadRows(session string) ([]int64, error) {
+	return s.rows(readableInbox("i.row")+
+		" AND (i.link_id = '' OR i.link_id IN (SELECT id FROM xlinks WHERE wake = 1)) ORDER BY i.row", session)
+}
+
+func (s *Store) rows(query string, args ...any) ([]int64, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (int64, error) {
 		var r int64
 		if err := rows.Scan(&r); err != nil {
 			return 0, fmt.Errorf("store: %w", err)
 		}
 		return r, nil
-	}, readableInbox("i.row")+" ORDER BY i.row", session)
+	}, query, args...)
 }
 
 // TakeRead deletes the inbox rows once their messages were handed out,
-// queues their read acknowledgements at now, and checkpoints so the text
-// leaves the WAL too. Their IDs stay seen. Rows stored before the
-// signed-envelope record existed carry no sig_hash and queue none.
+// queues their read acknowledgements at now, a link row's in its link's
+// queue while the link has not ended, and checkpoints so the text leaves
+// the WAL too. Their IDs stay seen. Rows stored before the signed-envelope
+// record existed carry no sig_hash and queue none.
 func (s *Store) TakeRead(rows []int64, now time.Time) error {
 	err := s.tx(func(tx *sql.Tx) error {
 		for _, r := range rows {
 			_, err := tx.Exec(`INSERT INTO ack_out (to_device, id, sent_at, kind, sig_hash, queued_at)
-				SELECT from_device, id, sent_at, 'read', sig_hash, ? FROM inbox WHERE row = ? AND sig_hash IS NOT NULL
+				SELECT from_device, id, sent_at, 'read', sig_hash, ? FROM inbox WHERE row = ? AND sig_hash IS NOT NULL AND link_id = ''
+				ON CONFLICT DO NOTHING`, unix(now), r)
+			if err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+			_, err = tx.Exec(`INSERT INTO xlink_ack_out (link_id, id, sent_at, kind, sig_hash, queued_at)
+				SELECT i.link_id, i.id, i.sent_at, 'read', i.sig_hash, ? FROM inbox i JOIN xlinks x ON x.id = i.link_id
+				WHERE i.row = ? AND i.sig_hash IS NOT NULL AND x.state != 'ended'
 				ON CONFLICT DO NOTHING`, unix(now), r)
 			if err != nil {
 				return fmt.Errorf("store: %w", err)
@@ -1188,10 +1227,15 @@ func (s *Store) UnreadCount(session string) (int, error) {
 // now, seen IDs and held envelopes past their expiry, records past
 // RecordRetention, and acknowledgements queued longer than AckQueueAge or
 // to a device not in active. Held text past HeldOutExpiry loses its text
-// and is deleted after RecordRetention, as are failed file sends. It then
-// checkpoints, so deleted text leaves the WAL.
+// and is deleted after RecordRetention, as are failed file sends. Links
+// that ended LinkRetention before now go with all their rows, and link
+// records past their window go (purgeLinks). It then checkpoints, so
+// deleted text leaves the WAL.
 func (s *Store) Purge(now time.Time, active []devicekey.ID) error {
 	err := s.tx(func(tx *sql.Tx) error {
+		if err := purgeLinks(tx, now); err != nil {
+			return err
+		}
 		for _, q := range []struct {
 			sql string
 			arg int64
@@ -1250,7 +1294,7 @@ func (s *Store) AddWarning(kind, subject, detail string, at time.Time) error {
 // EvidenceKinds are the alarm kinds that rest on signed evidence of a
 // misused key. They are listed before the other warnings, and eviction
 // removes every other alarm before them.
-var EvidenceKinds = []string{"ack_conflict", "bad_control", "key_squatted"}
+var EvidenceKinds = []string{"ack_conflict", "bad_control", "key_squatted", "link_misbehaved", "link_unknown_key", "link_ack_conflict"}
 
 // evidenceFirst orders evidence alarms before other rows.
 var evidenceFirst = "kind IN ('" + strings.Join(EvidenceKinds, "', '") + "') DESC"
@@ -1422,6 +1466,7 @@ type SignedRow struct {
 	Lane        string
 	Form        string
 	FromSession string
+	Link        string // the link ID of a send over a link, which has no ToDevice or ToSession
 	ToDevice    devicekey.ID
 	ToSession   string
 	SentAt      time.Time
@@ -1436,10 +1481,14 @@ type SignedRow struct {
 // RecordSigned records r as queued, kept until RecordRetention after its
 // SentAt. It belongs in the transaction that queues the envelope.
 func (t *Tx) RecordSigned(r SignedRow) error {
-	_, err := t.tx.Exec(`INSERT INTO signed (id, lane, form, from_session, to_device, to_session, sent_at, sig_hash, status, purge_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`,
-		r.ID, r.Lane, r.Form, r.FromSession, r.ToDevice.String(), r.ToSession, unix(r.SentAt), r.SigHash[:],
-		unix(r.SentAt.Add(RecordRetention)))
+	to := r.ToDevice.String()
+	if r.Link != "" {
+		to = ""
+	}
+	_, err := t.tx.Exec(`INSERT INTO signed (id, lane, form, from_session, to_device, to_session, sent_at, sig_hash, status, purge_at, link_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+		r.ID, r.Lane, r.Form, r.FromSession, to, r.ToSession, unix(r.SentAt), r.SigHash[:],
+		unix(r.SentAt.Add(RecordRetention)), r.Link)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
@@ -1483,13 +1532,13 @@ func (s *Store) ExpireSigned(now time.Time) error {
 
 // signedUnion lists signed text, held text and file sends in the columns
 // of scanSigned, filtered by one column of all three tables.
-const signedUnion = `SELECT id, lane, form, from_session, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at, NULL
+const signedUnion = `SELECT id, lane, form, from_session, link_id, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at, NULL
 		FROM signed WHERE form = 'text' AND %[1]s = ?1
 	UNION ALL
-	SELECT id, 'text', 'text', from_session, to_device, to_session, created_at, NULL, NULL, status, NULL, NULL, NULL
+	SELECT id, 'text', 'text', from_session, '', to_device, to_session, created_at, NULL, NULL, status, NULL, NULL, NULL
 		FROM held_out WHERE %[1]s = ?1
 	UNION ALL
-	SELECT id, 'text', 'text', from_session, to_device, to_session, created_at, NULL, NULL,
+	SELECT id, 'text', 'text', from_session, link_id, to_device, to_session, created_at, NULL, NULL,
 		CASE WHEN error IS NOT NULL THEN 'failed' WHEN EXISTS (SELECT 1 FROM out_files o WHERE o.id = file_sends.id) THEN 'uploading' ELSE 'queued' END,
 		NULL, NULL, error
 		FROM file_sends WHERE %[1]s = ?1`
@@ -1501,11 +1550,11 @@ func scanSigned(rows *sql.Rows) (SignedRow, error) {
 	var posted, delivered, read sql.NullInt64
 	var h []byte
 	var fail sql.NullString
-	err := rows.Scan(&r.ID, &r.Lane, &r.Form, &r.FromSession, &to, &r.ToSession, &sent, &posted, &h, &r.Status, &delivered, &read, &fail)
+	err := rows.Scan(&r.ID, &r.Lane, &r.Form, &r.FromSession, &r.Link, &to, &r.ToSession, &sent, &posted, &h, &r.Status, &delivered, &read, &fail)
 	if err != nil {
 		return SignedRow{}, fmt.Errorf("store: %w", err)
 	}
-	if r.ToDevice, err = parseID(to); err != nil {
+	if r.ToDevice, err = parseFrom(r.Link, to); err != nil {
 		return SignedRow{}, err
 	}
 	if h != nil {
@@ -1521,14 +1570,14 @@ func scanSigned(rows *sql.Rows) (SignedRow, error) {
 // Signed returns up to limit text messages sent from session fromSession,
 // signed, held or waiting in file_sends, newest first.
 func (s *Store) Signed(fromSession string, limit int) ([]SignedRow, error) {
-	return queryAll(s.db, scanSigned, fmt.Sprintf(signedUnion, "from_session")+" ORDER BY 7 DESC, 1 LIMIT ?2", fromSession, limit)
+	return queryAll(s.db, scanSigned, fmt.Sprintf(signedUnion, "from_session")+" ORDER BY sent_at DESC, id LIMIT ?2", fromSession, limit)
 }
 
 // SignedByID returns the text message id, signed, held or waiting in
 // file_sends, or the control envelope id.
 func (s *Store) SignedByID(id string) (SignedRow, bool, error) {
 	rows, err := queryAll(s.db, scanSigned, fmt.Sprintf(signedUnion, "id")+
-		` UNION ALL SELECT id, lane, form, from_session, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at, NULL
+		` UNION ALL SELECT id, lane, form, from_session, link_id, to_device, to_session, sent_at, first_post_at, sig_hash, status, delivered_at, read_at, NULL
 		FROM signed WHERE form != 'text' AND id = ?1`, id)
 	if err != nil || len(rows) == 0 {
 		return SignedRow{}, false, err
@@ -1657,11 +1706,13 @@ const (
 var ErrQueuedBehindFull = errors.New("store: text waiting behind files for this recipient at its limit")
 
 // FileSend is a send with files, or a send queued behind one from the same
-// session to the same recipient session, waiting to be sealed. Error is set
-// once it failed.
+// session to the same recipient session or over the same link, waiting to
+// be sealed. Error is set once it failed. A send over a link has Link and
+// no ToDevice or ToSession.
 type FileSend struct {
 	ID          string
 	FromSession string
+	Link        string
 	ToDevice    devicekey.ID
 	ToSession   string
 	Text        string
@@ -1688,14 +1739,19 @@ func (f OutFile) Ref() filecrypt.Ref {
 }
 
 // QueueFileSend adds f and its files. A text-only f is refused with
-// ErrQueuedBehindFull once its recipient's limit is reached.
+// ErrQueuedBehindFull once the limit of its recipient device, or of its
+// link, is reached.
 func (t *Tx) QueueFileSend(f FileSend) error {
+	to, col, key := f.ToDevice.String(), "to_device", f.ToDevice.String()
+	if f.Link != "" {
+		to, col, key = "", "link_id", f.Link
+	}
 	if len(f.Files) == 0 {
 		var n int
 		var size int64
 		err := t.tx.QueryRow(`SELECT count(*), coalesce(sum(length(CAST(text AS BLOB))), 0) FROM file_sends s
-			WHERE to_device = ? AND error IS NULL AND NOT EXISTS (SELECT 1 FROM out_files o WHERE o.id = s.id)`,
-			f.ToDevice.String()).Scan(&n, &size)
+			WHERE `+col+` = ? AND link_id = ? AND error IS NULL AND NOT EXISTS (SELECT 1 FROM out_files o WHERE o.id = s.id)`,
+			key, f.Link).Scan(&n, &size)
 		if err != nil {
 			return fmt.Errorf("store: %w", err)
 		}
@@ -1703,8 +1759,8 @@ func (t *Tx) QueueFileSend(f FileSend) error {
 			return ErrQueuedBehindFull
 		}
 	}
-	_, err := t.tx.Exec(`INSERT INTO file_sends (id, from_session, to_device, to_session, text, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		f.ID, f.FromSession, f.ToDevice.String(), f.ToSession, f.Text, unix(f.CreatedAt))
+	_, err := t.tx.Exec(`INSERT INTO file_sends (id, from_session, to_device, to_session, text, created_at, link_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		f.ID, f.FromSession, to, f.ToSession, f.Text, unix(f.CreatedAt), f.Link)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
@@ -1721,8 +1777,18 @@ func (t *Tx) QueueFileSend(f FileSend) error {
 // FileSendWaiting reports whether a send from session from to session to
 // waits in file_sends, so a new send between them must queue behind it.
 func (s *Store) FileSendWaiting(from, to string) (bool, error) {
+	return s.fileSendWaiting("to_session = ? AND link_id = ''", from, to)
+}
+
+// LinkFileSendWaiting reports whether a send from session from over link
+// waits in file_sends, so a new send over the link must queue behind it.
+func (s *Store) LinkFileSendWaiting(from, link string) (bool, error) {
+	return s.fileSendWaiting("link_id = ?", from, link)
+}
+
+func (s *Store) fileSendWaiting(pair, from, to string) (bool, error) {
 	var n int
-	err := s.db.QueryRow("SELECT count(*) FROM file_sends WHERE from_session = ? AND to_session = ? AND error IS NULL",
+	err := s.db.QueryRow("SELECT count(*) FROM file_sends WHERE from_session = ? AND "+pair+" AND error IS NULL",
 		from, to).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("store: %w", err)
@@ -1731,24 +1797,25 @@ func (s *Store) FileSendWaiting(from, to string) (bool, error) {
 }
 
 // FileSendHeads returns, for each pair of sending and recipient session,
-// the oldest send waiting in file_sends with its files, oldest first.
+// and each pair of sending session and link, the oldest send waiting in
+// file_sends with its files, oldest first.
 func (s *Store) FileSendHeads() ([]FileSend, error) {
 	sends, err := queryAll(s.db, func(rows *sql.Rows) (FileSend, error) {
 		var f FileSend
 		var to string
 		var created int64
-		if err := rows.Scan(&f.ID, &f.FromSession, &to, &f.ToSession, &f.Text, &created); err != nil {
+		if err := rows.Scan(&f.ID, &f.FromSession, &f.Link, &to, &f.ToSession, &f.Text, &created); err != nil {
 			return FileSend{}, fmt.Errorf("store: %w", err)
 		}
 		var err error
-		if f.ToDevice, err = parseID(to); err != nil {
+		if f.ToDevice, err = parseFrom(f.Link, to); err != nil {
 			return FileSend{}, err
 		}
 		f.CreatedAt = fromUnix(created)
 		return f, nil
-	}, `SELECT id, from_session, to_device, to_session, text, created_at FROM file_sends f
+	}, `SELECT id, from_session, link_id, to_device, to_session, text, created_at FROM file_sends f
 		WHERE error IS NULL AND NOT EXISTS (SELECT 1 FROM file_sends p WHERE p.error IS NULL
-			AND p.from_session = f.from_session AND p.to_session = f.to_session AND p.rowid < f.rowid)
+			AND p.from_session = f.from_session AND p.to_session = f.to_session AND p.link_id = f.link_id AND p.rowid < f.rowid)
 		ORDER BY rowid`)
 	if err != nil {
 		return nil, err
@@ -1837,9 +1904,11 @@ type InFile struct {
 	Error string
 }
 
-// PendingFile is a received file waiting to land.
+// PendingFile is a received file waiting to land; one that came over a
+// link has Link and no ToSession or FromDevice.
 type PendingFile struct {
 	Row        int64
+	Link       string
 	ToSession  string
 	FromDevice devicekey.ID
 	ReceivedAt time.Time
@@ -1889,11 +1958,11 @@ func (s *Store) PendingFiles(now time.Time) ([]PendingFile, error) {
 		var received int64
 		var sum, key []byte
 		var local sql.NullString
-		err := rows.Scan(&p.Row, &p.Idx, &p.ToSession, &from, &received, &p.Attempts, &p.Ref.Name, &p.Ref.Size, &sum, &key, &p.Ref.BlobID, &local)
+		err := rows.Scan(&p.Row, &p.Idx, &p.Link, &p.ToSession, &from, &received, &p.Attempts, &p.Ref.Name, &p.Ref.Size, &sum, &key, &p.Ref.BlobID, &local)
 		if err != nil {
 			return PendingFile{}, fmt.Errorf("store: %w", err)
 		}
-		if p.FromDevice, err = parseID(from); err != nil {
+		if p.FromDevice, err = parseFrom(p.Link, from); err != nil {
 			return PendingFile{}, err
 		}
 		if len(sum) != len(p.Ref.SHA256) || len(key) != len(p.Ref.Key) {
@@ -1901,7 +1970,7 @@ func (s *Store) PendingFiles(now time.Time) ([]PendingFile, error) {
 		}
 		p.Ref.SHA256, p.Ref.Key, p.ReceivedAt, p.LocalName = filecrypt.Hash(sum), filecrypt.Key(key), fromUnix(received), local.String
 		return p, nil
-	}, `SELECT f.row, f.idx, i.to_session, i.from_device, i.received_at, f.attempts, f.name, f.size, f.sha256, f.key, f.blob_id, f.local_name
+	}, `SELECT f.row, f.idx, i.link_id, i.to_session, i.from_device, i.received_at, f.attempts, f.name, f.size, f.sha256, f.key, f.blob_id, f.local_name
 		FROM inbox_files f JOIN inbox i ON i.row = f.row
 		WHERE f.state = 'pending' AND f.next_try <= ? ORDER BY f.row, f.idx`, unix(now))
 }
@@ -2026,7 +2095,7 @@ func (t *Tx) ApplyAcks(self, from devicekey.ID, acks []envelope.Ack, inWindow fu
 		}
 		var to, form string
 		var h []byte
-		err := t.tx.QueryRow("SELECT to_device, form, sig_hash FROM signed WHERE id = ?", a.ID).Scan(&to, &form, &h)
+		err := t.tx.QueryRow("SELECT to_device, form, sig_hash FROM signed WHERE id = ? AND link_id = ''", a.ID).Scan(&to, &form, &h)
 		if errors.Is(err, sql.ErrNoRows) {
 			conflicts = append(conflicts, a)
 			continue

@@ -25,6 +25,9 @@ const (
 	// MaxBlobBody caps a blob upload and download: the ciphertext of the
 	// largest file. It is raw bytes, not JSON.
 	MaxBlobBody = filecrypt.MaxSize + filecrypt.Overhead
+	// MaxLinkBody caps LinkCreate, LinkOffer, LinkRedeem, LinkAccept,
+	// LinkAnnounce and LinkEnd. LinkSend takes MaxSendBody.
+	MaxLinkBody = 8 << 10
 )
 
 // Response caps, in bytes.
@@ -43,9 +46,13 @@ const (
 	MaxFrame     = MaxSendBody + 1<<10
 	MaxErrorBody = 4 << 10
 	// MaxSmallBody caps the answers that have no cap of their own: Config,
-	// LoginResult, EmailStarted, Appended, Sent, PairingCreated and
-	// BlobCreated.
+	// LoginResult, EmailStarted, Appended, Sent, PairingCreated,
+	// BlobCreated and LinkCreated.
 	MaxSmallBody = 8 << 10
+	// MaxLinkState caps a LinkState answer.
+	MaxLinkState = 32 << 10
+	// MaxLinkList holds at most 64 links of MaxLinkState.
+	MaxLinkList = 2 << 20
 )
 
 // sealOverhead is what HPKE adds to the grant plaintext (docs/protocol.md

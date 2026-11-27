@@ -195,39 +195,9 @@ type FileStore struct {
 // symlink, owned by the current user and not accessible to group or others,
 // in a directory the current user owns and only it can write to.
 func (s FileStore) Load() (Keys, error) {
-	if err := checkDir(filepath.Dir(s.Path)); err != nil {
+	data, err := readFile(s.Path)
+	if err != nil {
 		return Keys{}, err
-	}
-	f, err := openNoFollow(s.Path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return Keys{}, ErrNotFound
-	case isSymlinkErr(err):
-		return Keys{}, fmt.Errorf("%w: symlink", ErrInsecurePerms)
-	case err != nil:
-		return Keys{}, fmt.Errorf("keystore: open: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return Keys{}, fmt.Errorf("keystore: stat: %w", err)
-	}
-	switch {
-	case !fi.Mode().IsRegular():
-		return Keys{}, fmt.Errorf("%w: mode %v", ErrInsecurePerms, fi.Mode())
-	case !ownedByCurrentUser(fi):
-		return Keys{}, fmt.Errorf("%w: owned by another user", ErrInsecurePerms)
-	case fi.Mode().Perm()&0o077 != 0:
-		return Keys{}, fmt.Errorf("%w: mode %v", ErrInsecurePerms, fi.Mode().Perm())
-	case fi.Size() > MaxFile:
-		return Keys{}, ErrTooLarge
-	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxFile+1))
-	if err != nil {
-		return Keys{}, fmt.Errorf("keystore: read: %w", err)
-	}
-	if len(data) > MaxFile {
-		return Keys{}, ErrTooLarge
 	}
 	// Strict but not byte-compared: the file is local, and an encoder change
 	// in a later build must not make the device's own keys unreadable.
@@ -245,6 +215,45 @@ func (s FileStore) Load() (Keys, error) {
 	return k, nil
 }
 
+// readFile reads a key file under the rules of Load.
+func readFile(path string) ([]byte, error) {
+	if err := checkDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	f, err := openNoFollow(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, ErrNotFound
+	case isSymlinkErr(err):
+		return nil, fmt.Errorf("%w: symlink", ErrInsecurePerms)
+	case err != nil:
+		return nil, fmt.Errorf("keystore: open: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("keystore: stat: %w", err)
+	}
+	switch {
+	case !fi.Mode().IsRegular():
+		return nil, fmt.Errorf("%w: mode %v", ErrInsecurePerms, fi.Mode())
+	case !ownedByCurrentUser(fi):
+		return nil, fmt.Errorf("%w: owned by another user", ErrInsecurePerms)
+	case fi.Mode().Perm()&0o077 != 0:
+		return nil, fmt.Errorf("%w: mode %v", ErrInsecurePerms, fi.Mode().Perm())
+	case fi.Size() > MaxFile:
+		return nil, ErrTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxFile+1))
+	if err != nil {
+		return nil, fmt.Errorf("keystore: read: %w", err)
+	}
+	if len(data) > MaxFile {
+		return nil, ErrTooLarge
+	}
+	return data, nil
+}
+
 // Save replaces the key file atomically: it writes a 0600 temporary file in
 // the same directory, syncs it, renames it over Path and syncs the
 // directory. Missing directories are created with mode 0700 and synced into
@@ -258,17 +267,22 @@ func (s FileStore) Save(k Keys) error {
 	if err != nil {
 		return fmt.Errorf("keystore: encode: %w", err)
 	}
+	return writeFile(s.Path, data)
+}
+
+// writeFile replaces the key file at path with data as Save describes.
+func writeFile(path string, data []byte) error {
 	if len(data) > MaxFile {
 		return ErrTooLarge
 	}
-	dir := filepath.Dir(s.Path)
+	dir := filepath.Dir(path)
 	if err := mkdirAll(dir); err != nil {
 		return err
 	}
 	if err := checkDir(dir); err != nil {
 		return err
 	}
-	prefix := "." + filepath.Base(s.Path) + "."
+	prefix := "." + filepath.Base(path) + "."
 	if err := removeStaleTemps(dir, prefix); err != nil {
 		return err
 	}
@@ -292,7 +306,7 @@ func (s FileStore) Save(k Keys) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("keystore: close: %w", err)
 	}
-	if err := os.Rename(tmp.Name(), s.Path); err != nil {
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("keystore: %w", err)
 	}
 	renamed = true

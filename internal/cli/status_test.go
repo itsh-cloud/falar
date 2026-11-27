@@ -45,3 +45,18 @@ s6 "alpha/\\u{1b}[2Jo" other, active, hooks: none, wake: later\u{7}
 		}
 	}
 }
+
+func TestStatusSelfStopLinks(t *testing.T) {
+	h := newHarness(t, nil)
+	h.daemon = &fakeDaemon{st: daemon.Status{State: daemon.StateRunning, Version: Version, Stops: daemon.Stops{Self: true}}}
+	base := "ALARM: a chain link signed with this device's key is not in its own record, so its key may be in someone else's hands; " +
+		"pair this device again as a new device with falar login --rejoin, which revokes its old ID"
+	if code, out := h.run(nil, "status"); code != 0 || !strings.Contains(out, base+". Messages are paused.\n") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	h.daemon.st.Links = 2
+	want := base + "; its link keys sit in the same key store, so also end its links with falar link revoke. Messages are paused.\n"
+	if code, out := h.run(nil, "status"); code != 0 || !strings.Contains(out, want) {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}

@@ -92,6 +92,9 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 	if hid != "" && !ValidHarnessSessionID(harness, hid) {
 		return LocalSession{}, userErr(http.StatusBadRequest, "invalid harness session ID")
 	}
+	if r.Workdir != "" && !filepath.IsAbs(r.Workdir) {
+		return LocalSession{}, userErr(http.StatusBadRequest, "invalid working directory")
+	}
 	byThread := harness == api.HarnessCodex && hid != ""
 	pid := r.HarnessPID
 	if byThread {
@@ -119,10 +122,11 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 		if ok {
 			wasActive := s.Status == api.StatusActive
 			s.LastActive, s.Status = d.nowSecond(), api.StatusActive
+			fillDir(&s, r.Workdir)
 			return s, !wasActive, d.store.UpsertSession(s)
 		}
 		if hid != "" {
-			if s, ok, err = d.reclaim(harness, hid, pid); err != nil || ok {
+			if s, ok, err = d.reclaim(harness, hid, pid, r.Workdir); err != nil || ok {
 				return s, ok, err
 			}
 		}
@@ -164,16 +168,93 @@ func (d *daemon) newSession(harness, workdir string, pid int, harnessSessionID s
 	if err != nil {
 		return store.Session{}, err
 	}
+	dir := resolveDir(workdir)
+	if name, err = d.claimName(name, dir, id); err != nil {
+		return store.Session{}, err
+	}
 	s := store.Session{ID: id, HarnessPID: pid, Harness: harness, Workdir: base, Name: name,
-		Status: api.StatusActive, LastActive: d.nowSecond(), HarnessSessionID: harnessSessionID}
+		Status: api.StatusActive, LastActive: d.nowSecond(), HarnessSessionID: harnessSessionID, Dir: dir}
 	return s, d.store.UpsertSession(s)
+}
+
+// resolveDir is the directory a session's name comes from: workdir
+// cleaned and with symlinks resolved, or empty when it is not absolute or
+// does not resolve.
+func resolveDir(workdir string) string {
+	if !filepath.IsAbs(workdir) {
+		return ""
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Clean(workdir))
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
+// fillDir gives s, a session from before directories were kept, the
+// directory workdir reports once its base name is s's workdir.
+func fillDir(s *store.Session, workdir string) {
+	if s.Dir != "" || workdir == "" || filepath.Base(filepath.Clean(workdir)) != s.Workdir {
+		return
+	}
+	s.Dir = resolveDir(workdir)
+}
+
+// maxNumbered bounds the numbered names claimName gives.
+const maxNumbered = 99
+
+// claimName returns the name a new or revived session id from dir takes
+// for name. A name a link that has not ended names is taken only from the
+// link's directory while no other live session holds it; otherwise the
+// session gets the first of name-2 to name-99 that no live session holds
+// and no such link names, or, when that is no valid name, the device name
+// and the first 8 digits of its ID. The caller holds sessMu.
+func (d *daemon) claimName(name, dir, id string) (string, error) {
+	links, err := d.store.XLinks()
+	if err != nil {
+		return "", err
+	}
+	live, err := d.store.ListSessions()
+	if err != nil {
+		return "", err
+	}
+	linked, mine := map[string]bool{}, true
+	for _, l := range links {
+		if l.State == store.LinkEnded {
+			continue
+		}
+		linked[l.SessionName] = true
+		if l.SessionName == name && (dir == "" || l.Workdir != dir) {
+			mine = false
+		}
+	}
+	held := map[string]bool{}
+	for _, s := range live {
+		if s.ID != id {
+			held[s.Name] = true
+		}
+	}
+	if !linked[name] || mine && !held[name] {
+		return name, nil
+	}
+	for n := 2; n <= maxNumbered; n++ {
+		c := fmt.Sprintf("%s-%d", name, n)
+		if names.ValidName(c) != nil {
+			break
+		}
+		if !held[c] && !linked[c] {
+			return c, nil
+		}
+	}
+	return d.deviceName() + "/" + id[:8], nil
 }
 
 // reclaim revives the session of harness with the harness session ID hid
 // for the process pid: a live one whose process is gone, else the one that
-// ended last. It starts with an unknown permission mode and no hook seen.
-// The caller holds sessMu.
-func (d *daemon) reclaim(harness, hid string, pid int) (store.Session, bool, error) {
+// ended last. It starts with an unknown permission mode and no hook seen,
+// keeps its name unless a link reserves it (claimName), and takes its
+// directory from workdir if it has none. The caller holds sessMu.
+func (d *daemon) reclaim(harness, hid string, pid int, workdir string) (store.Session, bool, error) {
 	s, ok, err := d.store.LiveSessionByHarnessID(harness, hid)
 	if err != nil {
 		return store.Session{}, false, err
@@ -185,6 +266,15 @@ func (d *daemon) reclaim(harness, hid string, pid int) (store.Session, bool, err
 	}
 	s.HarnessPID, s.PermissionMode, s.HookSeenAt = pid, modeUnknown, time.Time{}
 	s.EndedAt, s.Status, s.LastActive = time.Time{}, api.StatusActive, d.nowSecond()
+	fillDir(&s, workdir)
+	// A revival in another directory is a session of that directory, so a
+	// name linked to the old one is numbered.
+	if dir := resolveDir(workdir); dir != "" {
+		s.Dir = dir
+	}
+	if s.Name, err = d.claimName(s.Name, s.Dir, s.ID); err != nil {
+		return store.Session{}, false, err
+	}
 	return s, true, d.store.UpsertSession(s)
 }
 
@@ -355,7 +445,7 @@ func (d *daemon) recordHook(e HookEvent) (s store.Session, push bool, err error)
 			s.HarnessSessionID = e.HarnessSessionID
 		}
 	case codex || e.Event == HookSessionStart && e.Source == "resume":
-		if s, ok, err = d.reclaim(e.Harness, e.HarnessSessionID, pid); err != nil {
+		if s, ok, err = d.reclaim(e.Harness, e.HarnessSessionID, pid, e.Workdir); err != nil {
 			return s, false, err
 		}
 		push = ok
@@ -368,6 +458,7 @@ func (d *daemon) recordHook(e HookEvent) (s store.Session, push bool, err error)
 	}
 	now := d.nowSecond()
 	s.HookSeenAt, s.LastActive, s.Status = now, now, api.StatusActive
+	fillDir(&s, e.Workdir)
 	if codex {
 		s.CodexHome = ""
 		if e.CodexHome != "" && ownedDir(e.CodexHome) {
@@ -481,6 +572,9 @@ func (d *daemon) rename(ctx context.Context, r RenameReq) (LocalSession, error) 
 	}
 	d.sessMu.Lock()
 	s, err := d.liveSession(r.Session)
+	if err == nil && name != s.Name {
+		err = d.checkNotLinked(name)
+	}
 	if err == nil {
 		s.Name = name
 		s.Status = api.StatusActive
@@ -494,6 +588,20 @@ func (d *daemon) rename(ctx context.Context, r RenameReq) (LocalSession, error) 
 	d.push(ctx, s)
 	d.dropPeers()
 	return LocalSession{ID: s.ID, Name: s.Name}, nil
+}
+
+// checkNotLinked refuses name when a link that has not ended names it.
+func (d *daemon) checkNotLinked(name string) error {
+	links, err := d.store.XLinks()
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		if l.State != store.LinkEnded && l.SessionName == name {
+			return userErr(http.StatusConflict, "the name %s belongs to a falar link", name)
+		}
+	}
+	return nil
 }
 
 // checkSessions ends the sessions whose harness process is gone, and the

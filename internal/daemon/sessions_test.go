@@ -11,6 +11,7 @@ import (
 
 	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
 )
 
 func TestRegisterSamePIDSameSession(t *testing.T) {
@@ -524,5 +525,298 @@ func TestCodexHomeChecked(t *testing.T) {
 		if got := a.hook(e).CodexHome; got != want {
 			t.Errorf("CODEX_HOME %s kept as %q, want %q", home, got, want)
 		}
+	}
+}
+
+// putTestLink stores an active link of n on the session name name made
+// from dir, and returns its ID.
+func putTestLink(t *testing.T, n *node, label, name, dir string, wake bool) string {
+	t.Helper()
+	id := randomHex(16)
+	now := time.Now().UTC().Truncate(time.Second)
+	l := store.Link{ID: id, Role: store.LinkInviter, State: store.LinkActive, Label: label, SessionName: name, Workdir: dir,
+		Wake: wake, OwnKeySince: now, CreatedAt: now, ExpiresAt: now.Add(7 * 24 * time.Hour)}
+	// The relay lists it, so a link sync keeps it.
+	xl := n.net.relay.linkSet()
+	xl.mu.Lock()
+	xl.links[id] = &fakeLink{st: api.LinkState{ID: id, State: api.LinkActive, ExpiresAt: l.ExpiresAt}, inviter: n.id, invRelay: n.net.relay}
+	xl.mu.Unlock()
+	if err := n.d.store.PutLink(l, devicekey.KeyID{1}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// linkIn stores a message over link and checks the holder for a wake, as
+// a delivery does, and returns its ID.
+func linkIn(t *testing.T, n *node, link string, counter uint64, text string) string {
+	t.Helper()
+	id := randomHex(16)
+	v, _, err := n.d.store.AcceptLinkEnvelope(store.LinkIncoming{Link: link, ID: id, Lane: store.LaneText, Counter: counter,
+		SentAt: sentAt, ReceivedAt: n.d.nowSecond(), Text: text})
+	if err != nil || v != store.LinkStored {
+		t.Fatalf("store a link message: %v %v", v, err)
+	}
+	n.d.notifyArrival()
+	if l, ok, _ := n.d.store.Link(link); ok {
+		if h, ok := n.d.linkHolder(l); ok {
+			n.d.checkWake(h.ID)
+		}
+	}
+	return id
+}
+
+func mkdir(t *testing.T, parts ...string) string {
+	t.Helper()
+	dir := filepath.Join(append([]string{t.TempDir()}, parts...)...)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestLinkNameReserved(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	dir := mkdir(t, "proj")
+	s1 := a.register(dir)
+	if s1.Name != "alpha/proj" {
+		t.Fatalf("first session %q", s1.Name)
+	}
+	putTestLink(t, a, "to beta", s1.Name, resolveDir(dir), false)
+	if s2 := a.register(dir); s2.Name != "alpha/proj-2" {
+		t.Fatalf("second session %q", s2.Name)
+	}
+	s3 := a.register(dir)
+	if s3.Name != "alpha/proj-3" {
+		t.Fatalf("third session %q", s3.Name)
+	}
+	if _, err := a.d.rename(bg, RenameReq{Session: s3.ID, Name: "proj"}); userText(err) != "the name alpha/proj belongs to a falar link" {
+		t.Fatalf("rename onto a linked name: %v", err)
+	}
+	// An unlinked shared name stays shared.
+	other := mkdir(t, "other")
+	if x, y := a.register(other), a.register(other); x.Name != y.Name {
+		t.Fatalf("unlinked names %q %q", x.Name, y.Name)
+	}
+}
+
+func TestLinkNameReservedDuringInvite(t *testing.T) {
+	p := newLinkPair(t, nil)
+	s, _, _ := p.na.d.store.Session(p.sa.ID)
+	var during atomic.Value
+	p.xl.setHook(func(step string, _ devicekey.ID) *linkAnswer {
+		if step == linkStepCreate {
+			during.Store(p.na.register(s.Dir).Name)
+		}
+		return nil
+	})
+	p.invite("to beta")
+	if got, _ := during.Load().(string); got != s.Name+"-2" {
+		t.Fatalf("a session started during the invite is named %q", got)
+	}
+}
+
+func TestLinkNameOtherDirNumbered(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	acme, globex := mkdir(t, "acme", "api"), mkdir(t, "globex", "api")
+	link := putTestLink(t, a, "acme", "alpha/api", resolveDir(acme), false)
+	linkIn(t, a, link, 1, "for acme")
+	s := a.register(globex)
+	if s.Name != "alpha/api-2" {
+		t.Fatalf("session from another directory: %q", s.Name)
+	}
+	if n := a.unread(s.ID); n != 0 {
+		t.Fatal("a session from another directory reads the link")
+	}
+	putTestLink(t, a, "second", "alpha/api-2", resolveDir(acme), false)
+	if s2 := a.register(mkdir(t, "initech", "api")); s2.Name != "alpha/api-3" {
+		t.Fatalf("past a linked numbered name: %q", s2.Name)
+	}
+	// A revived session from the other directory is numbered too.
+	hid := randomHex(8)
+	pid := int(30000 + nextHookPID.Add(1))
+	start := claudeStart(pid, hid, "startup")
+	start.Workdir = globex
+	rs := a.hook(start)
+	if rs.Name != "alpha/api-4" {
+		t.Fatalf("hook session: %q", rs.Name)
+	}
+	if err := a.d.store.EndSession(rs.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rs.Name = "alpha/api"
+	rs.EndedAt = time.Now()
+	if err := a.d.store.UpsertSession(rs); err != nil {
+		t.Fatal(err)
+	}
+	resume := claudeStart(pid+1, hid, "resume")
+	resume.Workdir = globex
+	if got := a.hook(resume); got.ID != rs.ID || got.Name == "alpha/api" {
+		t.Fatalf("revived from another directory: %+v", got)
+	}
+}
+
+func TestLinkHolderTakeover(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	dir := mkdir(t, "proj")
+	s1 := a.register(dir)
+	link := putTestLink(t, a, "to beta", s1.Name, resolveDir(dir), false)
+	if err := a.d.store.EndSession(s1.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	linkIn(t, a, link, 1, "waited")
+	s2 := a.register(dir)
+	if s2.Name != "alpha/proj" {
+		t.Fatalf("next session from the link's directory: %q", s2.Name)
+	}
+	ms := readLink(t, a, s2)
+	if len(ms) != 1 || ms[0].Text != "waited" || ms[0].Link != "to beta" {
+		t.Fatalf("takeover read: %+v", ms)
+	}
+	linkIn(t, a, link, 2, "later")
+	if _, err := a.d.rename(bg, RenameReq{Session: s2.ID, Name: "elsewhere"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := a.unread(s2.ID); n != 0 {
+		t.Fatal("a session renamed away still holds the link")
+	}
+}
+
+func TestRevivedElsewhereNumbered(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	acme, globex := mkdir(t, "acme", "api"), mkdir(t, "globex", "api")
+	hid := randomHex(8)
+	pid := int(30000 + nextHookPID.Add(1))
+	start := claudeStart(pid, hid, "startup")
+	start.Workdir = acme
+	old := a.hook(start)
+	putTestLink(t, a, "acme", old.Name, resolveDir(acme), false)
+	end := claudeEnd(pid, hid, "other")
+	end.Workdir = acme
+	a.hook(end)
+	resume := claudeStart(pid+1, hid, "resume")
+	resume.Workdir = globex
+	got := a.hook(resume)
+	if got.ID != old.ID || got.Name == old.Name || got.Dir != resolveDir(globex) {
+		t.Fatalf("revived in another directory: %+v", got)
+	}
+}
+
+func TestRevivedSessionNumbered(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	dir := mkdir(t, "proj")
+	hid := randomHex(8)
+	pid := int(30000 + nextHookPID.Add(1))
+	start := claudeStart(pid, hid, "startup")
+	start.Workdir = dir
+	old := a.hook(start)
+	end := claudeEnd(pid, hid, "other")
+	end.Workdir = dir
+	a.hook(end)
+	holder := a.register(dir)
+	if holder.Name != old.Name {
+		t.Fatalf("holder %q", holder.Name)
+	}
+	putTestLink(t, a, "to beta", holder.Name, resolveDir(dir), false)
+	resume := claudeStart(pid+1, hid, "resume")
+	resume.Workdir = dir
+	if got := a.hook(resume); got.ID != old.ID || got.Name != old.Name+"-2" {
+		t.Fatalf("revived: %+v", got)
+	}
+}
+
+func TestSessionDirFilled(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	dir := mkdir(t, "proj")
+	s := a.register(dir)
+	if got := a.stored(s.ID).Dir; got != resolveDir(dir) || got == "" {
+		t.Fatalf("new session dir %q", got)
+	}
+	// A session from before directories were kept.
+	pid := int(30000 + nextHookPID.Add(1))
+	hid := randomHex(8)
+	start := claudeStart(pid, hid, "startup")
+	start.Workdir = dir
+	old := a.hook(start)
+	old.Dir = ""
+	if err := a.d.store.UpsertSession(old); err != nil {
+		t.Fatal(err)
+	}
+	_, err := a.d.inviteLink(bg, LinkInviteReq{Session: old.ID, Dir: sessDir(a, old.ID), Label: "early"})
+	if !strings.Contains(userText(err), "has not reported its directory yet; try again after its next turn") {
+		t.Fatalf("invite before the directory is known: %v", err)
+	}
+	other := HookEvent{Event: HookUserPromptSubmit, Harness: api.HarnessClaudeCode, HarnessPID: pid, HarnessSessionID: hid, Workdir: mkdir(t, "elsewhere")}
+	a.hook(other)
+	if got := a.stored(old.ID).Dir; got != "" {
+		t.Fatalf("dir from a hook in another directory: %q", got)
+	}
+	same := other
+	same.Workdir = dir
+	a.hook(same)
+	if got := a.stored(old.ID).Dir; got != resolveDir(dir) {
+		t.Fatalf("dir from the next hook: %q", got)
+	}
+	if _, err := a.d.register(bg, Register{HarnessPID: 4242, Harness: api.HarnessClaudeCode, Workdir: "relative/proj"}); userText(err) != "invalid working directory" {
+		t.Fatalf("relative register: %v", err)
+	}
+	if _, err := a.d.hookSession(bg, HookEvent{Event: HookUserPromptSubmit, Harness: api.HarnessClaudeCode, HarnessPID: pid,
+		HarnessSessionID: hid, Workdir: "relative"}); err == nil {
+		t.Fatal("a hook with a relative directory was taken")
+	}
+	if ls, err := a.d.register(bg, Register{HarnessPID: 4243, Harness: api.HarnessClaudeCode}); err != nil || a.stored(ls.ID).Dir != "" {
+		t.Fatalf("empty working directory: %+v %v", ls, err)
+	}
+}
+
+func TestSessionDirResolved(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	projA, projB := mkdir(t, "a", "proj"), mkdir(t, "b", "proj")
+	cur := filepath.Join(t.TempDir(), "current")
+	if err := os.Symlink(projA, cur); err != nil {
+		t.Fatal(err)
+	}
+	via, direct := a.register(cur), a.register(projA)
+	if a.stored(via.ID).Dir != a.stored(direct.ID).Dir {
+		t.Fatalf("dirs %q and %q", a.stored(via.ID).Dir, a.stored(direct.ID).Dir)
+	}
+	putTestLink(t, a, "to beta", via.Name, a.stored(via.ID).Dir, false)
+	if err := a.d.store.EndSession(via.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.store.EndSession(direct.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(projB, cur); err != nil {
+		t.Fatal(err)
+	}
+	if s := a.register(cur); s.Name == via.Name {
+		t.Fatalf("a session in the re-pointed directory took the linked name %q", s.Name)
+	}
+}
+
+func TestNumberedNameTooLong(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	label := strings.Repeat("p", 64-len("alpha/"))
+	dir := mkdir(t, label)
+	s1 := a.register(dir)
+	if s1.Name != "alpha/"+label {
+		t.Fatalf("first %q", s1.Name)
+	}
+	putTestLink(t, a, "to beta", s1.Name, resolveDir(dir), false)
+	s2 := a.register(dir)
+	if s2.Name != "alpha/"+s2.ID[:8] {
+		t.Fatalf("numbered past the name limit: %q", s2.Name)
 	}
 }

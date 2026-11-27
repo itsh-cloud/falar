@@ -48,11 +48,31 @@ var codeInfo = map[string]struct {
 }
 
 // Error is the error object of an error answer. Message is free text from
-// the relay for logs; RetryAfter is in seconds.
+// the relay for logs; RetryAfter is in seconds; Limit names the cap a link
+// send ran into.
 type Error struct {
 	Code       string `json:"code"`
 	Message    string `json:"message,omitempty"`
 	RetryAfter int    `json:"retry_after,omitempty"`
+	Limit      string `json:"limit,omitempty"`
+}
+
+// Limits a link send can run into.
+const (
+	LimitLinkRate   = "link_rate"
+	LimitLinkDay    = "link_day"
+	LimitLinkQueue  = "link_queue"
+	LimitLinkBytes  = "link_bytes"
+	LimitAccountDay = "account_day"
+)
+
+// KnownLimit reports whether s is one of the Limit values.
+func KnownLimit(s string) bool {
+	switch s {
+	case LimitLinkRate, LimitLinkDay, LimitLinkQueue, LimitLinkBytes, LimitAccountDay:
+		return true
+	}
+	return false
 }
 
 // ErrorBody is every error answer: {"error": {...}}.
