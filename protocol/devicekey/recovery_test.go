@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"falar.dev/falar/protocol/internal/b32"
 )
 
 var recoveryPattern = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){10}-[0-9A-HJKMNP-TV-Z]{3}$`)
@@ -87,11 +89,11 @@ func TestRecoveryEveryTypoDetected(t *testing.T) {
 		sym := []byte(s)
 		for i := range sym {
 			orig := sym[i]
-			for j := range len(recoveryAlphabet) {
-				if recoveryAlphabet[j] == orig {
+			for j := range len(b32.Alphabet) {
+				if b32.Alphabet[j] == orig {
 					continue
 				}
-				sym[i] = recoveryAlphabet[j]
+				sym[i] = b32.Alphabet[j]
 				if _, err := ParseRecoveryString(string(sym)); !isTypoErr(err) {
 					t.Fatalf("substitution at %d in %q gave %v", i, sym, err)
 				}
@@ -120,46 +122,11 @@ func TestRecoveryFormatErrors(t *testing.T) {
 	}
 
 	// A valid checksum over nonzero pad bits is still malformed.
-	data := seedSymbols(randomSeed(t))
+	seed := randomSeed(t)
+	data := b32.Symbols(seed[:])
 	data[recoveryDataSymbols-1] |= 1
-	sum := bech32mChecksum(recoveryHRP, data[:])
-	var b strings.Builder
-	for _, v := range append(data[:], sum[:]...) {
-		b.WriteByte(recoveryAlphabet[v])
-	}
-	if _, err := ParseRecoveryString(b.String()); !errors.Is(err, ErrRecoveryFormat) {
+	sum := b32.Checksum(recoveryHRP, data)
+	if _, err := ParseRecoveryString(b32.Format(append(data, sum[:]...))); !errors.Is(err, ErrRecoveryFormat) {
 		t.Errorf("nonzero pad bits gave %v, want ErrRecoveryFormat", err)
-	}
-}
-
-// TestBech32mVectors checks the checksum core against BIP-350's valid
-// bech32m strings and rejects a BIP-173 bech32 string.
-func TestBech32mVectors(t *testing.T) {
-	const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-	decode := func(s string) (string, []byte) {
-		sep := strings.LastIndexByte(s, '1')
-		var data []byte
-		for _, c := range s[sep+1:] {
-			data = append(data, byte(strings.IndexRune(charset, c)))
-		}
-		return s[:sep], data
-	}
-	for _, v := range []string{
-		"a1lqfn3a",
-		"abcdef1l7aum6echk45nj3s0wdvt2fg8x9yrzpqzd3ryx",
-		"split1checkupstagehandshakeupstreamerranterredcaperredlc445v",
-		"?1v759aa",
-	} {
-		hrp, data := decode(v)
-		if !bech32mVerify(hrp, data) {
-			t.Errorf("BIP-350 vector %q rejected", v)
-		}
-		sum := bech32mChecksum(hrp, data[:len(data)-6])
-		if string(sum[:]) != string(data[len(data)-6:]) {
-			t.Errorf("checksum of %q = %v, want %v", v, sum, data[len(data)-6:])
-		}
-	}
-	if hrp, data := decode("a12uel5l"); bech32mVerify(hrp, data) {
-		t.Error("bech32 (not bech32m) string accepted")
 	}
 }

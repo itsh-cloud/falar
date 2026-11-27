@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -179,5 +181,68 @@ func TestDialRefusesOtherUID(t *testing.T) {
 	c.hc.CloseIdleConnections()
 	if _, err := c.Status(context.Background()); !errors.Is(err, ErrOtherUser) {
 		t.Errorf("status over a new connection: %v", err)
+	}
+}
+
+func TestLinkRoutes(t *testing.T) {
+	d := paths.Dirs{Runtime: t.TempDir()}
+	ln, err := net.Listen("unix", d.AdminSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	type call struct{ path, body string }
+	var mu sync.Mutex
+	var calls []call
+	srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls = append(calls, call{r.Method + " " + r.URL.EscapedPath(), strings.TrimSpace(string(b))})
+		mu.Unlock()
+		var out any = daemon.LinkInfo{ID: "l1"}
+		switch r.URL.Path {
+		case daemon.PathLinks:
+			out = []daemon.LinkInfo{{ID: "l1"}}
+		case daemon.PathLinkInvite:
+			out = daemon.LinkInvite{ID: "l1"}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	c, err := Dial(d, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if ls, err := c.Links(ctx, daemon.LinksReq{Session: "s1"}); err != nil || len(ls) != 1 || ls[0].ID != "l1" {
+		t.Fatalf("links %+v %v", ls, err)
+	}
+	if _, err := c.LinkInvite(ctx, daemon.LinkInviteReq{Session: "s1", Dir: "/w/proj", Label: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.LinkRedeem(ctx, daemon.LinkRedeemReq{Session: "s1", Dir: "/w/proj", Invite: "inv", Label: "acme", Wake: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.LinkAccept(ctx, "a/b c", daemon.LinkAcceptReq{Fingerprint: "fp", Files: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.LinkScope(ctx, "acme", daemon.LinkScope{Wake: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.LinkRevoke(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{
+		{"POST /links", `{"session":"s1"}`},
+		{"POST /links/invite", `{"session":"s1","dir":"/w/proj","label":"acme"}`},
+		{"POST /links/redeem", `{"session":"s1","dir":"/w/proj","invite":"inv","label":"acme","files":false,"wake":true}`},
+		{"POST /links/a%2Fb%20c/accept", `{"fingerprint":"fp","files":true,"wake":false}`},
+		{"POST /links/acme/scope", `{"files":false,"wake":true}`},
+		{"POST /links/acme/revoke", ``},
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls\n%v\nwant\n%v", calls, want)
 	}
 }

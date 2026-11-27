@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/xlink"
 )
 
 // Transport names a delivery transport.
@@ -300,11 +301,18 @@ func (s *Stream) deliver(ctx context.Context, ev api.Event) error {
 	s.c.noteAnswer()
 	switch ev.Type {
 	case api.EventMessage:
-		if ev.Seq == 0 || ev.Envelope == nil {
+		if ev.Seq == 0 || (ev.Envelope == nil) == (ev.LinkEnvelope == nil) {
+			return errBadEvent
+		}
+		if _, err := xlink.ParseID(ev.LinkID); ev.LinkEnvelope != nil && err != nil {
 			return errBadEvent
 		}
 	case api.EventPairing:
 		if !api.ValidID(ev.PairingID) {
+			return errBadEvent
+		}
+	case api.EventLink:
+		if _, err := xlink.ParseID(ev.LinkID); err != nil {
 			return errBadEvent
 		}
 	case api.EventChain, api.EventSessions, api.EventReady:

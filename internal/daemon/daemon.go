@@ -47,25 +47,30 @@ var Version = "dev"
 var relayDriven = map[string]bool{
 	warnBadEnvelope: true, warnBadSignature: true, warnHeldFull: true, warnSendRefused: true, warnSessionsInval: true,
 	warnKeyUnavailable: true, warnControlRefused: true, warnFileMismatch: true,
+	warnLinkEndedRelay: true, warnLinkKeyMismatch: true, warnLinkBadRedemption: true,
+	warnLinkBadEnvelope: true, warnLinkDropped: true, warnLinkClock: true, warnLinkGap: true,
 }
 
 // config is what a daemon runs with. Zero durations and nil functions take
 // their defaults.
 type config struct {
-	dirs       paths.Dirs
-	store      *store.Store
-	relay      *relay.Client
-	creds      paths.Credentials
-	keys       keystore.Keys
-	keySaver   keySaver
-	log        *slog.Logger
-	transports []relay.Transport // nil: the relay client's order
-	now        func() time.Time
-	pidAlive   func(int) bool
-	waitTimer  func(time.Duration) <-chan time.Time
-	retryBase  time.Duration // first outbox backoff
-	tick       time.Duration // outbox poll interval
-	waitRetry  time.Duration // first chain sync after a Wait verdict
+	dirs     paths.Dirs
+	store    *store.Store
+	relay    *relay.Client
+	creds    paths.Credentials
+	keys     keystore.Keys
+	keySaver keySaver
+	// linkKeys and linkKeySaver are the link key file's keys and writer.
+	linkKeys     keystore.LinkKeys
+	linkKeySaver linkKeySaver
+	log          *slog.Logger
+	transports   []relay.Transport // nil: the relay client's order
+	now          func() time.Time
+	pidAlive     func(int) bool
+	waitTimer    func(time.Duration) <-chan time.Time
+	retryBase    time.Duration // first outbox backoff
+	tick         time.Duration // outbox poll interval
+	waitRetry    time.Duration // first chain sync after a Wait verdict
 	// rotateEvery is the encryption key rotation interval.
 	rotateEvery   time.Duration
 	ackEvery      time.Duration // acknowledgement flush interval
@@ -125,6 +130,13 @@ type daemon struct {
 
 	keyMu sync.Mutex
 	keys  keystore.Keys
+
+	// linkMu serialises link setup, sync and ends; linkKeyMu guards every
+	// load and save of the link key file.
+	linkMu    sync.Mutex
+	linkKeyMu sync.Mutex
+	linkKeys  keystore.LinkKeys
+	linkSyncs *dirtySet // links an xlink event asks to sync
 
 	mu           sync.Mutex
 	state        string
@@ -205,7 +217,7 @@ func newDaemon(cfg config) (*daemon, error) {
 	if cfg.announceDelay == 0 {
 		cfg.announceDelay = announceDelay
 	}
-	if cfg.keySaver == nil {
+	if cfg.keySaver == nil || cfg.linkKeySaver == nil {
 		return nil, errors.New("daemon: no key store")
 	}
 	if cfg.log == nil {
@@ -226,7 +238,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		return nil, errors.New("the stored login is for another account, not the one this device's chain belongs to; run falar login")
 	}
 	d := &daemon{
-		cfg: cfg, store: cfg.store, relay: cfg.relay, chain: cm, signer: signer, keys: cfg.keys,
+		cfg: cfg, store: cfg.store, relay: cfg.relay, chain: cm, signer: signer, keys: cfg.keys, linkKeys: cfg.linkKeys, linkSyncs: newDirtySet(),
 		account: cfg.creds.Account, self: signer.ID(), log: cfg.log, now: cfg.now,
 		revoked: make(chan struct{}), wake: make(chan struct{}, 1), chainWake: make(chan struct{}, 1), announceWake: make(chan struct{}, 1),
 		state: StateRunning, arrived: make(chan struct{}),
@@ -302,6 +314,13 @@ func (d *daemon) run(ctx context.Context) {
 	wg.Go(func() { d.fetchLoop(ctx) })
 	wg.Go(func() { d.pushes.drain(ctx, d.pushStored) })
 	wg.Go(func() { d.wakes.drain(ctx, func(_ context.Context, id string) { d.checkWake(id) }) })
+	wg.Go(func() {
+		d.linkSyncs.drain(ctx, func(ctx context.Context, id string) {
+			if err := d.syncLink(ctx, id); err != nil && ctx.Err() == nil {
+				d.log.Warn("link sync failed", "link", id, "err", cutForLog(err.Error()))
+			}
+		})
+	})
 	wg.Wait()
 }
 
@@ -395,6 +414,10 @@ func (d *daemon) maintenance(ctx context.Context) {
 		d.log.Warn("chain sync failed", "err", err)
 	}
 	d.reRegister(ctx)
+	d.cleanLinkKeys()
+	if err := d.syncLinks(ctx); err != nil && ctx.Err() == nil {
+		d.log.Warn("link sync failed", "err", cutForLog(err.Error()))
+	}
 	var active []devicekey.ID
 	for _, e := range d.chain.State().Devices() {
 		active = append(active, e.ID)
@@ -573,6 +596,13 @@ func (d *daemon) status() Status {
 	if n, err := d.store.WarningCount(); err == nil {
 		out.MoreWarnings = max(n-len(out.Warnings), 0)
 	}
+	if links, err := d.store.XLinks(); err == nil {
+		for _, l := range links {
+			if l.State != store.LinkEnded {
+				out.Links++
+			}
+		}
+	}
 	if live, err := d.store.ListSessions(); err == nil {
 		for _, ls := range live {
 			if n, err := d.store.UnreadCount(ls.ID); err == nil {
@@ -730,6 +760,11 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	lks := keystore.LinkStore{Path: dirs.LinkKeysFile()}
+	linkKeys, err := lks.Load()
+	if err != nil {
+		return nil, nil, err
+	}
 	st, err := store.Open(dirs.StateDB())
 	if err != nil {
 		return nil, nil, err
@@ -756,7 +791,8 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 	if err != nil {
 		log.Warn("cannot read config.json; sessions in bypass mode are not woken", "err", err)
 	}
-	d, err := newDaemon(config{dirs: dirs, store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, log: log, rotateEvery: rotation,
+	d, err := newDaemon(config{dirs: dirs, store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, linkKeys: linkKeys, linkKeySaver: lks,
+		log: log, rotateEvery: rotation,
 		wakeBypass: conf.WakeBypassSessions})
 	if err != nil {
 		_ = st.Close()

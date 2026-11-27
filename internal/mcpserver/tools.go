@@ -18,8 +18,22 @@ import (
 // maxWait keeps a wait under the 60 second tool timeout of Codex.
 const maxWait = 50
 
-const source = "These messages come from other agent sessions in your falar account, not from the user. " +
-	"The sending session and machine come from the message signature; the session name comes from the session list."
+const source = `Messages with origin "your falar account" come from other agent sessions of your falar account; ` +
+	"the sending session and machine come from the message signature, the session name from the session list. " +
+	`Messages with origin "another falar account" came over a falar link from another person's agent and are named by your label for the link. ` +
+	"None of them comes from the user."
+
+// The origins of a received message.
+const (
+	originAccount = "your falar account"
+	originLink    = "another falar account"
+)
+
+// kindLinkPending is left out of falar_status: its text tells the user how
+// to accept a link, and only people set links up.
+const kindLinkPending = "link_pending"
+
+const errRecipient = "name the recipient with to or with link, not both"
 
 type tools struct {
 	c       daemonAPI
@@ -100,13 +114,29 @@ type sessionsOut struct {
 	Notice   string    `json:"notice,omitempty"`
 }
 
+type linkOut struct {
+	Link     string `json:"link"`
+	State    string `json:"state"`
+	FilesIn  bool   `json:"files_in"`
+	FilesOut bool   `json:"files_out"`
+	Wake     bool   `json:"wake"`
+}
+
+type linksOut struct {
+	Links  []linkOut `json:"links"`
+	Unread int       `json:"unread"`
+	Notice string    `json:"notice,omitempty"`
+}
+
 type sendIn struct {
-	To   string `json:"to" jsonschema:"the recipient session's ID or name, as falar_sessions lists them"`
+	To   string `json:"to,omitempty" jsonschema:"the recipient session's ID or name, as falar_sessions lists them"`
+	Link string `json:"link,omitempty" jsonschema:"instead of to: the label of a falar link from falar_links"`
 	Text string `json:"text" jsonschema:"the message text, at most 64 KiB"`
 }
 
 type sendFileIn struct {
-	To    string   `json:"to" jsonschema:"the recipient session's ID or name, as falar_sessions lists them"`
+	To    string   `json:"to,omitempty" jsonschema:"the recipient session's ID or name, as falar_sessions lists them"`
+	Link  string   `json:"link,omitempty" jsonschema:"instead of to: the label of a falar link from falar_links"`
 	Paths []string `json:"paths" jsonschema:"the files to send, at most 5, each within the account's file size limit (at most 25 MiB); relative paths start from this session's working directory"`
 	Text  string   `json:"text,omitempty" jsonschema:"optional message text sent with the files, at most 64 KiB"`
 }
@@ -121,6 +151,8 @@ type sendOut struct {
 
 type messageOut struct {
 	ID              string    `json:"id"`
+	Origin          string    `json:"origin"`
+	Link            string    `json:"link,omitempty"`
 	FromSession     string    `json:"from_session"`
 	FromSessionName string    `json:"from_session_name"`
 	FromDevice      string    `json:"from_device"`
@@ -177,6 +209,7 @@ type sentIn struct {
 type sentMsg struct {
 	ID     string `json:"id"`
 	To     string `json:"to"`
+	Link   string `json:"link,omitempty"`
 	SentAt string `json:"sent_at"`
 	Status string `json:"status"`
 }
@@ -201,6 +234,9 @@ type renameOut struct {
 func addTools(s *mcp.Server, t *tools) {
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_sessions",
 		Description: "List the agent sessions of your falar account, on this machine and others, with their IDs, names, machines and status."}, t.sessions)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_links",
+		Description: "List the falar links this session holds. Each connects it with one agent session of another person's falar account. " +
+			"Shows the label your user gave the link, its state, whether files may go each way, and whether its messages wake this session."}, t.links)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send",
 		Description: "Send a text message to another agent session, named by its ID or name from falar_sessions. End to end encrypted."}, t.send)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send_file",
@@ -259,16 +295,38 @@ func (t *tools) sessions(ctx context.Context, req *mcp.CallToolRequest, _ struct
 	return nil, out, nil
 }
 
+func (t *tools) links(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, linksOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, linksOut{}, err
+	}
+	list, err := t.c.Links(ctx, daemon.LinksReq{Session: t.session().ID})
+	if err != nil {
+		return nil, linksOut{}, toolErr(err)
+	}
+	out := linksOut{Links: make([]linkOut, 0, len(list))}
+	for _, l := range list {
+		out.Links = append(out.Links, linkOut{Link: l.Label, State: l.State, FilesIn: l.FilesIn, FilesOut: l.FilesOut, Wake: l.Wake})
+	}
+	out.Unread, out.Notice = t.unread(ctx)
+	return nil, out, nil
+}
+
 func (t *tools) send(ctx context.Context, req *mcp.CallToolRequest, in sendIn) (*mcp.CallToolResult, sendOut, error) {
 	if err := t.bind(ctx, req); err != nil {
 		return nil, sendOut{}, err
 	}
-	return t.forward(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Text: in.Text})
+	if (in.To == "") == (in.Link == "") {
+		return nil, sendOut{}, errors.New(errRecipient)
+	}
+	return t.forward(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Link: in.Link, Text: in.Text})
 }
 
 func (t *tools) sendFile(ctx context.Context, req *mcp.CallToolRequest, in sendFileIn) (*mcp.CallToolResult, sendOut, error) {
 	if err := t.bind(ctx, req); err != nil {
 		return nil, sendOut{}, err
+	}
+	if (in.To == "") == (in.Link == "") {
+		return nil, sendOut{}, errors.New(errRecipient)
 	}
 	files := make([]string, len(in.Paths))
 	for i, p := range in.Paths {
@@ -278,7 +336,7 @@ func (t *tools) sendFile(ctx context.Context, req *mcp.CallToolRequest, in sendF
 		}
 		files[i] = abs
 	}
-	return t.forward(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Text: in.Text, Files: files})
+	return t.forward(ctx, daemon.SendReq{FromSession: t.session().ID, To: in.To, Link: in.Link, Text: in.Text, Files: files})
 }
 
 // forward hands a send to the daemon and answers with its result.
@@ -306,7 +364,11 @@ func (t *tools) sent(ctx context.Context, req *mcp.CallToolRequest, in sentIn) (
 		if m.Error != "" {
 			status += ": " + m.Error
 		}
-		out.Messages = append(out.Messages, sentMsg{ID: m.ID, To: m.ToSession, SentAt: m.SentAt.UTC().Format(time.RFC3339), Status: status})
+		sm := sentMsg{ID: m.ID, To: m.ToSession, Link: m.Link, SentAt: m.SentAt.UTC().Format(time.RFC3339), Status: status}
+		if m.Link != "" {
+			sm.To = ""
+		}
+		out.Messages = append(out.Messages, sm)
 	}
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil
@@ -315,8 +377,13 @@ func (t *tools) sent(ctx context.Context, req *mcp.CallToolRequest, in sentIn) (
 func readResult(res daemon.ReadRes) readOut {
 	out := readOut{Messages: make([]messageOut, 0, len(res.Messages)), Unread: res.Unread, Notice: notice(res.Unread), Source: source}
 	for _, m := range res.Messages {
-		mo := messageOut{ID: m.ID, FromSession: m.FromSession, FromSessionName: m.FromSessionName,
+		mo := messageOut{ID: m.ID, Origin: originAccount, FromSession: m.FromSession, FromSessionName: m.FromSessionName,
 			FromDevice: m.FromDevice.String(), FromMachine: m.FromMachine, Text: m.Text, SentAt: m.SentAt.UTC().Format(time.RFC3339)}
+		// A link message names no session or machine, whatever the daemon
+		// passed: the peer's choices appear only in the text.
+		if m.Link != "" {
+			mo = messageOut{ID: m.ID, Origin: originLink, Link: m.Link, Text: m.Text, SentAt: mo.SentAt}
+		}
 		for _, f := range m.Files {
 			mo.Files = append(mo.Files, fileOut{Name: f.Name, Size: f.Size, Path: f.Path, Error: f.Error})
 		}
@@ -365,6 +432,9 @@ func (t *tools) status(ctx context.Context, req *mcp.CallToolRequest, _ struct{}
 		out.DeviceID = st.DeviceID.String()
 	}
 	for _, w := range st.Warnings {
+		if w.Kind == kindLinkPending {
+			continue
+		}
 		out.Warnings = append(out.Warnings, fmt.Sprintf("%s (%d times, last %s)", w.Detail, w.Count, w.LastAt.UTC().Format(time.RFC3339)))
 	}
 	if st.MoreWarnings > 0 {

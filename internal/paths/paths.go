@@ -27,6 +27,7 @@ type Dirs struct {
 }
 
 func (d Dirs) KeysFile() string        { return filepath.Join(d.Data, "keys", "keys.json") }
+func (d Dirs) LinkKeysFile() string    { return filepath.Join(d.Data, "keys", "links.json") }
 func (d Dirs) CredentialsFile() string { return filepath.Join(d.Data, "credentials.json") }
 func (d Dirs) StateDB() string         { return filepath.Join(d.Data, "state.db") }
 func (d Dirs) DaemonLog() string       { return filepath.Join(d.Data, "daemon.log") }

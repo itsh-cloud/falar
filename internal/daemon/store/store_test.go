@@ -594,7 +594,9 @@ func TestEvidenceAlarmsKeptFirst(t *testing.T) {
 	if len(all) != MaxWarnings {
 		t.Fatalf("%d warnings kept, want %d", len(all), MaxWarnings)
 	}
-	for i, kind := range []string{"key_squatted", "bad_control", "ack_conflict"} {
+	newestFirst := slices.Clone(EvidenceKinds)
+	slices.Reverse(newestFirst)
+	for i, kind := range newestFirst {
 		if all[i].Kind != kind {
 			t.Fatalf("warning %d is %s, want %s", i, all[i].Kind, kind)
 		}
@@ -938,6 +940,26 @@ func sh(n byte) envelope.SigHash {
 	var h envelope.SigHash
 	h[0] = n
 	return h
+}
+
+func TestSignedNewestFirst(t *testing.T) {
+	s, _ := open(t)
+	// The oldest send goes to the session that sorts last.
+	record(t, s, SignedRow{ID: msgID(1), Form: FormText, FromSession: "fs", ToDevice: dev(1), ToSession: "zzz", SentAt: t0, SigHash: sh(1)})
+	record(t, s, SignedRow{ID: msgID(2), Form: FormText, FromSession: "fs", ToDevice: dev(1), ToSession: "mmm", SentAt: t0.Add(time.Minute), SigHash: sh(2)})
+	record(t, s, SignedRow{ID: msgID(3), Form: FormText, FromSession: "fs", Link: linkID(1), SentAt: t0.Add(2 * time.Minute), SigHash: sh(3)})
+	record(t, s, SignedRow{ID: msgID(4), Form: FormText, FromSession: "fs", ToDevice: dev(1), ToSession: "aaa", SentAt: t0.Add(2 * time.Minute), SigHash: sh(4)})
+	rows, err := s.Signed("fs", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rows {
+		got = append(got, r.ID)
+	}
+	if want := []string{msgID(3), msgID(4), msgID(2)}; !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
+	}
 }
 
 func record(t *testing.T, s *Store, r SignedRow) {

@@ -16,6 +16,7 @@ import (
 	"falar.dev/falar/protocol/envelope"
 	"falar.dev/falar/protocol/filecrypt"
 	"falar.dev/falar/protocol/pairing"
+	"falar.dev/falar/protocol/xlink"
 )
 
 var t0 = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
@@ -702,4 +703,149 @@ func TestBlobCreatedDecode(t *testing.T) {
 	if err := Decode(bytes.NewReader(append(b[:len(b)-1], `,"x":1}`...)), MaxSmallBody, new(BlobCreated)); !errors.Is(err, ErrMalformed) {
 		t.Errorf("unknown field: %v", err)
 	}
+}
+
+// maxRecord is a link record with a body at xlink.MaxBody.
+func maxRecord() xlink.Record {
+	return xlink.Record{Body: bytes.Repeat([]byte{0xff}, xlink.MaxBody), Sig: bytes.Repeat([]byte{0xff}, 64)}
+}
+
+func TestLinkWireBodies(t *testing.T) {
+	inviter, redeemer := newSigner(t), newSigner(t)
+	enc, err := devicekey.GenerateEncKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := xlink.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer, err := xlink.SignOffer(inviter, xlink.Offer{Link: link, EncHash: enc.Public().Hash(), CreatedAt: t0, ExpiresAt: t0.Add(xlink.MaxInviteLife)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept, err := xlink.SignAccept(inviter, xlink.Accept{Link: link, Redeemer: redeemer.PublicKey(), Time: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := xlink.SignEnd(redeemer, xlink.End{Link: link, Role: xlink.RoleRedeemer, Reason: xlink.ReasonRevoked, Time: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := xlink.Seal(redeemer, enc.Public(), xlink.Header{ID: hexID, Link: link, Kind: xlink.KindText, Counter: 1, SentAt: t0}, xlink.Message{Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := link.String()
+	state := LinkState{ID: id, Role: xlink.RoleInviter, State: LinkActive, ExpiresAt: t0, Offer: offer, Redeem: []byte{1, 2},
+		Accept: &accept, Inviter: LinkEndpoint{Enc: enc.Public()}, Redeemer: LinkEndpoint{Announce: &end, Enc: enc.Public()}, End: &end, EndReason: xlink.ReasonRevoked}
+
+	t.Run("round trip", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			v    any
+			into func() any
+		}{
+			{"LinkCreate", LinkCreate{Offer: offer, Enc: enc.Public()}, func() any { return new(LinkCreate) }},
+			{"LinkCreated", LinkCreated{ID: id, ExpiresAt: t0}, func() any { return new(LinkCreated) }},
+			{"LinkOffer", LinkOffer{Offer: offer, Enc: enc.Public()}, func() any { return new(LinkOffer) }},
+			{"LinkRedeem", LinkRedeem{Sealed: []byte{1, 2, 3}, Enc: enc.Public()}, func() any { return new(LinkRedeem) }},
+			{"LinkAccept", LinkAccept{Accept: accept}, func() any { return new(LinkAccept) }},
+			{"LinkAnnounce", LinkAnnounce{Announce: end, Enc: enc.Public()}, func() any { return new(LinkAnnounce) }},
+			{"LinkEnd", LinkEnd{End: end}, func() any { return new(LinkEnd) }},
+			{"LinkSend", LinkSend{Envelope: env}, func() any { return new(LinkSend) }},
+			{"LinkState", state, func() any { return new(LinkState) }},
+			{"LinkState invited", LinkState{ID: id, Role: xlink.RoleRedeemer, State: LinkInvited, ExpiresAt: t0, Offer: offer}, func() any { return new(LinkState) }},
+			{"LinkList", LinkList{Links: []LinkState{state}}, func() any { return new(LinkList) }},
+			{"Event message", Event{Type: EventMessage, Seq: 9, LinkID: id, LinkEnvelope: &env}, func() any { return new(Event) }},
+			{"Event xlink", Event{Type: EventLink, LinkID: id}, func() any { return new(Event) }},
+			{"ErrorBody", ErrorBody{Error: Error{Code: CodeRateLimited, RetryAfter: 3, Limit: LimitLinkRate}}, func() any { return new(ErrorBody) }},
+		} {
+			b, err := json.Marshal(c.v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkKeys(t, c.name, b)
+			dst := c.into()
+			if err := Decode(bytes.NewReader(b), int64(len(b)), dst); err != nil {
+				t.Fatalf("Decode(%s): %v", b, err)
+			}
+			if re, _ := json.Marshal(dst); !bytes.Equal(re, b) {
+				t.Fatalf("%s round trip:\n got %s\nwant %s", c.name, re, b)
+			}
+		}
+		b, _ := json.Marshal(Event{Type: EventMessage, Seq: 9, LinkID: id, LinkEnvelope: &env})
+		if !strings.HasPrefix(string(b), `{"type":"message","seq":9,"link_id":"`+id+`","link_envelope":{`) {
+			t.Errorf("link message event: %s", b)
+		}
+	})
+
+	t.Run("caps", func(t *testing.T) {
+		pub := make(devicekey.EncPublic, 1216)
+		fits(t, "LinkCreate", LinkCreate{Offer: maxRecord(), Enc: pub}, MaxLinkBody, new(LinkCreate))
+		fits(t, "LinkOffer", LinkOffer{Offer: maxRecord(), Enc: pub}, MaxLinkBody, new(LinkOffer))
+		fits(t, "LinkRedeem", LinkRedeem{Sealed: make([]byte, xlink.MaxSealedRedeem), Enc: pub}, MaxLinkBody, new(LinkRedeem))
+		fits(t, "LinkAccept", LinkAccept{Accept: maxRecord()}, MaxLinkBody, new(LinkAccept))
+		fits(t, "LinkAnnounce", LinkAnnounce{Announce: maxRecord(), Enc: pub}, MaxLinkBody, new(LinkAnnounce))
+		fits(t, "LinkEnd", LinkEnd{End: maxRecord()}, MaxLinkBody, new(LinkEnd))
+		fits(t, "LinkCreated", LinkCreated{ID: id, ExpiresAt: t0}, MaxSmallBody, new(LinkCreated))
+		maxEnv := xlink.Envelope(*maxEnvelope())
+		fits(t, "LinkSend", LinkSend{Envelope: maxEnv}, MaxSendBody, new(LinkSend))
+		fits(t, "Event", Event{Type: EventMessage, Seq: 1<<64 - 1, LinkID: id, LinkEnvelope: &maxEnv}, MaxFrame, new(Event))
+		r := maxRecord()
+		full := LinkState{ID: id, Role: xlink.RoleRedeemer, State: LinkEnded, ExpiresAt: t0, Offer: r, Redeem: make([]byte, xlink.MaxSealedRedeem),
+			Accept: &r, Inviter: LinkEndpoint{Announce: &r, Enc: pub}, Redeemer: LinkEndpoint{Announce: &r, Enc: pub}, End: &r, EndReason: xlink.ReasonNotAccepted}
+		fits(t, "LinkState", full, MaxLinkState, new(LinkState))
+		list := LinkList{Links: make([]LinkState, 64)}
+		for i := range list.Links {
+			list.Links[i] = full
+		}
+		fits(t, "LinkList", list, MaxLinkList, new(LinkList))
+	})
+
+	t.Run("limits", func(t *testing.T) {
+		b, _ := json.Marshal(Error{Code: CodeRateLimited})
+		if string(b) != `{"code":"rate_limited"}` {
+			t.Errorf("empty limit written: %s", b)
+		}
+		b, _ = json.Marshal(Error{Code: CodeRateLimited, RetryAfter: 5, Limit: LimitLinkDay})
+		if string(b) != `{"code":"rate_limited","retry_after":5,"limit":"link_day"}` {
+			t.Errorf("limit: %s", b)
+		}
+		for _, l := range []string{LimitLinkRate, LimitLinkDay, LimitLinkQueue, LimitLinkBytes, LimitAccountDay} {
+			if !KnownLimit(l) {
+				t.Errorf("%s not known", l)
+			}
+		}
+		for _, l := range []string{"", "link", "LINK_RATE", "rate", CodeRateLimited} {
+			if KnownLimit(l) {
+				t.Errorf("%q known", l)
+			}
+		}
+		if (Error{Code: CodeRateLimited, Limit: LimitLinkRate}).Text() != (Error{Code: CodeRateLimited}).Text() {
+			t.Error("the limit changes the code's text")
+		}
+	})
+
+	t.Run("paths", func(t *testing.T) {
+		for got, want := range map[string]string{
+			PathLinks:                          "/v1/xlinks",
+			LinkPath(id):                       "/v1/xlinks/" + id,
+			LinkStepPath(id, LinkStepOffer):    "/v1/xlinks/" + id + "/offer",
+			LinkStepPath(id, LinkStepRedeem):   "/v1/xlinks/" + id + "/redeem",
+			LinkStepPath(id, LinkStepAccept):   "/v1/xlinks/" + id + "/accept",
+			LinkStepPath(id, LinkStepAnnounce): "/v1/xlinks/" + id + "/announce",
+			LinkStepPath(id, LinkStepEnd):      "/v1/xlinks/" + id + "/end",
+			LinkStepPath(id, LinkStepMessages): "/v1/xlinks/" + id + "/messages",
+			LinkStepPath(id, LinkStepBlobs):    "/v1/xlinks/" + id + "/blobs",
+			LinkBlobPath(id, hexID2):           "/v1/xlinks/" + id + "/blobs/" + hexID2,
+		} {
+			if got != want {
+				t.Errorf("%s, want %s", got, want)
+			}
+		}
+		if EventLink != "xlink" || EndExpired != "expired" || EndRelay != "relay" {
+			t.Error("link event or end reason values")
+		}
+	})
 }

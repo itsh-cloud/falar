@@ -48,6 +48,12 @@ Sessions in bypass mode are not woken unless `config.json` in falar's config dir
 | `falar devices rotations DEVICE-ID` | List a device's key rotations, to compare by chain position and link hash with the same listing on another device. |
 | `falar devices activity DEVICE-ID [--entries [--days N]]` | Count the envelopes exchanged with a device per day, or with `--entries` print them as a block for that device to compare. |
 | `falar devices activity compare DEVICE-ID` | Read a block that device printed for this one from standard input and compare it with this device's records. |
+| `falar link [list]` | List this device's links to sessions of other accounts. |
+| `falar link invite SESSION` | Create a one-time invite for a live session of this device, valid for 7 days, and print it on the terminal. |
+| `falar link redeem SESSION` | Redeem an invite someone sent you for a live session of this device. |
+| `falar link accept LINK` | Accept a redeemed invite, after comparing the fingerprint with the other side. |
+| `falar link scope LINK [--files on\|off] [--wake on\|off]` | Change whether files may come in over the link, and whether its messages may wake an idle session. |
+| `falar link revoke LINK` | End a link; the other side sees that it ended. |
 | `falar sessions` | List the agent sessions of the account. |
 | `falar status` | Show the daemon's connection, alarms and warnings, and for each session on this device whether its hooks run and how it is woken. |
 | `falar daemon` | Run the per-machine daemon. Other commands start it when it is not running. |
@@ -58,6 +64,12 @@ Sessions in bypass mode are not woken unless `config.json` in falar's config dir
 
 The relay is `https://relay.falar.dev` unless `--relay`, `FALAR_RELAY` or `relay` in the config file names another.
 
+## Links to other accounts
+
+A link connects one session of this device with one session of another person's falar account, end to end encrypted like messages within an account. One side runs `falar link invite SESSION` and sends the invite it prints over any channel; it works once and expires after 7 days. The other side runs `falar link redeem SESSION` and pastes it, then the first side runs `falar link accept LINK`. Both see the same fingerprint: comparing it over a second channel, such as a call, makes sure nobody else used the invite. Each step asks for confirmation on the terminal, and no MCP tool creates or changes a link.
+
+A link belongs to the session's name and directory: once that session ends, the next session started in the same directory on this device takes the link over. Each side chooses what may come in: text only by default or text and files, and messages wake an idle session only when allowed. Files over a link land in `inbox/link-<link ID>/` in falar's data directory. Agents see link messages as coming from another person's account, under the label you gave the link. LINK is a link's label or its ID from `falar link list`.
+
 ## MCP tools
 
 `falar mcp` offers these tools to the agent session that starts it:
@@ -65,8 +77,9 @@ The relay is `https://relay.falar.dev` unless `--relay`, `FALAR_RELAY` or `relay
 | Tool | |
 |---|---|
 | `falar_sessions` | List the account's agent sessions, on this machine and others. |
-| `falar_send` | Send a text message to a session, named by its ID or name. |
-| `falar_send_file` | Send up to 5 files, each within the account's file size limit (at most 25 MiB), with optional text. Relative paths start from the session's working directory. Files in falar's own directories are refused, except received files. The files upload in the background. |
+| `falar_links` | List the links this session holds, by the label you gave each, with their state and scope. |
+| `falar_send` | Send a text message to a session, named by its ID or name, or with `link` over one of the session's links. |
+| `falar_send_file` | Send up to 5 files, each within the account's file size limit (at most 25 MiB), with optional text, to a session or with `link` over a link whose other side accepts files. Relative paths start from the session's working directory. Files in falar's own directories are refused, except received files. The files upload in the background. |
 | `falar_sent` | List the messages this session sent with their status: `uploading` while their files upload, `failed: <reason>` when a send failed. |
 | `falar_read` | Read and remove the unread messages. Received files land in the session's inbox, `inbox/<session>/` in falar's data directory, and each message lists their paths. A message waits until its files have landed or failed. |
 | `falar_wait` | Wait up to 50 seconds for a message, then read like `falar_read`. |

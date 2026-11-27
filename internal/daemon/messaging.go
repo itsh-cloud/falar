@@ -62,8 +62,14 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 	if err != nil {
 		return SendRes{}, err
 	}
+	if r.Link != "" && r.To != "" {
+		return SendRes{}, userErr(http.StatusBadRequest, "name the recipient with to or with link, not both")
+	}
 	if len(r.Files) > 0 {
 		return d.sendFiles(ctx, r, from)
+	}
+	if r.Link != "" {
+		return d.sendLink(ctx, r, from)
 	}
 	if err := checkText(r.Text, false); err != nil {
 		return SendRes{}, err
@@ -259,6 +265,7 @@ func (d *daemon) senderLoop(ctx context.Context) {
 		case <-d.wake:
 		}
 		d.flushOutbox(ctx)
+		d.flushLinkOutbox(ctx)
 	}
 }
 
@@ -389,6 +396,8 @@ func (d *daemon) handleEvent(ctx context.Context, s *relay.Stream, ev api.Event)
 		d.requestChainSync()
 	case api.EventSessions:
 		d.dropPeers()
+	case api.EventLink:
+		d.linkSyncs.add(ev.LinkID)
 	case api.EventReady:
 		// The relay's queue head is below the stored cursor, as after a
 		// relay restore: the stream starts again from 0, and the seen set
@@ -406,11 +415,16 @@ func (d *daemon) onMessage(ctx context.Context, s *relay.Stream, ev api.Event) {
 	d.mu.Lock()
 	skipping := d.skipping
 	d.mu.Unlock()
-	if skipping || ev.Envelope == nil {
+	if skipping || ev.Envelope == nil && ev.LinkEnvelope == nil {
 		return
 	}
 	d.recvMu.Lock()
-	consumed := d.receive(ctx, *ev.Envelope)
+	var consumed bool
+	if ev.LinkEnvelope != nil {
+		consumed = d.receiveLink(ctx, ev.LinkID, *ev.LinkEnvelope)
+	} else {
+		consumed = d.receive(ctx, *ev.Envelope)
+	}
 	d.recvMu.Unlock()
 	if consumed {
 		if err := d.store.SetMeta(metaCursor, strconv.FormatUint(ev.Seq, 10)); err == nil {
@@ -673,11 +687,15 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 			for _, f := range m.Files {
 				im.Files = append(im.Files, InFile{Name: f.Name, Size: f.Size, Path: f.Path, Error: f.Error})
 			}
-			if e, ok := st.Device(m.FromDevice); ok {
-				im.FromMachine = e.Name
-			}
-			if p, ok := names[m.FromSession]; ok && p.DeviceID == m.FromDevice {
-				im.FromSessionName = p.Name
+			if m.Link != "" {
+				im.Link = d.linkLabel(m.Link)
+			} else {
+				if e, ok := st.Device(m.FromDevice); ok {
+					im.FromMachine = e.Name
+				}
+				if p, ok := names[m.FromSession]; ok && p.DeviceID == m.FromDevice {
+					im.FromSessionName = p.Name
+				}
 			}
 			res.Messages = append(res.Messages, im)
 			rows[i] = m.Row
@@ -725,6 +743,10 @@ func (d *daemon) unreadHeaders(session string) ([]header, error) {
 	st := d.chain.State()
 	out := make([]header, len(hs))
 	for i, h := range hs {
+		if h.Link != "" {
+			out[i] = header{row: h.Row, id: h.ID, link: d.linkLabel(h.Link), sentAt: h.SentAt, bytes: h.Bytes, files: h.Files}
+			continue
+		}
 		out[i] = header{row: h.Row, id: h.ID, session: h.FromSession, machine: h.FromDevice.String(),
 			sentAt: h.SentAt, bytes: h.Bytes, files: h.Files}
 		if e, ok := st.Device(h.FromDevice); ok {

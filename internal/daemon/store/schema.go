@@ -260,4 +260,93 @@ ALTER TABLE sessions ADD COLUMN codex_home TEXT NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT '';
 CREATE INDEX sessions_live_harness ON sessions (harness, harness_session_id) WHERE ended_at IS NULL;
 `,
+	// Cross-account links. xlinks.pending is the request the relay has not
+	// taken, resent unchanged; xlink_keys records every own encryption key a
+	// stored record named, kept with the link's other rows rather than with
+	// the private key. sessions.dir is the resolved directory a session's
+	// name came from; neither it nor xlinks.workdir is ever sent. Link rows
+	// of inbox, signed and file_sends carry their link ID and empty session
+	// and device columns. Times are unix seconds.
+	`
+CREATE TABLE xlinks (
+	id             TEXT PRIMARY KEY,
+	role           TEXT NOT NULL CHECK (role IN ('inviter', 'redeemer')),
+	state          TEXT NOT NULL CHECK (state IN ('invited', 'redeeming', 'redeemed', 'active', 'ended')),
+	label          TEXT NOT NULL,
+	session_name   TEXT NOT NULL,
+	workdir        TEXT NOT NULL,
+	fingerprint    TEXT NOT NULL DEFAULT '',
+	files_in       INTEGER NOT NULL DEFAULT 0 CHECK (files_in IN (0, 1)),
+	wake           INTEGER NOT NULL DEFAULT 0 CHECK (wake IN (0, 1)),
+	peer_sign      BLOB,
+	peer_enc       BLOB,
+	peer_key_since INTEGER,
+	peer_files     INTEGER NOT NULL DEFAULT 0 CHECK (peer_files IN (0, 1)),
+	peer_seq       INTEGER NOT NULL DEFAULT 0,
+	own_seq        INTEGER NOT NULL DEFAULT 0,
+	own_key_since  INTEGER NOT NULL,
+	pending        BLOB,
+	created_at     INTEGER NOT NULL,
+	expires_at     INTEGER NOT NULL,
+	ended_at       INTEGER,
+	end_reason     TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE UNIQUE INDEX xlinks_label ON xlinks (label) WHERE state != 'ended';
+CREATE INDEX xlinks_session ON xlinks (session_name) WHERE state != 'ended';
+
+CREATE TABLE xlink_keys (
+	link_id     TEXT NOT NULL,
+	key_id      BLOB NOT NULL,
+	replaced_at INTEGER,
+	PRIMARY KEY (link_id, key_id)
+) STRICT;
+
+ALTER TABLE sessions ADD COLUMN dir TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE xlink_counters (
+	link_id TEXT NOT NULL,
+	dir     TEXT NOT NULL CHECK (dir IN ('in', 'out')),
+	lane    TEXT NOT NULL CHECK (lane IN ('text', 'control')),
+	last    INTEGER NOT NULL,
+	PRIMARY KEY (link_id, dir, lane)
+) STRICT;
+
+CREATE TABLE xlink_outbox (
+	id         TEXT PRIMARY KEY,
+	link_id    TEXT NOT NULL,
+	lane       TEXT NOT NULL CHECK (lane IN ('text', 'control')),
+	counter    INTEGER NOT NULL,
+	envelope   BLOB NOT NULL,
+	created_at INTEGER NOT NULL,
+	attempts   INTEGER NOT NULL DEFAULT 0,
+	next_try   INTEGER NOT NULL,
+	UNIQUE (link_id, lane, counter)
+) STRICT;
+
+CREATE TABLE xlink_accepted (
+	link_id  TEXT NOT NULL,
+	id       TEXT NOT NULL,
+	lane     TEXT NOT NULL CHECK (lane IN ('text', 'control')),
+	counter  INTEGER NOT NULL,
+	sig_hash BLOB NOT NULL,
+	sent_at  INTEGER NOT NULL,
+	PRIMARY KEY (link_id, id),
+	UNIQUE (link_id, lane, counter)
+) STRICT;
+
+CREATE TABLE xlink_ack_out (
+	link_id   TEXT NOT NULL,
+	id        TEXT NOT NULL,
+	sent_at   INTEGER NOT NULL,
+	kind      TEXT NOT NULL CHECK (kind IN ('delivered', 'read')),
+	sig_hash  BLOB NOT NULL,
+	queued_at INTEGER NOT NULL,
+	PRIMARY KEY (link_id, id, kind)
+) STRICT;
+
+ALTER TABLE inbox ADD COLUMN link_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX inbox_link ON inbox (link_id, row) WHERE link_id != '';
+ALTER TABLE signed ADD COLUMN link_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE file_sends ADD COLUMN link_id TEXT NOT NULL DEFAULT '';
+`,
 }

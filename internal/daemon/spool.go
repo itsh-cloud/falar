@@ -101,8 +101,12 @@ func checkText(text string, files bool) error {
 func (d *daemon) queueFileSend(f store.FileSend) (SendRes, error) {
 	err := d.store.Update(func(tx *store.Tx) error { return tx.QueueFileSend(f) })
 	if errors.Is(err, store.ErrQueuedBehindFull) {
-		return SendRes{}, userErr(http.StatusConflict, "%d messages or %d MiB of text already wait behind files for device %s; this message was not sent",
-			store.MaxQueuedBehind, store.MaxQueuedBehindBytes>>20, f.ToDevice)
+		to := "device " + f.ToDevice.String()
+		if f.Link != "" {
+			to = fmt.Sprintf("link %q", d.linkLabel(f.Link))
+		}
+		return SendRes{}, userErr(http.StatusConflict, "%d messages or %d MiB of text already wait behind files for %s; this message was not sent",
+			store.MaxQueuedBehind, store.MaxQueuedBehindBytes>>20, to)
 	}
 	if err != nil {
 		return SendRes{}, err
@@ -134,23 +138,19 @@ func (d *daemon) sendFiles(ctx context.Context, r SendReq, from store.Session) (
 		files = append(files, f)
 	}
 	d.touch(ctx, from)
-	to, err := d.resolve(ctx, r.To)
-	if err != nil {
-		return SendRes{}, err
-	}
-	entry, ok := d.chain.State().Device(to.DeviceID)
-	if !ok || entry.Kind != chain.KindDevice {
-		return SendRes{}, userErr(http.StatusConflict, "recipient device revoked")
-	}
-	_, reason, err := d.textKey(ctx, entry)
-	if err != nil {
-		return SendRes{}, err
-	}
-	if reason != "" {
-		return SendRes{}, userErr(http.StatusConflict, "%s", errFilesHeld)
-	}
-	if err := d.stillSealable(d.chain.State(), entry, false); err != nil {
-		return SendRes{}, err
+	var to Peer
+	var link string
+	if r.Link != "" {
+		l, err := d.fileLink(r.Link, from)
+		if err != nil {
+			return SendRes{}, err
+		}
+		link = l.ID
+	} else {
+		var err error
+		if to, err = d.fileRecipient(ctx, r.To); err != nil {
+			return SendRes{}, err
+		}
 	}
 	id, err := envelope.NewID()
 	if err != nil {
@@ -166,7 +166,7 @@ func (d *daemon) sendFiles(ctx context.Context, r SendReq, from store.Session) (
 	if err != nil {
 		return SendRes{}, err
 	}
-	dupInput := []byte(from.ID + "\x00" + to.ID + "\x00" + r.Text)
+	dupInput := []byte(from.ID + "\x00" + to.ID + "\x00" + link + "\x00" + r.Text)
 	for _, s := range sums {
 		dupInput = append(dupInput, s[:]...)
 	}
@@ -175,13 +175,49 @@ func (d *daemon) sendFiles(ctx context.Context, r SendReq, from store.Session) (
 		d.removeSpool(out)
 		return SendRes{}, userErr(http.StatusConflict, "duplicate message: the same files and text went to this session less than 30 seconds ago")
 	}
-	res, err := d.queueFileSend(store.FileSend{ID: id, FromSession: from.ID, ToDevice: to.DeviceID, ToSession: to.ID,
+	res, err := d.queueFileSend(store.FileSend{ID: id, FromSession: from.ID, Link: link, ToDevice: to.DeviceID, ToSession: to.ID,
 		Text: r.Text, CreatedAt: d.nowSecond(), Files: out})
 	if err != nil {
 		d.release(key)
 		d.removeSpool(out)
 	}
 	return res, err
+}
+
+// fileRecipient resolves the session a send with files names and checks
+// that files can be sealed to its device now.
+func (d *daemon) fileRecipient(ctx context.Context, ref string) (Peer, error) {
+	to, err := d.resolve(ctx, ref)
+	if err != nil {
+		return Peer{}, err
+	}
+	entry, ok := d.chain.State().Device(to.DeviceID)
+	if !ok || entry.Kind != chain.KindDevice {
+		return Peer{}, userErr(http.StatusConflict, "recipient device revoked")
+	}
+	_, reason, err := d.textKey(ctx, entry)
+	if err != nil {
+		return Peer{}, err
+	}
+	if reason != "" {
+		return Peer{}, userErr(http.StatusConflict, "%s", errFilesHeld)
+	}
+	return to, d.stillSealable(d.chain.State(), entry, false)
+}
+
+// fileLink resolves the link a send with files names and checks that the
+// session from may send files over it now.
+func (d *daemon) fileLink(ref string, from store.Session) (store.Link, error) {
+	d.linkMu.Lock()
+	defer d.linkMu.Unlock()
+	l, err := d.sendableLink(ref, from)
+	if err != nil {
+		return store.Link{}, err
+	}
+	if !l.PeerFiles {
+		return store.Link{}, userErr(http.StatusConflict, textNoPeerFiles, l.Label)
+	}
+	return l, nil
 }
 
 // spoolRoom refuses files when their ciphertext would take the spool past
@@ -383,8 +419,14 @@ func (d *daemon) flushFileSends(ctx context.Context, retry map[string]fileRetry)
 // uploaded, and reports whether f moved: a file uploaded, or f sealed,
 // held or failed.
 func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[string]fileRetry) bool {
+	if f.Link != "" && d.linkGone(f.Link) {
+		return d.failFileSend(ctx, f, textLinkEndedSend)
+	}
 	next := slices.IndexFunc(f.Files, func(o store.OutFile) bool { return o.BlobID == "" })
 	if next < 0 {
+		if f.Link != "" {
+			return d.sealLinkFileSend(ctx, f)
+		}
 		return d.sealFileSend(ctx, f)
 	}
 	now := d.now()
@@ -394,7 +436,7 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 	if r, ok := retry[f.ID]; ok && now.Before(r.next) {
 		return false
 	}
-	id, err := d.uploadFile(ctx, f.Files[next])
+	id, err := d.uploadFile(ctx, f.Link, f.Files[next])
 	if err == nil {
 		if err := d.store.SetFileBlob(f.ID, f.Files[next].Idx, id); err != nil {
 			d.log.Error("cannot record an uploaded file", "err", err)
@@ -404,6 +446,9 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 	}
 	if ctx.Err() != nil {
 		return false
+	}
+	if f.Link != "" && d.linkGone(f.Link) {
+		return d.failFileSend(ctx, f, textLinkEndedSend)
 	}
 	code := relay.ErrorCode(err)
 	switch {
@@ -420,8 +465,16 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 	return false
 }
 
-// uploadFile uploads a spooled file and returns its blob ID.
-func (d *daemon) uploadFile(ctx context.Context, o store.OutFile) (string, error) {
+// linkGone reports whether link id is missing or has ended; a failed read
+// reports false.
+func (d *daemon) linkGone(id string) bool {
+	l, ok, err := d.store.Link(id)
+	return err == nil && (!ok || l.State == store.LinkEnded)
+}
+
+// uploadFile uploads a spooled file, on link when it is set, and returns
+// its blob ID.
+func (d *daemon) uploadFile(ctx context.Context, link string, o store.OutFile) (string, error) {
 	f, err := os.OpenFile(filepath.Join(d.cfg.dirs.Spool(), o.Spool), os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", errSpoolGone
@@ -433,6 +486,10 @@ func (d *daemon) uploadFile(ctx context.Context, o store.OutFile) (string, error
 	size := o.Size + filecrypt.Overhead
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Size() != size {
 		return "", errSpoolGone
+	}
+	if link != "" {
+		created, err := d.relay.PutLinkBlob(ctx, link, f, size)
+		return created.ID, err
 	}
 	created, err := d.relay.PutBlob(ctx, f, size)
 	return created.ID, err
@@ -524,7 +581,7 @@ func (d *daemon) failFileSend(ctx context.Context, f store.FileSend, reason stri
 	d.removeSpool(f.Files)
 	for _, o := range f.Files {
 		if o.BlobID != "" {
-			d.deleteBlob(ctx, o.BlobID)
+			d.dropBlob(ctx, f.Link, o.BlobID)
 		}
 	}
 	return true

@@ -30,6 +30,11 @@ func (c *CLI) status(ctx context.Context) error {
 		c.printf("Relay: not connected\n")
 	}
 	s := st.Stops
+	self := "a chain link signed with this device's key is not in its own record, so its key may be in someone else's hands; " +
+		"pair this device again as a new device with falar login --rejoin, which revokes its old ID"
+	if st.Links > 0 {
+		self += "; its link keys sit in the same key store, so also end its links with falar link revoke"
+	}
 	for _, line := range []struct {
 		on   bool
 		text string
@@ -38,8 +43,7 @@ func (c *CLI) status(ctx context.Context) error {
 			"check falar devices on another device of the account"},
 		{s.Fork, "a fork of the device chain is proven: the relay misbehaved or a device key was misused; " +
 			"pair this device again as a new device with falar login --rejoin"},
-		{s.Self, "a chain link signed with this device's key is not in its own record, so its key may be in someone else's hands; " +
-			"pair this device again as a new device with falar login --rejoin, which revokes its old ID"},
+		{s.Self, self},
 		{s.Relay != "", "the relay's chain does not match: " + s.Relay},
 	} {
 		if line.on {

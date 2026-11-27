@@ -32,6 +32,7 @@ const usage = `usage:
   falar devices rotations DEVICE-ID
   falar devices activity DEVICE-ID [--entries [--days N]]
   falar devices activity compare DEVICE-ID < BLOCK
+  falar link [list | invite SESSION | redeem SESSION | accept LINK | scope LINK [--files on|off] [--wake on|off] | revoke LINK]
   falar sessions
   falar status
   falar daemon
@@ -51,12 +52,19 @@ type adminAPI interface {
 	Revoke(context.Context, devicekey.ID) (daemon.Revoked, error)
 	Rotations(context.Context, devicekey.ID) ([]daemon.RotationInfo, error)
 	Activity(context.Context, daemon.ActivityReq) (daemon.ActivityReport, error)
+	LinkSessions(context.Context) ([]daemon.LinkSession, error)
+	LinkInvite(context.Context, daemon.LinkInviteReq) (daemon.LinkInvite, error)
+	LinkRedeem(context.Context, daemon.LinkRedeemReq) (daemon.LinkInfo, error)
+	LinkAccept(context.Context, string, daemon.LinkAcceptReq) (daemon.LinkInfo, error)
+	LinkScope(context.Context, string, daemon.LinkScope) (daemon.LinkInfo, error)
+	LinkRevoke(context.Context, string) (daemon.LinkInfo, error)
 }
 
 // daemonAPI is the part of the daemon socket the CLI uses.
 type daemonAPI interface {
 	Status(context.Context) (daemon.Status, error)
 	Peers(context.Context) ([]daemon.Peer, error)
+	Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error)
 }
 
 // CLI is one run of the falar command with its environment.
@@ -185,6 +193,8 @@ func (c *CLI) dispatch(ctx context.Context, args []string) error {
 		return c.login(ctx, args[1:])
 	case "devices":
 		return c.devices(ctx, args[1:])
+	case "link":
+		return c.link(ctx, args[1:])
 	case "hook":
 		c.hook(ctx, args[1:])
 		return nil

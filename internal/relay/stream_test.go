@@ -18,6 +18,7 @@ import (
 
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/envelope"
+	"falar.dev/falar/protocol/xlink"
 )
 
 // fastTiming scales the transport timings down so the fallback tests run in
@@ -764,4 +765,35 @@ func TestTransportEnvPins(t *testing.T) {
 	if s.Err() == nil || !strings.Contains(s.Err().Error(), "FALAR_TRANSPORT") {
 		t.Errorf("Err() = %v", s.Err())
 	}
+}
+
+func TestStreamLinkEvents(t *testing.T) {
+	s := &Stream{c: &Client{}, events: make(chan api.Event, 1)}
+	for _, id := range []string{"", "not-a-link", strings.Repeat("A", 32)} {
+		if err := s.deliver(context.Background(), api.Event{Type: api.EventLink, LinkID: id}); !errors.Is(err, errBadEvent) {
+			t.Fatalf("link_id %q: %v", id, err)
+		}
+	}
+	good := strings.Repeat("ab", 16)
+	if err := s.deliver(context.Background(), api.Event{Type: api.EventLink, LinkID: good}); err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-s.events; ev.LinkID != good {
+		t.Fatalf("delivered %+v", ev)
+	}
+	env, le := &envelope.Envelope{}, &xlink.Envelope{}
+	for _, ev := range []api.Event{
+		{Type: api.EventMessage, Seq: 1},
+		{Type: api.EventMessage, Seq: 1, Envelope: env, LinkEnvelope: le, LinkID: good},
+		{Type: api.EventMessage, Seq: 1, LinkEnvelope: le},
+		{Type: api.EventMessage, Seq: 1, LinkEnvelope: le, LinkID: "x"},
+	} {
+		if err := s.deliver(context.Background(), ev); !errors.Is(err, errBadEvent) {
+			t.Fatalf("%+v: %v", ev, err)
+		}
+	}
+	if err := s.deliver(context.Background(), api.Event{Type: api.EventMessage, Seq: 1, LinkEnvelope: le, LinkID: good}); err != nil {
+		t.Fatal(err)
+	}
+	<-s.events
 }

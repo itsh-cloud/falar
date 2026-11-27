@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -28,6 +29,7 @@ import (
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/envelope"
 	"falar.dev/falar/protocol/pairing"
+	"falar.dev/falar/protocol/xlink"
 )
 
 // sendAnswer overrides the fake relay's answer to a send. With store set the
@@ -90,6 +92,7 @@ type fakeRelay struct {
 	putKeyHook   func() *sendAnswer
 	getKeyHook   func(devicekey.EncHash) (devicekey.EncPublic, *sendAnswer)
 	blobs        *fakeBlobs
+	xl           *fakeLinks // shared by the relays of linked test accounts
 }
 
 type uploadedKey struct {
@@ -108,7 +111,7 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 		links: slices.Clone(links), state: st, sessions: map[string]api.Session{},
 		queues: map[devicekey.ID][]api.Event{}, heads: map[devicekey.ID]uint64{}, sentIDs: map[string]bool{},
 		events: map[devicekey.ID][]api.Event{}, acked: map[devicekey.ID]uint64{}, pairings: map[string]*fakePairing{},
-		keys: map[devicekey.EncHash]uploadedKey{}, controls: map[devicekey.ID]int{}, blobs: newFakeBlobs(),
+		keys: map[devicekey.EncHash]uploadedKey{}, controls: map[devicekey.ID]int{}, blobs: newFakeBlobs(), xl: newFakeLinks(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+api.PathChain, f.auth(f.getChain))
@@ -127,6 +130,7 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 	mux.HandleFunc("POST "+api.PathBlobs, f.auth(f.blobs.put))
 	mux.HandleFunc("GET "+api.PathBlobs+"/{id}", f.auth(f.blobs.get))
 	mux.HandleFunc("DELETE "+api.PathBlobs+"/{id}", f.auth(f.blobs.del))
+	f.linkRoutes(mux)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -860,6 +864,23 @@ type node struct {
 
 	keyMu    sync.Mutex
 	saveHook func() error // runs after a save is stored; an error reports it failed
+	linkKeys keystore.LinkKeys
+}
+
+// nodeLinkKeys is a node's link key file, kept in the node.
+type nodeLinkKeys struct{ n *node }
+
+func (k nodeLinkKeys) Save(keys keystore.LinkKeys) error {
+	k.n.keyMu.Lock()
+	defer k.n.keyMu.Unlock()
+	k.n.linkKeys = keys
+	return nil
+}
+
+func (n *node) storedLinkKeys() keystore.LinkKeys {
+	n.keyMu.Lock()
+	defer n.keyMu.Unlock()
+	return n.linkKeys
 }
 
 // nodeKeys is a node's key store: it keeps the saved keys in the node, so
@@ -1001,6 +1022,7 @@ func (n *node) start() {
 	}
 	cfg := config{
 		dirs: n.dirs, store: s, relay: rc, keys: n.storedKeys(), keySaver: nodeKeys{n},
+		linkKeys: n.storedLinkKeys(), linkKeySaver: nodeLinkKeys{n},
 		creds:      paths.Credentials{Relay: n.net.relay.srv.URL, Account: n.net.account, DeviceID: n.id, DeviceToken: n.token},
 		log:        slog.New(slog.NewTextHandler(n.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		transports: []relay.Transport{relay.TransportSSE},
@@ -1162,4 +1184,421 @@ func (n *node) restart() {
 	n.t.Helper()
 	n.stop()
 	n.start()
+}
+
+// linkAnswer overrides the fake relay's answer to a link request: code
+// refuses it, after handling it when stored is set; lost handles it and
+// then drops the connection; down drops the connection without handling
+// it.
+type linkAnswer struct {
+	code       string
+	limit      string
+	retryAfter int
+	stored     bool
+	lost       bool
+	down       bool
+}
+
+// fakeLink is one link as the fake relay holds it; st has no Role.
+type fakeLink struct {
+	st                 api.LinkState
+	inviter, redeemer  devicekey.ID
+	invRelay, redRelay *fakeRelay
+	invSign, redSign   ed25519.PublicKey
+}
+
+// fakeLinks holds the links of every account whose relay shares it.
+type fakeLinks struct {
+	mu    sync.Mutex
+	links map[string]*fakeLink
+	hook  func(step string, dev devicekey.ID) *linkAnswer
+	posts map[string]int  // by step
+	reads map[string]int  // GET of a link's state, by link
+	sent  map[string]bool // link, sending role and envelope ID
+	heads []xlink.Header  // of the envelopes queued, in order
+	quiet bool            // no xlink events
+
+	blobs                   map[string]linkBlob
+	blobGets, blobDels, ups int
+	upGate                  chan struct{}      // while set, link blob uploads wait for it to close
+	upRefuse                func(n int) string // the error code for the n-th upload, if any
+}
+
+func newFakeLinks() *fakeLinks {
+	return &fakeLinks{links: map[string]*fakeLink{}, posts: map[string]int{}, reads: map[string]int{}, sent: map[string]bool{},
+		blobs: map[string]linkBlob{}}
+}
+
+const linkStepCreate = "create"
+
+func (f *fakeRelay) linkRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST "+api.PathLinks, f.auth(f.linkPost(linkStepCreate)))
+	mux.HandleFunc("GET "+api.PathLinks, f.auth(f.linkList))
+	mux.HandleFunc("GET "+api.PathLinks+"/{id}", f.auth(f.linkGet))
+	mux.HandleFunc("GET "+api.PathLinks+"/{id}/offer", f.auth(f.linkOffer))
+	for _, step := range []string{api.LinkStepRedeem, api.LinkStepAccept, api.LinkStepAnnounce, api.LinkStepEnd, api.LinkStepMessages} {
+		mux.HandleFunc("POST "+api.LinkStepPath("{id}", step), f.auth(f.linkPost(step)))
+	}
+	f.linkBlobRoutes(mux)
+}
+
+// linkSet returns the link set the relay serves.
+func (f *fakeRelay) linkSet() *fakeLinks {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.xl
+}
+
+// shareLinks makes the relays of a and b serve one link set.
+func shareLinks(a, b *testNet) {
+	xl := a.relay.linkSet()
+	b.relay.mu.Lock()
+	b.relay.xl = xl
+	b.relay.mu.Unlock()
+}
+
+func (f *fakeRelay) active(dev devicekey.ID) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.state.MessageSender(dev)
+	return ok
+}
+
+// linkEvent adds ev for dev. Callers do not hold f.mu.
+func (f *fakeRelay) linkEvent(dev devicekey.ID, ev api.Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events[dev] = append(f.events[dev], ev)
+	f.bump()
+}
+
+func (xl *fakeLinks) setHook(h func(step string, dev devicekey.ID) *linkAnswer) {
+	xl.mu.Lock()
+	defer xl.mu.Unlock()
+	xl.hook = h
+}
+
+func (xl *fakeLinks) postCount(step string) int {
+	xl.mu.Lock()
+	defer xl.mu.Unlock()
+	return xl.posts[step]
+}
+
+func (xl *fakeLinks) readCount(id string) int {
+	xl.mu.Lock()
+	defer xl.mu.Unlock()
+	return xl.reads[id]
+}
+
+// state returns the relay's state of link id, without a role.
+func (xl *fakeLinks) state(id string) (api.LinkState, bool) {
+	xl.mu.Lock()
+	defer xl.mu.Unlock()
+	l, ok := xl.links[id]
+	if !ok {
+		return api.LinkState{}, false
+	}
+	return l.st, true
+}
+
+// edit changes the relay's link id under its lock.
+func (xl *fakeLinks) edit(id string, fn func(*fakeLink)) {
+	xl.mu.Lock()
+	defer xl.mu.Unlock()
+	fn(xl.links[id])
+}
+
+// endByRelay ends link id with the relay's reason, as for a removed device.
+func (xl *fakeLinks) endByRelay(id, reason string) {
+	xl.mu.Lock()
+	l := xl.links[id]
+	l.st.State, l.st.EndReason = api.LinkEnded, reason
+	cp := snap(l)
+	xl.mu.Unlock()
+	xl.notify(cp, devicekey.ID{})
+}
+
+// snap copies l for use outside the link set's lock.
+func snap(l *fakeLink) *fakeLink {
+	cp := *l
+	return &cp
+}
+
+// notify sends an xlink event to the endpoints of l other than from.
+func (xl *fakeLinks) notify(l *fakeLink, from devicekey.ID) {
+	xl.mu.Lock()
+	quiet := xl.quiet
+	xl.mu.Unlock()
+	if quiet {
+		return
+	}
+	ev := api.Event{Type: api.EventLink, LinkID: l.st.ID}
+	if l.inviter != from && l.invRelay != nil {
+		l.invRelay.linkEvent(l.inviter, ev)
+	}
+	if l.redeemer != from && l.redRelay != nil {
+		l.redRelay.linkEvent(l.redeemer, ev)
+	}
+}
+
+// role is dev's role on l through relay f, or "".
+func (l *fakeLink) role(f *fakeRelay, dev devicekey.ID) xlink.Role {
+	switch {
+	case l.invRelay == f && l.inviter == dev:
+		return xlink.RoleInviter
+	case l.redRelay == f && l.redeemer == dev:
+		return xlink.RoleRedeemer
+	}
+	return ""
+}
+
+func hijackClose(w http.ResponseWriter) {
+	if hj, ok := w.(http.Hijacker); ok {
+		if c, _, err := hj.Hijack(); err == nil {
+			_ = c.Close()
+		}
+	}
+}
+
+func writeLinkError(w http.ResponseWriter, a linkAnswer) {
+	w.Header().Set("Content-Type", api.ContentType)
+	w.WriteHeader(api.HTTPStatus(a.code))
+	_ = json.NewEncoder(w).Encode(api.ErrorBody{Error: api.Error{Code: a.code, RetryAfter: a.retryAfter, Limit: a.limit}})
+}
+
+func (f *fakeRelay) linkList(w http.ResponseWriter, _ *http.Request, dev devicekey.ID) {
+	xl := f.linkSet()
+	xl.mu.Lock()
+	out := api.LinkList{Links: []api.LinkState{}}
+	for _, l := range xl.links {
+		if r := l.role(f, dev); r != "" {
+			st := l.st
+			st.Role = r
+			out.Links = append(out.Links, st)
+		}
+	}
+	xl.mu.Unlock()
+	writeJSON(w, out)
+}
+
+func (f *fakeRelay) linkGet(w http.ResponseWriter, r *http.Request, dev devicekey.ID) {
+	xl := f.linkSet()
+	xl.mu.Lock()
+	xl.reads[r.PathValue("id")]++
+	l, ok := xl.links[r.PathValue("id")]
+	var st api.LinkState
+	if ok {
+		st = l.st
+		st.Role = l.role(f, dev)
+	}
+	xl.mu.Unlock()
+	if !ok || st.Role == "" {
+		writeRelayError(w, api.CodeNotFound, 0)
+		return
+	}
+	writeJSON(w, st)
+}
+
+func (f *fakeRelay) linkOffer(w http.ResponseWriter, r *http.Request, _ devicekey.ID) {
+	xl := f.linkSet()
+	xl.mu.Lock()
+	l, ok := xl.links[r.PathValue("id")]
+	var out api.LinkOffer
+	code := ""
+	switch {
+	case !ok:
+		code = api.CodeNotFound
+	case l.invRelay.account == f.account:
+		code = api.CodeForbidden
+	case l.st.State != api.LinkInvited:
+		code = api.CodeConflict
+	case !time.Now().Before(l.st.ExpiresAt):
+		code = api.CodeExpired
+	default:
+		out = api.LinkOffer{Offer: l.st.Offer, Enc: l.st.Inviter.Enc}
+	}
+	xl.mu.Unlock()
+	if code != "" {
+		writeRelayError(w, code, 0)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// linkPost serves a link request of step through the hook, then handles
+// it under the link set's lock.
+func (f *fakeRelay) linkPost(step string) func(http.ResponseWriter, *http.Request, devicekey.ID) {
+	return func(w http.ResponseWriter, r *http.Request, dev devicekey.ID) {
+		xl := f.linkSet()
+		xl.mu.Lock()
+		xl.posts[step]++
+		hook := xl.hook
+		xl.mu.Unlock()
+		var ans *linkAnswer
+		if hook != nil {
+			ans = hook(step, dev)
+		}
+		if ans != nil && ans.down {
+			hijackClose(w)
+			return
+		}
+		if ans != nil && ans.code != "" && !ans.lost && !ans.stored {
+			writeLinkError(w, *ans)
+			return
+		}
+		if !f.active(dev) {
+			writeRelayError(w, api.CodeDeviceNotActive, 0)
+			return
+		}
+		out, code, notify := f.linkHandle(xl, step, r, dev)
+		if notify != nil {
+			xl.notify(notify, dev)
+		}
+		switch {
+		case ans != nil && ans.lost:
+			hijackClose(w)
+		case ans != nil && ans.stored:
+			writeLinkError(w, *ans)
+		case code != "":
+			writeRelayError(w, code, 0)
+		case out != nil:
+			writeJSON(w, out)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}
+}
+
+// linkHandle applies one link request and returns the answer, an error
+// code, or the link whose other endpoint to notify.
+func (f *fakeRelay) linkHandle(xl *fakeLinks, step string, r *http.Request, dev devicekey.ID) (any, string, *fakeLink) {
+	xl.mu.Lock()
+	defer xl.mu.Unlock()
+	if step == linkStepCreate {
+		var in api.LinkCreate
+		if api.Decode(r.Body, api.MaxLinkBody, &in) != nil {
+			return nil, api.CodeBadRequest, nil
+		}
+		o, err := xlink.PeekOffer(in.Offer)
+		if err != nil {
+			return nil, api.CodeBadRequest, nil
+		}
+		if _, err := xlink.VerifyOffer(in.Offer, o.Sign); err != nil || in.Enc.Hash() != o.EncHash {
+			return nil, api.CodeBadRequest, nil
+		}
+		id := o.Link.String()
+		if xl.links[id] != nil {
+			return nil, api.CodeConflict, nil
+		}
+		xl.links[id] = &fakeLink{st: api.LinkState{ID: id, State: api.LinkInvited, ExpiresAt: o.ExpiresAt, Offer: in.Offer,
+			Inviter: api.LinkEndpoint{Enc: in.Enc}}, inviter: dev, invRelay: f, invSign: o.Sign}
+		return api.LinkCreated{ID: id, ExpiresAt: o.ExpiresAt}, "", nil
+	}
+	l, ok := xl.links[r.PathValue("id")]
+	if !ok {
+		return nil, api.CodeNotFound, nil
+	}
+	role := l.role(f, dev)
+	switch step {
+	case api.LinkStepMessages:
+		out, code := f.linkMessage(xl, l, role, r)
+		return out, code, nil
+	case api.LinkStepRedeem:
+		var in api.LinkRedeem
+		if api.Decode(r.Body, api.MaxLinkBody, &in) != nil {
+			return nil, api.CodeBadRequest, nil
+		}
+		switch {
+		case l.invRelay.account == f.account:
+			return nil, api.CodeForbidden, nil
+		case l.st.State == api.LinkInvited && !time.Now().Before(l.st.ExpiresAt):
+			return nil, api.CodeExpired, nil
+		case l.st.State == api.LinkInvited:
+			l.st.Redeem, l.st.Redeemer.Enc, l.st.State = in.Sealed, in.Enc, api.LinkRedeemed
+			l.redeemer, l.redRelay = dev, f
+			return nil, "", snap(l)
+		case l.st.State == api.LinkRedeemed && role == xlink.RoleRedeemer && bytes.Equal(l.st.Redeem, in.Sealed):
+			return nil, "", nil
+		}
+		return nil, api.CodeConflict, nil
+	case api.LinkStepAccept:
+		var in api.LinkAccept
+		if api.Decode(r.Body, api.MaxLinkBody, &in) != nil {
+			return nil, api.CodeBadRequest, nil
+		}
+		if role != xlink.RoleInviter {
+			return nil, api.CodeNotFound, nil
+		}
+		a, err := xlink.VerifyAccept(in.Accept, l.invSign)
+		if err != nil || a.Link.String() != l.st.ID {
+			return nil, api.CodeBadRequest, nil
+		}
+		switch {
+		case l.st.State == api.LinkRedeemed:
+			acc := in.Accept
+			l.st.Accept, l.redSign, l.st.State = &acc, a.Redeemer, api.LinkActive
+			return nil, "", snap(l)
+		case l.st.State == api.LinkActive && sameRecord(l.st.Accept, in.Accept):
+			return nil, "", nil
+		}
+		return nil, api.CodeConflict, nil
+	case api.LinkStepAnnounce:
+		var in api.LinkAnnounce
+		if api.Decode(r.Body, api.MaxLinkBody, &in) != nil {
+			return nil, api.CodeBadRequest, nil
+		}
+		if role == "" || l.st.State != api.LinkActive {
+			return nil, api.CodeNotFound, nil
+		}
+		sign, ep := l.invSign, &l.st.Inviter
+		if role == xlink.RoleRedeemer {
+			sign, ep = l.redSign, &l.st.Redeemer
+		}
+		a, err := xlink.VerifyAnnounce(in.Announce, sign)
+		if err != nil || a.Role != role || in.Enc.Hash() != a.EncHash {
+			return nil, api.CodeBadRequest, nil
+		}
+		var seq uint64
+		if ep.Announce != nil {
+			prev, _ := xlink.VerifyAnnounce(*ep.Announce, sign)
+			seq = prev.Seq
+		}
+		switch {
+		case a.Seq == seq+1:
+			rec := in.Announce
+			ep.Announce, ep.Enc = &rec, in.Enc
+			return nil, "", snap(l)
+		case sameRecord(ep.Announce, in.Announce):
+			return nil, "", nil
+		}
+		return nil, api.CodeConflict, nil
+	case api.LinkStepEnd:
+		var in api.LinkEnd
+		if api.Decode(r.Body, api.MaxLinkBody, &in) != nil {
+			return nil, api.CodeBadRequest, nil
+		}
+		if role == "" {
+			return nil, api.CodeNotFound, nil
+		}
+		if l.st.State == api.LinkEnded {
+			return nil, "", nil
+		}
+		e, err := xlink.PeekEnd(in.End)
+		if err != nil {
+			return nil, api.CodeBadRequest, nil
+		}
+		if role == xlink.RoleInviter && l.st.State == api.LinkInvited {
+			delete(xl.links, l.st.ID)
+			return nil, "", nil
+		}
+		rec := in.End
+		l.st.State, l.st.End, l.st.EndReason = api.LinkEnded, &rec, e.Reason
+		for id, b := range xl.blobs {
+			if b.link == l.st.ID {
+				delete(xl.blobs, id)
+			}
+		}
+		return nil, "", snap(l)
+	}
+	return nil, api.CodeNotFound, nil
 }

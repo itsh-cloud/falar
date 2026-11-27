@@ -115,7 +115,7 @@ func (d *daemon) checkWake(session string) {
 	if !codex && !d.hasWaiter(session) {
 		return
 	}
-	rows, err := d.store.ReadableUnreadRows(session)
+	rows, err := d.store.WakeableUnreadRows(session)
 	if err != nil {
 		d.log.Error("cannot read unread messages", "err", err)
 		return

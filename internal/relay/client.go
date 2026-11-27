@@ -123,12 +123,14 @@ func checkBase(u *url.URL) error {
 // APIError is an error answer of the relay. Error returns the client's
 // fixed text for Code. Code is "internal" for a code the client does not
 // know or an answer without a valid error body. RetryAfter is capped at one
-// hour. Message is the relay's free text without control and format
-// characters, cut to 200 bytes; it is for logs only.
+// hour. Limit names the cap a link send ran into, set only to a value
+// api.KnownLimit takes. Message is the relay's free text without control
+// and format characters, cut to 200 bytes; it is for logs only.
 type APIError struct {
 	Status     int
 	Code       string
 	RetryAfter time.Duration
+	Limit      string
 	Message    string
 }
 
@@ -152,6 +154,9 @@ func readAPIError(resp *http.Response) *APIError {
 	}
 	if api.KnownCode(body.Error.Code) {
 		e.Code = body.Error.Code
+	}
+	if api.KnownLimit(body.Error.Limit) {
+		e.Limit = body.Error.Limit
 	}
 	e.Message = sanitize(body.Error.Message)
 	if n := body.Error.RetryAfter; n > 0 {

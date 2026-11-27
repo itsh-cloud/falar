@@ -101,10 +101,11 @@ func (d *daemon) checkOpened(p string, f *os.File) error {
 	return nil
 }
 
-// isSecretFile reports whether fi is falar's key store, credentials or database.
+// isSecretFile reports whether fi is falar's key store, link keys,
+// credentials or database.
 func (d *daemon) isSecretFile(fi os.FileInfo) bool {
 	db := d.cfg.dirs.StateDB()
-	for _, p := range []string{d.cfg.dirs.KeysFile(), d.cfg.dirs.CredentialsFile(), db, db + "-wal", db + "-shm"} {
+	for _, p := range []string{d.cfg.dirs.KeysFile(), d.cfg.dirs.LinkKeysFile(), d.cfg.dirs.CredentialsFile(), db, db + "-wal", db + "-shm"} {
 		if sfi, err := os.Stat(p); err == nil && os.SameFile(fi, sfi) {
 			return true
 		}
@@ -209,11 +210,33 @@ func statfsFree(path string) (uint64, error) {
 // its next try, or fails it.
 func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 	now := d.now()
+	if p.Link != "" {
+		// The scope is checked again right before the download.
+		l, ok, err := d.store.Link(p.Link)
+		if err != nil {
+			d.logThrottled("cannot read a link", err)
+			return
+		}
+		switch {
+		case !ok || l.State == store.LinkEnded:
+			d.failFile(ctx, p, "the link ended before the file could be downloaded", false)
+			return
+		case !l.FilesIn:
+			d.failFile(ctx, p, store.FilesRefused, true)
+			return
+		}
+	}
 	if now.Sub(p.ReceivedAt) >= fileDeadline {
 		d.failFile(ctx, p, "the file could not be downloaded within 2 hours", true)
 		return
 	}
-	ct, err := d.relay.GetBlob(ctx, p.Ref.BlobID, p.Ref.Size+filecrypt.Overhead)
+	var ct []byte
+	var err error
+	if p.Link != "" {
+		ct, err = d.relay.GetLinkBlob(ctx, p.Link, p.Ref.BlobID, p.Ref.Size+filecrypt.Overhead)
+	} else {
+		ct, err = d.relay.GetBlob(ctx, p.Ref.BlobID, p.Ref.Size+filecrypt.Overhead)
+	}
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
@@ -255,9 +278,22 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 		return
 	}
 	d.fileCheckpointFailed(cerr)
-	d.deleteBlob(ctx, p.Ref.BlobID)
+	d.dropBlob(ctx, p.Link, p.Ref.BlobID)
 	d.notifyArrival()
-	d.wakes.add(p.ToSession)
+	d.fileReader(p)
+}
+
+// fileReader asks for a wake check of the session that reads p's message.
+func (d *daemon) fileReader(p store.PendingFile) {
+	if p.Link == "" {
+		d.wakes.add(p.ToSession)
+		return
+	}
+	if l, ok, err := d.store.Link(p.Link); err == nil && ok {
+		if h, ok := d.linkHolder(l); ok {
+			d.wakes.add(h.ID)
+		}
+	}
 }
 
 func (d *daemon) retryFile(p store.PendingFile, now time.Time, err error) {
@@ -272,7 +308,11 @@ func (d *daemon) retryFile(p store.PendingFile, now time.Time, err error) {
 // describes. The reference came signed and encrypted from the sender, so
 // the relay served other bytes.
 func (d *daemon) fileMismatch(ctx context.Context, p store.PendingFile) {
-	d.warn(warnFileMismatch, "relay", fmt.Sprintf("a file from device %s did not match what its sender sent and was not saved; the relay may have altered it", p.FromDevice))
+	from := "device " + p.FromDevice.String()
+	if p.Link != "" {
+		from = fmt.Sprintf("link %q", d.linkLabel(p.Link))
+	}
+	d.warn(warnFileMismatch, "relay", fmt.Sprintf("a file from %s did not match what its sender sent and was not saved; the relay may have altered it", from))
 	d.failFile(ctx, p, "the file did not match what its sender sent and was not saved", true)
 }
 
@@ -287,10 +327,10 @@ func (d *daemon) failFile(ctx context.Context, p store.PendingFile, reason strin
 	}
 	d.fileCheckpointFailed(cerr)
 	if deleteBlob {
-		d.deleteBlob(ctx, p.Ref.BlobID)
+		d.dropBlob(ctx, p.Link, p.Ref.BlobID)
 	}
 	d.notifyArrival()
-	d.wakes.add(p.ToSession)
+	d.fileReader(p)
 }
 
 // fileCheckpointFailed logs a checkpoint that failed after a received
@@ -309,10 +349,16 @@ func (d *daemon) fileCheckpointFailed(err error) {
 // recorded before the link, so a landing after a crash that finds it
 // holding these bytes takes it as landed.
 func (d *daemon) land(p store.PendingFile, plain []byte) (string, string, error) {
-	if !api.ValidID(p.ToSession) {
+	sub := p.ToSession
+	if p.Link != "" {
+		if !isLinkID(p.Link) {
+			return "", "", errBadSession
+		}
+		sub = "link-" + p.Link
+	} else if !api.ValidID(p.ToSession) {
 		return "", "", errBadSession
 	}
-	dir := filepath.Join(d.cfg.dirs.Inbox(), p.ToSession)
+	dir := filepath.Join(d.cfg.dirs.Inbox(), sub)
 	for _, dd := range []string{d.cfg.dirs.Inbox(), dir} {
 		if err := paths.EnsureDir(dd); err != nil {
 			return "", "", err
