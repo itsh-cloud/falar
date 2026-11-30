@@ -97,6 +97,26 @@ func controlPending(t *testing.T, n *node, to devicekey.ID) bool {
 	return p
 }
 
+// settled waits until n has recorded the failure of each of the refused
+// posts of its head control envelope to device to. controlFailed reschedules
+// from the clock it reads after the answer, so an answer still in flight
+// when a test moves the clock would set the retry past the move.
+func settled(t *testing.T, n *node, to devicekey.ID, refused *atomic.Int32) {
+	t.Helper()
+	eventually(t, "the refusals recorded", func() bool {
+		due, err := n.d.store.DueOut(n.d.now().Add(controlRetryMax + time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range due {
+			if o.ToDevice == to && o.Lane == store.LaneControl {
+				return o.Attempts == int(refused.Load())
+			}
+		}
+		return false
+	})
+}
+
 func (f *fakeRelay) setSendHook(h func(devicekey.ID, envelope.Envelope) *sendAnswer) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -359,6 +379,7 @@ func testRefusedAckEnvelopeKept(t *testing.T, text bool) {
 	// The relay accepts the envelope and drops it: the next one shows the
 	// waiter a gap in the acker's control lane.
 	mode.Store(drop)
+	settled(t, acker, waiter.id, &refusals)
 	clk.add(2 * time.Minute)
 	send(t, waiter, sw.ID, sk.ID, "second")
 	eventually(t, "the gap", func() bool {
@@ -412,6 +433,7 @@ func TestControlDroppedWhenRecipientRevoked(t *testing.T) {
 				tn.relay.appendLink(l, true)
 				eventually(t, "a to see the revoke", func() bool { _, ok := a.d.chain.State().Device(b.id); return !ok })
 			}
+			settled(t, a, b.id, &refusals)
 			clk.add(tc.wait)
 			eventually(t, "the envelope dropped", func() bool { return !controlPending(t, a, b.id) })
 			if n := nextCounter(t, a, b.id, store.LaneControl); n != 2 {
@@ -512,9 +534,11 @@ func TestAcksCoalesceWhileLimited(t *testing.T) {
 	a, b := tn.nodes[0], tn.nodes[1]
 	sa, sb := a.register("/w"), b.register("/w")
 	var limited atomic.Bool
+	var answers atomic.Int32
 	limited.Store(true)
 	tn.relay.setControlHook(func(from devicekey.ID, _ envelope.Envelope) *sendAnswer {
 		if from == a.id && limited.Load() {
+			answers.Add(1)
 			return &sendAnswer{code: api.CodeRateLimited, retryAfter: 1}
 		}
 		return nil
@@ -536,6 +560,7 @@ func TestAcksCoalesceWhileLimited(t *testing.T) {
 	}
 
 	limited.Store(false)
+	settled(t, a, b.id, &answers)
 	clk.add(controlRetryMin + time.Second)
 	eventually(t, "all read", func() bool {
 		for _, id := range ids {
@@ -973,38 +998,47 @@ func TestFirstPostAtOverHTTP2(t *testing.T) {
 			a, b := tn.nodes[0], tn.nodes[1]
 			sa, sb := a.register("/w"), b.register("/w")
 			eventually(t, "alpha's stream", func() bool { return a.d.status().Connected })
-			seq, head := tn.head()
-			e := a.seal(b, sa.ID, sb.ID, 1, "held back", seq, head)
-			h := headerOf(t, e)
-			if err := a.d.store.Update(func(tx *store.Tx) error {
-				return tx.RecordSigned(store.SignedRow{ID: h.ID, Lane: store.LaneText, Form: store.FormText, FromSession: sa.ID,
-					ToDevice: b.id, ToSession: sb.ID, SentAt: h.SentAt, SigHash: envelope.SigHashOf(e)})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			ctx := bg
-			if tc.silent {
-				quiet.Lock()
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(bg, 2*time.Second)
-				defer cancel()
-			}
 			fn := tc.hold(tn, a)
 			hold.Store(&fn)
-			began, answered := a.d.nowSecond(), a.d.relay.LastAnswer()
-			err := a.d.post(ctx, h.ID, e)
-			if tc.silent {
-				if !a.d.relay.LastAnswer().Equal(answered) {
-					t.Fatal("the relay answered during the attempt")
+			// The gate holds back what the relay writes after it closes, not a
+			// stream frame written before that reaches the daemon during the
+			// attempt; such an attempt proves nothing and runs again.
+			for try := 1; ; try++ {
+				seq, head := tn.head()
+				e := a.seal(b, sa.ID, sb.ID, 1, "held back", seq, head)
+				h := headerOf(t, e)
+				if err := a.d.store.Update(func(tx *store.Tx) error {
+					return tx.RecordSigned(store.SignedRow{ID: h.ID, Lane: store.LaneText, Form: store.FormText, FromSession: sa.ID,
+						ToDevice: b.id, ToSession: sb.ID, SentAt: h.SentAt, SigHash: envelope.SigHashOf(e)})
+				}); err != nil {
+					t.Fatal(err)
 				}
-				quiet.Unlock()
-			}
-			if err == nil {
-				t.Fatal("the post went through")
-			}
-			row, _, err := a.d.store.SignedByID(h.ID)
-			if err != nil || row.FirstPostAt.IsZero() || row.FirstPostAt.Before(began) {
-				t.Fatalf("first post %v, attempt at %v: %v", row.FirstPostAt, began, err)
+				ctx, cancel := bg, context.CancelFunc(func() {})
+				if tc.silent {
+					quiet.Lock()
+					ctx, cancel = context.WithTimeout(bg, 2*time.Second)
+				}
+				began, answered := a.d.nowSecond(), a.d.relay.LastAnswer()
+				err := a.d.post(ctx, h.ID, e)
+				cancel()
+				if tc.silent {
+					stray := !a.d.relay.LastAnswer().Equal(answered)
+					quiet.Unlock()
+					if stray {
+						if try == 5 {
+							t.Fatal("the relay answered during the attempt")
+						}
+						continue
+					}
+				}
+				if err == nil {
+					t.Fatal("the post went through")
+				}
+				row, _, err := a.d.store.SignedByID(h.ID)
+				if err != nil || row.FirstPostAt.IsZero() || row.FirstPostAt.Before(began) {
+					t.Fatalf("first post %v, attempt at %v: %v", row.FirstPostAt, began, err)
+				}
+				break
 			}
 		})
 	}

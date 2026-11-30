@@ -267,6 +267,9 @@ func TestRotationSchedule(t *testing.T) {
 	tn := newNetWith(t, withClock(clk), "alpha", "beta")
 	tn.relay.setClock(clk.now)
 	a, b := tn.nodes[0], tn.nodes[1]
+	// beta's start check could run after the clock moves, rotate it and
+	// make alpha's rotate lose the append.
+	b.stop()
 	clk.add(6 * day)
 	a.d.rotationTick(bg)
 	if r := tn.relay.chainState().Rotations(a.id); len(r) != 0 {
@@ -276,7 +279,6 @@ func TestRotationSchedule(t *testing.T) {
 	a.d.rotationTick(bg)
 	rotatedOnce(t, tn, a)
 
-	b.stop()
 	clk.add(2 * day)
 	b.start()
 	eventually(t, "b to rotate at start", func() bool { return len(b.storedKeys().Enc) == 2 })

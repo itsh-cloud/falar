@@ -201,6 +201,11 @@ func TestLinkReusedCounterEnds(t *testing.T) {
 	p.b.relay.queueLink(p.nb.id, id, linkText(t, p.na, p.nb, id, 1, "first"))
 	p.b.relay.queueLink(p.nb.id, id, linkText(t, p.na, p.nb, id, 1, "second"))
 	l := waitLinkState(t, p.nb, id, store.LinkEnded)
+	// endLink drops the keys and posts the end after it stores the end.
+	eventually(t, "the end posted", func() bool {
+		st, _ := p.xl.state(id)
+		return st.State == api.LinkEnded
+	})
 	ws := p.nb.warnings(warnLinkMisbehaved)
 	if l.EndReason != endMisbehaved || hasLinkKeys(p.nb, id) || len(ws) != 1 ||
 		ws[0].Detail != `link "to alpha": envelopes signed with the other side's link key break the link's rules, which an honest device never does: the other side's key is in someone else's hands, or its device runs on a restored copy of its data; the link was ended` {

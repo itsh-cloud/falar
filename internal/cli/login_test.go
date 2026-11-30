@@ -342,11 +342,14 @@ func TestTermsFetchLimits(t *testing.T) {
 	mux.HandleFunc("/empty", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// It never answers: a handler that returned once the fetch gave up
+	// could still hand that fetch an empty 200.
 	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 		case <-time.After(5 * time.Second):
 		}
+		panic(http.ErrAbortHandler)
 	})
 	srv := serveTerms(t, mux)
 	old := termsTimeout
@@ -362,7 +365,7 @@ func TestTermsFetchLimits(t *testing.T) {
 		if lines, err := fetchTermsText(ctx, srv.URL+path); err == nil {
 			t.Errorf("%s: %d lines, no error", path, len(lines))
 		}
-		if d := time.Since(start); d > 3*time.Second {
+		if d := time.Since(start); d > 3*time.Second || path == "/slow" && d < termsTimeout {
 			t.Errorf("%s: took %v", path, d)
 		}
 	}

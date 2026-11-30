@@ -220,6 +220,13 @@ func sentRow(t *testing.T, n *node, from, id string) SentMessage {
 	return res.Messages[0]
 }
 
+// waitSpoolEmpty waits for failFileSend to remove the spool, which it does
+// after it stores the failure.
+func waitSpoolEmpty(t *testing.T, n *node) {
+	t.Helper()
+	eventually(t, "the spool emptied", func() bool { return len(dirNames(t, n.dirs.Spool())) == 0 })
+}
+
 func fileKeys(t *testing.T, n *node) int {
 	t.Helper()
 	k, err := n.d.store.FileKeys()
@@ -424,6 +431,7 @@ func TestSendFileRefusedForHeldKey(t *testing.T) {
 		if row := sentRow(t, a, sa.ID, res.ID); row.Error != errFilesHeld {
 			t.Fatalf("listed %+v", row)
 		}
+		waitSpoolEmpty(t, a)
 		if names := dirNames(t, a.dirs.Spool()); len(names) != 0 || fileKeys(t, a) != 0 {
 			t.Fatalf("spool %v, keys %d", names, fileKeys(t, a))
 		}
@@ -524,6 +532,7 @@ func TestSendFileQuotaFails(t *testing.T) {
 	if row := sentRow(t, a, sa.ID, res.ID); row.Error != want {
 		t.Fatalf("listed %+v", row)
 	}
+	waitSpoolEmpty(t, a)
 	if names := dirNames(t, a.dirs.Spool()); len(names) != 0 || fileKeys(t, a) != 0 {
 		t.Fatalf("spool %v, keys %d", names, fileKeys(t, a))
 	}

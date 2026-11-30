@@ -1212,11 +1212,12 @@ type fakeLinks struct {
 	mu    sync.Mutex
 	links map[string]*fakeLink
 	hook  func(step string, dev devicekey.ID) *linkAnswer
-	posts map[string]int  // by step
-	reads map[string]int  // GET of a link's state, by link
-	sent  map[string]bool // link, sending role and envelope ID
-	heads []xlink.Header  // of the envelopes queued, in order
-	quiet bool            // no xlink events
+	posts map[string]int       // by step
+	reads map[string]int       // GET of a link's state, by link
+	lists map[devicekey.ID]int // GET of the link list, by device
+	sent  map[string]bool      // link, sending role and envelope ID
+	heads []xlink.Header       // of the envelopes queued, in order
+	quiet bool                 // no xlink events
 
 	blobs                   map[string]linkBlob
 	blobGets, blobDels, ups int
@@ -1225,7 +1226,7 @@ type fakeLinks struct {
 }
 
 func newFakeLinks() *fakeLinks {
-	return &fakeLinks{links: map[string]*fakeLink{}, posts: map[string]int{}, reads: map[string]int{}, sent: map[string]bool{},
+	return &fakeLinks{links: map[string]*fakeLink{}, posts: map[string]int{}, reads: map[string]int{}, lists: map[devicekey.ID]int{}, sent: map[string]bool{},
 		blobs: map[string]linkBlob{}}
 }
 
@@ -1282,6 +1283,12 @@ func (xl *fakeLinks) postCount(step string) int {
 	xl.mu.Lock()
 	defer xl.mu.Unlock()
 	return xl.posts[step]
+}
+
+func (xl *fakeLinks) listCount(dev devicekey.ID) int {
+	xl.mu.Lock()
+	defer xl.mu.Unlock()
+	return xl.lists[dev]
 }
 
 func (xl *fakeLinks) readCount(id string) int {
@@ -1369,6 +1376,7 @@ func writeLinkError(w http.ResponseWriter, a linkAnswer) {
 func (f *fakeRelay) linkList(w http.ResponseWriter, _ *http.Request, dev devicekey.ID) {
 	xl := f.linkSet()
 	xl.mu.Lock()
+	xl.lists[dev]++
 	out := api.LinkList{Links: []api.LinkState{}}
 	for _, l := range xl.links {
 		if r := l.role(f, dev); r != "" {
