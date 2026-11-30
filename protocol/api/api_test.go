@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,12 +160,12 @@ func TestRoundTripEveryType(t *testing.T) {
 		v    any
 		into func() any
 	}{
-		{"Config", Config{GitHubClientID: "Iv1.abc", EmailLogin: true}, func() any { return new(Config) }},
+		{"Config", Config{GitHubClientID: "Iv1.abc", EmailLogin: true, ClosedBeta: true, TermsVersion: "beta-1", TermsURL: "https://falar.dev/terms/beta-1", TermsBy: "falar.dev", PrivacyURL: "https://falar.dev/privacy"}, func() any { return new(Config) }},
 		{"DeviceHello", hello, func() any { return new(DeviceHello) }},
-		{"GitHubLogin", GitHubLogin{GitHubToken: "gho_x", Device: hello}, func() any { return new(GitHubLogin) }},
+		{"GitHubLogin", GitHubLogin{GitHubToken: "gho_x", Device: hello, Terms: "beta-1"}, func() any { return new(GitHubLogin) }},
 		{"EmailStart", EmailStart{Email: "a@example.com"}, func() any { return new(EmailStart) }},
 		{"EmailStarted", EmailStarted{LoginID: hexID, ExpiresAt: t0}, func() any { return new(EmailStarted) }},
-		{"EmailFinish", EmailFinish{LoginID: hexID, Code: "12345678", Device: hello}, func() any { return new(EmailFinish) }},
+		{"EmailFinish", EmailFinish{LoginID: hexID, Code: "12345678", Device: hello, Terms: "beta-1"}, func() any { return new(EmailFinish) }},
 		{"LoginResult", LoginResult{Account: hexID, DeviceID: dev, DeviceToken: "fdt_" + strings.Repeat("A", 43), HasChain: true, ChainSeq: 4}, func() any { return new(LoginResult) }},
 		{"ChainPage", ChainPage{Links: []chain.Link{sampleLink()}, Seq: 4, Head: head, More: true}, func() any { return new(ChainPage) }},
 		{"Append", Append{Link: sampleLink(), Seq: 5}, func() any { return new(Append) }},
@@ -272,8 +274,22 @@ func TestErrorTextIgnoresMessage(t *testing.T) {
 			t.Errorf("%s: status %d", code, s)
 		}
 	}
-	if len(Codes) != 14 {
-		t.Errorf("%d codes, want 14", len(Codes))
+	if len(Codes) != 16 {
+		t.Errorf("%d codes, want 16", len(Codes))
+	}
+	for code, text := range map[string]string{
+		CodeNotInvited:    "falar is in a closed beta. Ask for an invite at https://falar.dev.",
+		CodeTermsRequired: "The beta terms need to be accepted first.",
+	} {
+		if !slices.Contains(Codes, code) {
+			t.Errorf("%s: not in Codes", code)
+		}
+		if s := HTTPStatus(code); s != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", code, s)
+		}
+		if got := (Error{Code: code}).Text(); got != text {
+			t.Errorf("%s: text %q, want %q", code, got, text)
+		}
 	}
 	if KnownCode("teapot") || KnownCode("") {
 		t.Error("unknown code reported as known")
@@ -283,6 +299,16 @@ func TestErrorTextIgnoresMessage(t *testing.T) {
 	}
 	if HTTPStatus("teapot") != HTTPStatus(CodeInternal) {
 		t.Error("unknown code status differs from internal")
+	}
+}
+
+func TestConfigBetaFields(t *testing.T) {
+	b, err := json.Marshal(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"github_client_id":"","email_login":false}`; string(b) != want {
+		t.Errorf("Config{} = %s, want %s", b, want)
 	}
 }
 

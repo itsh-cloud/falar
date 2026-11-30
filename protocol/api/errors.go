@@ -16,6 +16,8 @@ const (
 	CodeExpired         = "expired"
 	CodeInvalidCode     = "invalid_code"
 	CodeDeviceNotActive = "device_not_active"
+	CodeNotInvited      = "not_invited"
+	CodeTermsRequired   = "terms_required"
 	CodeUnavailable     = "unavailable"
 	CodeInternal        = "internal"
 )
@@ -23,7 +25,8 @@ const (
 // Codes lists every error code.
 var Codes = []string{
 	CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeConflict, CodeChainConflict, CodeTooLarge,
-	CodeRateLimited, CodeLimitReached, CodeExpired, CodeInvalidCode, CodeDeviceNotActive, CodeUnavailable, CodeInternal,
+	CodeRateLimited, CodeLimitReached, CodeExpired, CodeInvalidCode, CodeDeviceNotActive, CodeNotInvited, CodeTermsRequired,
+	CodeUnavailable, CodeInternal,
 }
 
 // codeInfo is each code's HTTP status and the sentence a client shows for it.
@@ -43,6 +46,8 @@ var codeInfo = map[string]struct {
 	CodeExpired:         {http.StatusGone, "The request refers to something that has expired."},
 	CodeInvalidCode:     {http.StatusBadRequest, "The login code is wrong or no longer valid."},
 	CodeDeviceNotActive: {http.StatusForbidden, "This device is not an active device of the account."},
+	CodeNotInvited:      {http.StatusForbidden, "falar is in a closed beta. Ask for an invite at https://falar.dev."},
+	CodeTermsRequired:   {http.StatusForbidden, "The beta terms need to be accepted first."},
 	CodeUnavailable:     {http.StatusServiceUnavailable, "The relay is temporarily unavailable; try again later."},
 	CodeInternal:        {http.StatusInternalServerError, "The relay failed to handle the request."},
 }

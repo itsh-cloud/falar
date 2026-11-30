@@ -125,7 +125,8 @@ type harness struct {
 	starts    int
 	admin     *fakeAdmin
 	term      *fakeTerm
-	noTerm    bool // the command runs without a controlling terminal
+	noTerm    bool         // the command runs without a controlling terminal
+	http      *http.Client // the CLI's HTTP client; nil is a plain one
 	shutdowns int
 	hook      *fakeHook
 	ppid      int
@@ -145,16 +146,27 @@ type proc struct {
 }
 
 // fakeTerm is the controlling terminal of a test. ReadLine answers from
-// answers in order and then with an empty line; ReadSecret with secret.
+// typeahead, then from answers in order and then with an empty line;
+// ReadSecret with secret. Flush drops typeahead.
 type fakeTerm struct {
-	mu      sync.Mutex
-	out     strings.Builder
-	answers []string
-	secret  string
-	block   bool         // reads wait until their context ends
-	onRead  func() error // runs before each read; an error fails the read
-	lines   int
-	secrets int
+	mu        sync.Mutex
+	out       strings.Builder
+	typeahead []string // lines typed before the next question
+	answers   []string
+	secret    string
+	block     bool         // reads wait until their context ends
+	onRead    func() error // runs before each read; an error fails the read
+	lines     int
+	secrets   int
+	events    []string // "flush" and "read" in order
+}
+
+func (f *fakeTerm) Flush() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.typeahead = nil
+	f.events = append(f.events, "flush")
+	return nil
 }
 
 func (f *fakeTerm) Printf(format string, args ...any) {
@@ -171,6 +183,7 @@ func (f *fakeTerm) read(ctx context.Context, secret bool) (string, error) {
 	} else {
 		f.lines++
 	}
+	f.events = append(f.events, "read")
 	f.mu.Unlock()
 	if hook != nil {
 		if err := hook(); err != nil {
@@ -185,6 +198,11 @@ func (f *fakeTerm) read(ctx context.Context, secret bool) (string, error) {
 	defer f.mu.Unlock()
 	if secret {
 		return f.secret, nil
+	}
+	if len(f.typeahead) > 0 {
+		a := f.typeahead[0]
+		f.typeahead = f.typeahead[1:]
+		return a, nil
 	}
 	if len(f.answers) == 0 {
 		return "", nil
@@ -242,10 +260,14 @@ func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (
 	h.term.mu.Lock()
 	h.term.out.Reset()
 	h.term.mu.Unlock()
+	hc := h.http
+	if hc == nil {
+		hc = &http.Client{}
+	}
 	c := &CLI{
 		In: stdin, Out: out, Err: out, Dirs: h.dirs,
 		Getenv:      func(k string) string { return h.env[k] },
-		HTTP:        &http.Client{},
+		HTTP:        hc,
 		Hostname:    func() (string, error) { return "host", nil },
 		StartDaemon: func() error { h.starts++; return nil },
 		Admin:       func() (adminAPI, error) { return h.admin, nil },

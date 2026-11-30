@@ -431,11 +431,21 @@ func (l *loginRun) authenticate(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	cfg, err := anon.Config(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err := checkTermsConfig(cfg); err != nil {
+		return false, err
+	}
+	if cfg.PrivacyURL != "" {
+		l.c.printf("Before you log in: how falar handles personal data\n  %s\n", escape(cfg.PrivacyURL))
+	}
 	var res api.LoginResult
 	if l.email != "" {
-		res, err = l.emailLogin(ctx, anon)
+		res, err = l.emailLogin(ctx, anon, cfg)
 	} else {
-		res, err = l.githubLogin(ctx, anon)
+		res, err = l.githubLogin(ctx, anon, cfg)
 	}
 	if err != nil {
 		return false, err
@@ -474,11 +484,46 @@ func (l *loginRun) hello(credential []byte) api.DeviceHello {
 	return api.DeviceHello{Sign: l.dev.signer.PublicKey(), Name: l.dev.name, Proof: api.LoginProof(l.dev.signer, credential)}
 }
 
-func (l *loginRun) githubLogin(ctx context.Context, rc *relay.Client) (api.LoginResult, error) {
-	cfg, err := rc.Config(ctx)
-	if err != nil {
+// loginWithTerms runs login without a terms version. If the relay answers
+// terms_required and cfg names a version, it asks the user and, on yes,
+// runs login once more with that version.
+func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, login func(terms string) (api.LoginResult, error)) (api.LoginResult, error) {
+	res, err := login("")
+	if !isCode(err, api.CodeTermsRequired) || cfg.TermsVersion == "" {
+		return res, err
+	}
+	if err := l.acceptTerms(ctx, cfg); err != nil {
 		return api.LoginResult{}, err
 	}
+	if res, err = login(cfg.TermsVersion); err != nil {
+		return api.LoginResult{}, err
+	}
+	l.c.printf("You agreed to the beta terms, version %s: %s\n", escape(cfg.TermsVersion), escape(cfg.TermsURL))
+	return res, nil
+}
+
+// acceptTerms asks on the terminal whether the user agrees to the terms of
+// cfg.
+func (l *loginRun) acceptTerms(ctx context.Context, cfg api.Config) error {
+	term, err := l.c.terminal()
+	if err != nil {
+		return errTermsNoTerminal
+	}
+	defer func() { _ = term.Close() }()
+	ok, err := l.c.askTerms(ctx, term, cfg)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errTermsDeclined
+	}
+	return nil
+}
+
+// githubLogin runs GitHub's device flow and logs in with its token. The
+// relay revokes every token it is sent, so a login retried after
+// terms_required runs the device flow again.
+func (l *loginRun) githubLogin(ctx context.Context, rc *relay.Client, cfg api.Config) (api.LoginResult, error) {
 	if cfg.GitHubClientID == "" {
 		return api.LoginResult{}, errors.New("this relay does not offer GitHub login; use --email")
 	}
@@ -496,16 +541,19 @@ func (l *loginRun) githubLogin(ctx context.Context, rc *relay.Client) (api.Login
 		Scopes: []string{"user:email"},
 	}
 	octx := context.WithValue(ctx, oauth2.HTTPClient, l.c.HTTP)
-	da, err := oc.DeviceAuth(octx)
-	if err != nil {
-		return api.LoginResult{}, fmt.Errorf("GitHub login: %w", err)
+	login := func(terms string) (api.LoginResult, error) {
+		da, err := oc.DeviceAuth(octx)
+		if err != nil {
+			return api.LoginResult{}, fmt.Errorf("GitHub login: %w", err)
+		}
+		l.c.printf("To log in with GitHub, open %s and enter the code %s\n", escape(da.VerificationURI), escape(da.UserCode))
+		tok, err := oc.DeviceAccessToken(octx, da)
+		if err != nil {
+			return api.LoginResult{}, fmt.Errorf("GitHub login: %w", err)
+		}
+		return rc.LoginGitHub(ctx, api.GitHubLogin{GitHubToken: tok.AccessToken, Device: l.hello(api.GitHubCredential(tok.AccessToken)), Terms: terms})
 	}
-	l.c.printf("To log in with GitHub, open %s and enter the code %s\n", escape(da.VerificationURI), escape(da.UserCode))
-	tok, err := oc.DeviceAccessToken(octx, da)
-	if err != nil {
-		return api.LoginResult{}, fmt.Errorf("GitHub login: %w", err)
-	}
-	return rc.LoginGitHub(ctx, api.GitHubLogin{GitHubToken: tok.AccessToken, Device: l.hello(api.GitHubCredential(tok.AccessToken))})
+	return l.loginWithTerms(ctx, cfg, login)
 }
 
 func loopbackURL(s string) bool {
@@ -517,18 +565,28 @@ func loopbackURL(s string) bool {
 	return err == nil && ip.IsLoopback()
 }
 
-func (l *loginRun) emailLogin(ctx context.Context, rc *relay.Client) (api.LoginResult, error) {
+// emailLogin logs in with a mailed code. After terms_required the relay
+// takes the same code once more, with the terms accepted.
+func (l *loginRun) emailLogin(ctx context.Context, rc *relay.Client, cfg api.Config) (api.LoginResult, error) {
 	started, err := rc.EmailStart(ctx, l.email)
 	if err != nil {
 		return api.LoginResult{}, err
 	}
-	l.c.printf("A login code was sent to %s.\nEnter the code from the email: ", escape(l.email))
+	if cfg.ClosedBeta {
+		l.c.printf("If this address is invited, a code is on its way. falar is in a closed beta: https://falar.dev\n")
+	} else {
+		l.c.printf("A login code was sent to %s.\n", escape(l.email))
+	}
+	l.c.printf("Enter the code from the email: ")
 	code, err := l.c.readLine(ctx)
 	if err != nil {
 		return api.LoginResult{}, errors.New("no code was entered")
 	}
 	code = strings.TrimSpace(code)
-	return rc.EmailFinish(ctx, api.EmailFinish{LoginID: started.LoginID, Code: code, Device: l.hello(api.EmailCredential(started.LoginID, code))})
+	device := l.hello(api.EmailCredential(started.LoginID, code))
+	return l.loginWithTerms(ctx, cfg, func(terms string) (api.LoginResult, error) {
+		return rc.EmailFinish(ctx, api.EmailFinish{LoginID: started.LoginID, Code: code, Device: device, Terms: terms})
+	})
 }
 
 // relogin logs in again with the same keys after the relay refused the

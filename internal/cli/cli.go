@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -25,6 +26,18 @@ import (
 
 // Version is the build's version.
 var Version = "dev"
+
+// buildVersion is the version a release stamps, else the module version
+// go install records, else "dev".
+func buildVersion(stamped string, bi *debug.BuildInfo, ok bool) string {
+	if stamped != "dev" || !ok || bi == nil || bi.Main.Path != "falar.dev/falar" {
+		return stamped
+	}
+	if v := bi.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	return stamped
+}
 
 const usage = `usage:
   falar login [--email ADDR] [--name NAME] [--relay URL] [--rejoin] [--recover [--keep-devices]]
@@ -119,6 +132,8 @@ func Main() int {
 		fmt.Fprintln(os.Stderr, "falar:", escape(err.Error()))
 		return 1
 	}
+	bi, ok := debug.ReadBuildInfo()
+	Version = buildVersion(Version, bi, ok)
 	mcpserver.Version = Version
 	daemon.Version = Version
 	c := &CLI{

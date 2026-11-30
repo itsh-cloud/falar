@@ -847,9 +847,11 @@ proof = Ed25519 signature over D("falar-relay-login-v1", SHA-256(credential))
 
 The relay checks the hello before it calls GitHub or sends any mail: the signing key passes the key check (section 4.1), the name is valid (section 3.3), and the proof verifies over the credential of this request. A proof is therefore useless for another token, another email login or another code.
 
-GitHub login: the relay checks with GitHub that the token belongs to its OAuth app, reads the user ID and the primary verified email address, and revokes the token right after. It finds the account by GitHub user ID, else by that email address when the account found has no GitHub user ID (an account linked to another GitHub user answers `conflict`), else creates one.
+GitHub login: the relay checks with GitHub that the token belongs to its OAuth app, reads the user ID and the primary verified email address, and revokes the token right after. It finds the account by GitHub user ID, else by that email address when the account found has no GitHub user ID (an account linked to another GitHub user answers `conflict`), else creates one. A relay in closed beta answers `not_invited` to a GitHub login that would create an account for an identity not on its allowlist; an `email:` entry admits a login whose verified primary GitHub email matches.
 
-Email login: `start` answers the same way, and in the same time, whether or not an account has the address. The code is 8 decimal digits, valid for 10 minutes and for 5 attempts across all `finish` requests of that login ID. A wrong or used code, or an exhausted or expired login, is `invalid_code`.
+Email login: `start` answers the same way, and in the same time, whether or not an account has the address. A relay in closed beta sends no code to an address that is not on its allowlist and has no account, and `start` still answers the same way. `finish` with a correct code answers `not_invited` for such an address. The code is 8 decimal digits, valid for 10 minutes and for 5 attempts across all `finish` requests of that login ID. A wrong or used code, or an exhausted or expired login, is `invalid_code`.
+
+Terms: when the relay names a terms version in `/v1/config` and the login would create an account, or the account has not accepted that version, the request must carry that version in `terms`. Otherwise the relay answers `terms_required` and changes nothing. A correct code answered with `terms_required` or `not_invited` stays usable for one more `finish` within its expiry; after `terms_required` a GitHub login needs a new token, because the relay revoked the old one. The relay records every accepted version with its time. Clients ask on the controlling terminal and offer no way to answer for the user.
 
 Both answer `LoginResult`: the account ID, the device ID (derived from the hello's key), a new device token, whether the account has a chain and, if so, its head seq. A new login of the same device replaces its token. A device ID registered to another account, or one that was in this account's chain and no longer is, is refused with `forbidden`. The token of an unpaired device stops working 1 hour after login unless a link (genesis or add) makes the device active first; an account keeps at most 3 unpaired devices, and a fourth login of a new device deletes the oldest unpaired registration, which can log in again later. A revoked device's token stops working at once.
 
@@ -892,12 +894,12 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 
 | Body | Fields |
 |---|---|
-| `Config` | `github_client_id` (string, empty when GitHub login is off), `email_login` (boolean) |
+| `Config` | `github_client_id` (string, empty when GitHub login is off), `email_login` (boolean), then, each omitted when empty: `closed_beta` (boolean), `terms_version` (string, the terms version a login must accept), `terms_url` (string, the permanent URL of that version, ending in `/<version>`, with a plain-text twin at that URL plus `.txt`), `terms_by` (string, the operator offering the terms), `privacy_url` (string) |
 | `DeviceHello` | `sign` (byte string), `name` (string), `proof` (byte string) |
-| `GitHubLogin` | `github_token` (string), `device` (`DeviceHello`) |
+| `GitHubLogin` | `github_token` (string), `device` (`DeviceHello`), `terms` (string, the accepted terms version, omitted when empty; section 14.3) |
 | `EmailStart` | `email` (string) |
 | `EmailStarted` | `login_id` (ID), `expires_at` (time) |
-| `EmailFinish` | `login_id` (ID), `code` (string), `device` (`DeviceHello`) |
+| `EmailFinish` | `login_id` (ID), `code` (string), `device` (`DeviceHello`), `terms` (string, the accepted terms version, omitted when empty; section 14.3) |
 | `LoginResult` | `account` (ID), `device_id` (device ID), `device_token` (string), `has_chain` (boolean), `chain_seq` (integer) |
 | `ChainPage` | `links` (list of links), `seq` (integer), `head` (hash), `more` (boolean) |
 | `Append` | `link` (link), `seq` (integer) |
@@ -1057,6 +1059,8 @@ A failure answers an HTTP status and an error body (section 14.5).
 | `expired` | 410 | the named item has expired |
 | `invalid_code` | 400 | a wrong, used or expired email login code |
 | `device_not_active` | 403 | the caller is registered but not active |
+| `not_invited` | 403 | a login a relay in closed beta does not admit (section 14.3) |
+| `terms_required` | 403 | a login that must carry the relay's current terms version (section 14.3) |
 | `unavailable` | 503 | the relay cannot take the request now; `retry_after` gives the wait |
 | `internal` | 500 | the relay failed |
 

@@ -248,6 +248,8 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 			failed = append(failed, sh.name)
 		case sh.h == integrations.ClaudeCode && ours:
 			offerAllowRules(ctx, o)
+		case sh.h == integrations.Codex && !o.Remove:
+			o.printf("Codex support is experimental. Report what breaks at https://github.com/itsh-cloud/falar/issues.\n")
 		}
 	}
 	if o.Remove {

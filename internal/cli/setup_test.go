@@ -154,6 +154,21 @@ func TestSetupRunsCommands(t *testing.T) {
 	}
 }
 
+func TestSetupCodexExperimental(t *testing.T) {
+	const note = "Codex support is experimental. Report what breaks at https://github.com/itsh-cloud/falar/issues.\n"
+	h := newSetupHarness(t)
+	if code, out := h.run(nil, "setup"); code != 0 || strings.Count(out, note) != 1 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if code, out := h.run(nil, "setup"); code != 0 || !strings.Contains(out, "Codex: the falar plugin is up to date.") || strings.Count(out, note) != 1 {
+		t.Fatalf("up to date: exit %d:\n%s", code, out)
+	}
+	h.bins = map[string]bool{"claude": true}
+	if code, out := h.run(nil, "setup"); code != 0 || strings.Contains(out, "experimental") {
+		t.Fatalf("without Codex: exit %d:\n%s", code, out)
+	}
+}
+
 // Lists of the harnesses' marketplaces without one named falar.
 const (
 	claudeList    = "claude plugin marketplace list --json"
