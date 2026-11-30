@@ -115,9 +115,17 @@ func (d *daemon) checkWake(session string) {
 	if !codex && !d.hasWaiter(session) {
 		return
 	}
+	if d.cfg.beforeWakeRows != nil {
+		d.cfg.beforeWakeRows(session)
+	}
 	rows, err := d.store.WakeableUnreadRows(session)
 	if err != nil {
 		d.log.Error("cannot read unread messages", "err", err)
+		return
+	}
+	// Checked again: with a stop raised since the first check, the read
+	// may hold a row that came after that stop.
+	if d.chain.Stops().Any() {
 		return
 	}
 	now := d.now()

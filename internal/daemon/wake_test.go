@@ -552,6 +552,54 @@ func TestWakeInStop(t *testing.T) {
 	}
 }
 
+// TestWakeStopDuringCheck raises a stop between checkWake's first stop
+// check and its read of the unread rows, and a message arrives after the
+// stop: the session is not woken.
+func TestWakeStopDuringCheck(t *testing.T) {
+	for _, codex := range []bool{false, true} {
+		name := "claude code"
+		if codex {
+			name = "codex"
+		}
+		t.Run(name, func(t *testing.T) {
+			var seam stopBeforeRows
+			var checks atomic.Int32
+			tn, rig := wakeNet(t, false, func(c *config) {
+				c.beforeWakeRows = func(session string) {
+					checks.Add(1)
+					seam.run(session)
+				}
+			}, "alpha", "beta")
+			a := tn.nodes[0]
+			seam.n, seam.from = a, tn.nodes[1].id
+			if !codex {
+				h := newClaude(a)
+				h.send(HookUserPromptSubmit)
+				h.idle()
+				seam.target.Store(&h.falar)
+				w := h.waitWake() // its check runs the hook
+				w.notWoken(t)
+			} else {
+				x := newCodex(a, thread1)
+				x.send(HookUserPromptSubmit)
+				before := checks.Load()
+				x.idle()
+				// The check the turn's end queues must pass the hook first, so
+				// the stop is raised in the check below.
+				eventually(t, "the check after the turn", func() bool { return checks.Load() > before })
+				seam.target.Store(&x.falar)
+				a.d.checkWake(x.falar)
+				if x.woke() || rig.runCount() != 0 {
+					t.Fatal("a Codex session was woken in a stop")
+				}
+			}
+			if !seam.fired.Load() {
+				t.Fatal("the stop was not raised during the check")
+			}
+		})
+	}
+}
+
 func TestWakeGapRearms(t *testing.T) {
 	tn, rig := wakeNet(t, false, nil, "alpha", "beta")
 	a, b := tn.nodes[0], tn.nodes[1]

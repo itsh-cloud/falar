@@ -94,6 +94,11 @@ type config struct {
 	codexQueue func(ctx context.Context, bin, codexHome, thread, notice string) error
 	// afterFunc runs f after d; nil: time.AfterFunc.
 	afterFunc func(d time.Duration, f func())
+	// beforeWakeRows and beforeHookRows run in checkWake and answerHook
+	// between the first stop check and the reads of the unread rows; nil
+	// outside tests.
+	beforeWakeRows func(session string)
+	beforeHookRows func(session string)
 	// hookBudget bounds a hook answer; zero: 3 s.
 	hookBudget time.Duration
 }

@@ -462,6 +462,59 @@ func TestClaudeStopNeverBlocks(t *testing.T) {
 	}
 }
 
+// stopBeforeRows is a beforeWakeRows or beforeHookRows seam that raises a
+// stop on n the first time it runs for the target session, then stores a
+// message to that session from device from, so the message arrives after
+// the stop. n and from are set before target.
+type stopBeforeRows struct {
+	n      *node
+	from   devicekey.ID
+	target atomic.Pointer[string]
+	fired  atomic.Bool
+}
+
+func (s *stopBeforeRows) run(session string) {
+	if p := s.target.Load(); p == nil || *p != session || !s.fired.CompareAndSwap(false, true) {
+		return
+	}
+	setStop(s.n.t, s.n, true)
+	in := store.Incoming{ID: randomHex(16), ToSession: session, FromSession: "s-b", FromDevice: s.from,
+		SentAt: sentAt, ReceivedAt: s.n.d.nowSecond(), Text: "x"}
+	if ok, err := s.n.d.store.StoreIn(in); err != nil || !ok {
+		s.n.t.Errorf("store a message: %v %v", ok, err)
+	}
+}
+
+// TestHookStopDuringRead raises a stop between answerHook's first stop
+// check and its reads of the unread rows, and a message arrives after the
+// stop: the hook answers as in a stop.
+func TestHookStopDuringRead(t *testing.T) {
+	for _, codex := range []bool{false, true} {
+		name := "claude code"
+		if codex {
+			name = "codex"
+		}
+		t.Run(name, func(t *testing.T) {
+			var seam stopBeforeRows
+			tn := newNetWith(t, func(c *config) { c.beforeHookRows = seam.run }, "alpha", "beta")
+			a := tn.nodes[0]
+			seam.n, seam.from = a, tn.nodes[1].id
+			h, ev := newClaude(a), HookUserPromptSubmit
+			if codex {
+				h, ev = newCodex(a, thread1), HookStop
+				h.send(HookUserPromptSubmit)
+			}
+			seam.target.Store(&h.falar)
+			if got := h.send(ev); got != (HookAnswer{}) {
+				t.Fatalf("%s answered %+v after a stop raised during its read", ev, got)
+			}
+			if !seam.fired.Load() {
+				t.Fatal("the stop was not raised during the read")
+			}
+		})
+	}
+}
+
 func TestHookInStop(t *testing.T) {
 	tn := newNet(t, "alpha", "beta")
 	a, b := tn.nodes[0], tn.nodes[1]
