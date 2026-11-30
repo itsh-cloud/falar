@@ -39,7 +39,7 @@ falar is in **closed beta** at [falar.dev](https://falar.dev). The protocol and 
 
 | Method | Command |
 |---|---|
-| Installer | `curl -fsSL https://falar.dev/install.sh \| sh` |
+| Installer | `curl -fsSL https://falar.dev/install.sh \| sh` (checks the binary against the release's SHA256SUMS) |
 | Go 1.27 or later | `go install falar.dev/falar/cmd/falar@latest` |
 | From source | see below |
 

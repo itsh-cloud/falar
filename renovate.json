@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "No automerge: the repository has no CI to gate it.",
+  "description": "No automerge: a human merges every update after CI passes.",
   "extends": [
     "config:recommended"
   ],
@@ -18,6 +18,17 @@
         "hex",
         "helm"
       ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "GitHub Actions are pinned by commit SHA with the version in a comment, and get the same soak as the other datasources.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "action"
+      ],
+      "pinDigests": true,
       "minimumReleaseAge": "3 days"
     },
     {

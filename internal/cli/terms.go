@@ -1,0 +1,135 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"falar.dev/falar/protocol/api"
+)
+
+var (
+	errTermsConfig     = errors.New("the relay's terms settings are invalid")
+	errTermsDeclined   = errors.New("the beta terms were not accepted; nothing was changed")
+	errTermsNoTerminal = errors.New("accepting the beta terms needs a terminal; run falar login in one")
+
+	termsVersion = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+)
+
+// The terms text is fetched with a client of its own: the CLI's client
+// follows redirects and waits two minutes. Tests replace both.
+var (
+	termsTimeout   = 30 * time.Second
+	termsTransport http.RoundTripper
+)
+
+const (
+	maxTermsText = 256 << 10
+	maxTermsBy   = 200
+)
+
+// checkTermsConfig refuses terms and privacy settings that would put
+// something other than a plain https link or a short operator name on the
+// user's terminal.
+func checkTermsConfig(cfg api.Config) error {
+	if cfg.PrivacyURL != "" && !plainHTTPS(cfg.PrivacyURL) {
+		return errTermsConfig
+	}
+	if cfg.TermsVersion == "" {
+		return nil
+	}
+	if !termsVersion.MatchString(cfg.TermsVersion) || !plainHTTPS(cfg.TermsURL) ||
+		!strings.HasSuffix(cfg.TermsURL, "/"+cfg.TermsVersion) || !validTermsBy(cfg.TermsBy) {
+		return errTermsConfig
+	}
+	return nil
+}
+
+func plainHTTPS(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && !strings.ContainsAny(s, "?#")
+}
+
+func validTermsBy(s string) bool {
+	return s != "" && len(s) <= maxTermsBy && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+// askTerms shows the terms of cfg on t and asks whether the user agrees.
+// Only y agrees; the answer t prints their text. Input typed before each
+// question is dropped, so nothing typed ahead answers it.
+func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, error) {
+	t.Printf("falar is a free, invite-only beta run by %s.\n"+
+		"To continue you need to agree to the beta terms, version %s:\n  %s\n"+
+		"  (German original and English translation; you can save or print them there)\n"+
+		"Type t to read the terms here.\n", escape(cfg.TermsBy), escape(cfg.TermsVersion), escape(cfg.TermsURL))
+	for {
+		t.Printf("Do you agree to the beta terms? [y/N/t] ")
+		if err := t.Flush(); err != nil {
+			return false, err
+		}
+		answer, err := t.ReadLine(ctx)
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y":
+			return true, nil
+		case "t":
+			lines, err := fetchTermsText(ctx, cfg.TermsURL+".txt")
+			if err != nil {
+				t.Printf("The terms could not be loaded here (%s); read them at %s\n", escape(err.Error()), escape(cfg.TermsURL))
+				continue
+			}
+			for _, line := range lines {
+				t.Printf("%s\n", escape(line))
+			}
+		default:
+			return false, nil
+		}
+	}
+}
+
+// fetchTermsText fetches the plain-text terms at u and splits them into
+// lines. It follows no redirect and refuses anything but a 200 answer of
+// at most maxTermsText bytes.
+func fetchTermsText(ctx context.Context, u string) ([]string, error) {
+	hc := &http.Client{
+		Transport: termsTransport,
+		Timeout:   termsTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("the terms page redirects")
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("the terms page answered %d", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxTermsText+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxTermsText {
+		return nil, errors.New("the terms text is too long")
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimSuffix(line, "\r")
+	}
+	return lines, nil
+}

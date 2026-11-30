@@ -25,6 +25,8 @@ type terminal interface {
 	ReadLine(ctx context.Context) (string, error)
 	// ReadSecret reads one line with echo off.
 	ReadSecret(ctx context.Context) (string, error)
+	// Flush drops input typed but not yet read.
+	Flush() error
 	Close() error
 }
 
@@ -69,6 +71,14 @@ func (t *tty) ReadSecret(ctx context.Context) (string, error) {
 		t.Printf("\n")
 	}()
 	return readLineCtx(ctx, t.r)
+}
+
+func (t *tty) Flush() error {
+	if err := flushInput(int(t.f.Fd())); err != nil {
+		return errNoTerminal
+	}
+	_, err := t.r.Discard(t.r.Buffered())
+	return err
 }
 
 func (t *tty) Close() error { return t.f.Close() }

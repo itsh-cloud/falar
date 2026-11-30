@@ -28,9 +28,11 @@ type DeviceHello struct {
 }
 
 // GitHubLogin is POST /v1/login/github with a GitHub user access token.
+// Terms is the terms version the user accepted for this login, if any.
 type GitHubLogin struct {
 	GitHubToken string      `json:"github_token"`
 	Device      DeviceHello `json:"device"`
+	Terms       string      `json:"terms,omitempty"`
 }
 
 // EmailStart is POST /v1/login/email/start.
@@ -45,11 +47,13 @@ type EmailStarted struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// EmailFinish is POST /v1/login/email/finish with the mailed code.
+// EmailFinish is POST /v1/login/email/finish with the mailed code. Terms
+// is as in GitHubLogin.
 type EmailFinish struct {
 	LoginID string      `json:"login_id"`
 	Code    string      `json:"code"`
 	Device  DeviceHello `json:"device"`
+	Terms   string      `json:"terms,omitempty"`
 }
 
 // LoginResult answers both logins. ChainSeq is the head seq when HasChain.

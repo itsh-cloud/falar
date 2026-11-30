@@ -1,0 +1,406 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"falar.dev/falar/internal/paths"
+	"falar.dev/falar/protocol/api"
+)
+
+const (
+	privacyLines = "Before you log in: how falar handles personal data\n  https://falar.dev/privacy\n"
+	termsText    = "Beta terms, version beta-1\n\nSection 1 of the terms.\n"
+	termsQ       = "Do you agree to the beta terms? [y/N/t] "
+	declined     = "the beta terms were not accepted; nothing was changed"
+)
+
+// termsBlock is what the terminal shows before the question for cfg.
+func termsBlock(cfg api.Config) string {
+	return "falar is a free, invite-only beta run by " + cfg.TermsBy + ".\n" +
+		"To continue you need to agree to the beta terms, version " + cfg.TermsVersion + ":\n" +
+		"  " + cfg.TermsURL + "\n" +
+		"  (German original and English translation; you can save or print them there)\n" +
+		"Type t to read the terms here.\n"
+}
+
+// serveTerms starts an https server for the terms text and makes the
+// terms fetch trust it. handler nil serves termsText at /terms/beta-1.txt.
+func serveTerms(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	if handler == nil {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /terms/beta-1.txt", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(termsText))
+		})
+		handler = mux
+	}
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+	old := termsTransport
+	termsTransport = srv.Client().Transport
+	t.Cleanup(func() { termsTransport = old })
+	return srv
+}
+
+// termsRelay is a relay in closed beta that requires the terms version
+// beta-1, served by an https terms server.
+func termsRelay(t *testing.T) (*cliRelay, *httptest.Server) {
+	t.Helper()
+	srv := serveTerms(t, nil)
+	r := newCLIRelay(t)
+	r.cfg.ClosedBeta = true
+	r.cfg.TermsVersion = "beta-1"
+	r.cfg.TermsURL = srv.URL + "/terms/beta-1"
+	r.cfg.TermsBy = "Example Operator"
+	r.cfg.PrivacyURL = "https://falar.dev/privacy"
+	r.terms = "beta-1"
+	return r, srv
+}
+
+func (r *cliRelay) loginRequests() []loginReq {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]loginReq(nil), r.requests...)
+}
+
+// login runs falar login by email, or with GitHub when email is false.
+func (h *harness) login(email bool) (int, string) {
+	if email {
+		return h.run(strings.NewReader("31415926\n"), "login", "--name", "laptop", "--email", "a@example.org")
+	}
+	return h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+}
+
+func TestLoginPrivacyLink(t *testing.T) {
+	for _, email := range []bool{true, false} {
+		for _, privacy := range []bool{true, false} {
+			r := newCLIRelay(t)
+			if privacy {
+				r.cfg.PrivacyURL = "https://falar.dev/privacy"
+			}
+			h := newHarness(t, r)
+			code, out := h.login(email)
+			if code != 0 {
+				t.Fatalf("email %v, privacy %v: exit %d:\n%s", email, privacy, code, out)
+			}
+			if privacy != strings.HasPrefix(out, privacyLines) || !privacy && strings.Contains(out, "personal data") {
+				t.Errorf("email %v, privacy %v: output:\n%s", email, privacy, out)
+			}
+		}
+	}
+}
+
+func TestEmailLoginClosedBetaLine(t *testing.T) {
+	for _, beta := range []bool{true, false} {
+		r := newCLIRelay(t)
+		r.cfg.ClosedBeta = beta
+		h := newHarness(t, r)
+		code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
+		if code != 0 {
+			t.Fatalf("closed beta %v: exit %d:\n%s", beta, code, out)
+		}
+		want := "A login code was sent to a@example.org.\n"
+		if beta {
+			want = "If this address is invited, a code is on its way. falar is in a closed beta: https://falar.dev\n"
+		}
+		if !strings.HasPrefix(out, want+"Enter the code from the email: ") {
+			t.Errorf("closed beta %v: output:\n%s", beta, out)
+		}
+	}
+}
+
+func TestLoginTermsPrompt(t *testing.T) {
+	t.Run("email", func(t *testing.T) {
+		r, _ := termsRelay(t)
+		h := newHarness(t, r)
+		h.term.answer("t", "y")
+		code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
+		if code != 0 || !h.pinned() {
+			t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+		}
+		term := h.term.output()
+		if !strings.HasPrefix(term, termsBlock(r.cfg)+termsQ+termsText+termsQ) {
+			t.Errorf("terminal:\n%s", term)
+		}
+		reqs := r.loginRequests()
+		if len(reqs) != 2 || reqs[0].terms != "" || reqs[1].terms != "beta-1" ||
+			reqs[1].loginID != reqs[0].loginID || reqs[1].code != "31415926" || reqs[0].code != "31415926" {
+			t.Errorf("login requests %+v", reqs)
+		}
+		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n") {
+			t.Errorf("no confirmation:\n%s", out)
+		}
+	})
+	t.Run("github", func(t *testing.T) {
+		r, _ := termsRelay(t)
+		h := newHarness(t, r)
+		h.term.answer("y")
+		code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+		if code != 0 || !h.pinned() {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		if n := strings.Count(out, "enter the code WDJB-MJHT"); n != 2 {
+			t.Errorf("%d device flows:\n%s", n, out)
+		}
+		reqs := r.loginRequests()
+		if len(reqs) != 2 || reqs[0].token != githubToken || reqs[0].terms != "" ||
+			reqs[1].token == githubToken || reqs[1].token != r.ghTokens[1] || reqs[1].terms != "beta-1" {
+			t.Errorf("login requests %+v", reqs)
+		}
+		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n") {
+			t.Errorf("no confirmation:\n%s", out)
+		}
+	})
+	t.Run("asked twice", func(t *testing.T) {
+		r, _ := termsRelay(t)
+		r.terms = "beta-2"
+		h := newHarness(t, r)
+		h.term.answer("y", "y")
+		code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
+		if code != 1 || !strings.Contains(out, api.Error{Code: api.CodeTermsRequired}.Text()) {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		if n := len(r.loginRequests()); n != 2 {
+			t.Errorf("%d login requests, want 2", n)
+		}
+		if n := strings.Count(h.term.output(), termsQ); n != 1 {
+			t.Errorf("asked %d times", n)
+		}
+	})
+}
+
+func TestLoginTermsDeclined(t *testing.T) {
+	for _, answer := range []string{"n", "N", ""} {
+		for _, email := range []bool{true, false} {
+			r, _ := termsRelay(t)
+			h := newHarness(t, r)
+			h.term.answer(answer)
+			code, out := h.login(email)
+			if code != 1 || !strings.Contains(out, declined) {
+				t.Fatalf("answer %q, email %v: exit %d:\n%s", answer, email, code, out)
+			}
+			if n := len(r.loginRequests()); n != 1 || len(r.ghTokens) > 1 {
+				t.Errorf("answer %q, email %v: %d login requests, %d device flows", answer, email, n, len(r.ghTokens))
+			}
+			if _, err := paths.LoadCredentials(h.dirs); err == nil {
+				t.Errorf("answer %q, email %v: credentials stored", answer, email)
+			}
+		}
+	}
+}
+
+func TestLoginTermsNoTerminal(t *testing.T) {
+	r, _ := termsRelay(t)
+	h := newHarness(t, r)
+	h.noTerm = true
+	code, out := h.run(strings.NewReader("31415926\ny\n"), "login", "--email", "a@example.org", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "accepting the beta terms needs a terminal; run falar login in one") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if n := len(r.loginRequests()); n != 1 {
+		t.Errorf("%d login requests", n)
+	}
+}
+
+func TestLoginTermsNoAutoAnswer(t *testing.T) {
+	r, _ := termsRelay(t)
+	h := newHarness(t, r)
+	for _, k := range []string{"FALAR_TERMS", "FALAR_ACCEPT_TERMS", "FALAR_YES", "YES", "CI"} {
+		h.env[k] = "y"
+	}
+	code, out := h.run(strings.NewReader("31415926\ny\ny\n"), "login", "--email", "a@example.org", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, declined) {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	for _, flag := range []string{"--yes", "-y", "--accept-terms", "--terms=beta-1"} {
+		if code, out := h.run(nil, "login", flag); code != 2 {
+			t.Errorf("%s: exit %d:\n%s", flag, code, out)
+		}
+	}
+}
+
+func TestLoginTermsFlushesInput(t *testing.T) {
+	r, _ := termsRelay(t)
+	h := newHarness(t, r)
+	h.term.typeahead = []string{"y"}
+	code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, declined) {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if ev := h.term.events; len(ev) < 2 || ev[0] != "flush" || ev[1] != "read" {
+		t.Errorf("terminal events %v, want a flush before the read", ev)
+	}
+}
+
+func TestTermsConfigInvalid(t *testing.T) {
+	valid := api.Config{TermsVersion: "beta-1", TermsURL: "https://falar.dev/terms/beta-1", TermsBy: "Example Operator",
+		PrivacyURL: "https://falar.dev/privacy"}
+	if err := checkTermsConfig(valid); err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	if err := checkTermsConfig(api.Config{}); err != nil {
+		t.Fatalf("empty config: %v", err)
+	}
+	long33 := strings.Repeat("a", 33)
+	bad := map[string]func(*api.Config){
+		"version with a space":   func(c *api.Config) { c.TermsVersion, c.TermsURL = "beta 1", "https://falar.dev/terms/beta 1" },
+		"version with a slash":   func(c *api.Config) { c.TermsVersion, c.TermsURL = "a/b", "https://falar.dev/terms/a/b" },
+		"version too long":       func(c *api.Config) { c.TermsVersion, c.TermsURL = long33, "https://falar.dev/terms/"+long33 },
+		"version not ascii":      func(c *api.Config) { c.TermsVersion, c.TermsURL = "bêta", "https://falar.dev/terms/bêta" },
+		"terms url http":         func(c *api.Config) { c.TermsURL = "http://falar.dev/terms/beta-1" },
+		"terms url userinfo":     func(c *api.Config) { c.TermsURL = "https://u:p@falar.dev/terms/beta-1" },
+		"terms url query":        func(c *api.Config) { c.TermsURL = "https://falar.dev/terms/beta-1?x=1" },
+		"terms url empty query":  func(c *api.Config) { c.TermsURL = "https://falar.dev/terms/beta-1?" },
+		"terms url fragment":     func(c *api.Config) { c.TermsURL = "https://falar.dev/terms/beta-1#x" },
+		"terms url other end":    func(c *api.Config) { c.TermsURL = "https://falar.dev/terms/beta-2" },
+		"terms url partial end":  func(c *api.Config) { c.TermsURL = "https://falar.dev/terms/xbeta-1" },
+		"terms url missing":      func(c *api.Config) { c.TermsURL = "" },
+		"privacy url http":       func(c *api.Config) { c.PrivacyURL = "http://falar.dev/privacy" },
+		"privacy url userinfo":   func(c *api.Config) { c.PrivacyURL = "https://u@falar.dev/privacy" },
+		"privacy url query":      func(c *api.Config) { c.PrivacyURL = "https://falar.dev/privacy?x" },
+		"privacy url fragment":   func(c *api.Config) { c.PrivacyURL = "https://falar.dev/privacy#x" },
+		"privacy url no version": func(c *api.Config) { *c = api.Config{PrivacyURL: "http://falar.dev/privacy"} },
+		"terms by too long":      func(c *api.Config) { c.TermsBy = strings.Repeat("o", 201) },
+		"terms by newline":       func(c *api.Config) { c.TermsBy = "Example Operator\n" },
+		"terms by escape":        func(c *api.Config) { c.TermsBy = "Example \x1b[2KOperator" },
+		"terms by empty":         func(c *api.Config) { c.TermsBy = "" },
+	}
+	for name, change := range bad {
+		cfg := valid
+		change(&cfg)
+		if err := checkTermsConfig(cfg); err == nil || err.Error() != "the relay's terms settings are invalid" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	long := valid
+	long.TermsBy = strings.Repeat("o", 200)
+	if err := checkTermsConfig(long); err != nil {
+		t.Errorf("200-byte operator: %v", err)
+	}
+
+	r, _ := termsRelay(t)
+	r.cfg.TermsURL = "http://falar.dev/terms/beta-1"
+	h := newHarness(t, r)
+	h.term.answer("y")
+	code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "the relay's terms settings are invalid") || strings.Contains(out, "Enter the code") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if h.term.output() != "" || len(r.loginRequests()) != 0 {
+		t.Errorf("prompted or logged in: %q, %d requests", h.term.output(), len(r.loginRequests()))
+	}
+}
+
+func TestTermsTextHostile(t *testing.T) {
+	hostile := "one\x1b[2Kgone\n\x1b]52;c;ZXZpbA==\x07\ncarriage\rreturn\nnul\x00byte\r\n"
+	srv := serveTerms(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(hostile))
+	}))
+	cfg := api.Config{TermsVersion: "beta-1", TermsURL: srv.URL + "/terms/beta-1", TermsBy: "Example Operator"}
+	term := &fakeTerm{answers: []string{"t", "n"}}
+	ok, err := (&CLI{}).askTerms(context.Background(), term, cfg)
+	if ok || err != nil {
+		t.Fatalf("askTerms: %v %v", ok, err)
+	}
+	out := term.output()
+	for i := 0; i < len(out); i++ {
+		if b := out[i]; b < 0x20 && b != '\n' || b == 0x7f {
+			t.Fatalf("raw control byte %#x in:\n%q", b, out)
+		}
+	}
+	want := termsQ + `one\u{1b}[2Kgone` + "\n" + `\u{1b}]52;c;ZXZpbA==\u{7}` + "\n" + `carriage\u{d}return` + "\n" + `nul\u{0}byte` + "\n" + termsQ
+	if !strings.Contains(out, want) {
+		t.Errorf("terminal:\n%s\nwant it to contain:\n%s", out, want)
+	}
+}
+
+func TestTermsFetchLimits(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ok", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("a\n", 128<<10)))
+	})
+	mux.HandleFunc("/big", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("a", 256<<10+1)))
+	})
+	mux.HandleFunc("/to-http", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+"/ok", http.StatusFound)
+	})
+	mux.HandleFunc("/to-https", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/ok", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/gone", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "gone", http.StatusNotFound)
+	})
+	mux.HandleFunc("/empty", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	})
+	srv := serveTerms(t, mux)
+	old := termsTimeout
+	termsTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { termsTimeout = old })
+	ctx := context.Background()
+
+	if lines, err := fetchTermsText(ctx, srv.URL+"/ok"); err != nil || len(lines) != 128<<10 {
+		t.Fatalf("256 KiB text: %d lines, %v", len(lines), err)
+	}
+	for _, path := range []string{"/big", "/to-http", "/to-https", "/gone", "/empty", "/slow"} {
+		start := time.Now()
+		if lines, err := fetchTermsText(ctx, srv.URL+path); err == nil {
+			t.Errorf("%s: %d lines, no error", path, len(lines))
+		}
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: took %v", path, d)
+		}
+	}
+
+	t.Run("not the CLI client", func(t *testing.T) {
+		r, terms := termsRelay(t)
+		h := newHarness(t, r)
+		var seen atomic.Int32
+		h.http = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == strings.TrimPrefix(terms.URL, "https://") {
+				seen.Add(1)
+				return nil, errors.New("the terms fetch used the CLI's client")
+			}
+			return http.DefaultTransport.RoundTrip(req)
+		})}
+		h.term.answer("t", "y")
+		code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
+		if code != 0 || seen.Load() != 0 || !strings.Contains(h.term.output(), termsText) {
+			t.Fatalf("exit %d, %d requests through the CLI's client:\n%s\nterminal:\n%s", code, seen.Load(), out, h.term.output())
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestLoginNotInvited(t *testing.T) {
+	for _, email := range []bool{true, false} {
+		r := newCLIRelay(t)
+		r.refuse = api.CodeNotInvited
+		h := newHarness(t, r)
+		code, out := h.login(email)
+		if code != 1 || !strings.Contains(out, "falar: falar is in a closed beta. Ask for an invite at https://falar.dev.\n") {
+			t.Fatalf("email %v: exit %d:\n%s", email, code, out)
+		}
+		if _, err := os.Stat(h.dirs.CredentialsFile()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("email %v: credentials file: %v", email, err)
+		}
+	}
+}

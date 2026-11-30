@@ -56,6 +56,16 @@ type cliRelay struct {
 	padOffer bool                   // pairing reads with an offer carry a chain-sized grant
 	recovery devicekey.Seed         // the recovery seed seed used
 	onAppend func(chain.Link)       // runs at every append, under the lock
+	cfg      api.Config             // the GET /v1/config answer
+	terms    string                 // the terms version every login must carry; "" is none
+	requests []loginReq             // every login request, in order
+	ghTokens []string               // the device flow's tokens, in order
+	ghUsed   map[string]bool        // tokens a login sent; the relay revokes each
+}
+
+// loginReq is one GitHub login or email finish the relay received.
+type loginReq struct {
+	token, loginID, code, terms string
 }
 
 const githubToken = "gho_test_9c2e"
@@ -69,10 +79,14 @@ func randHex(n int) string {
 func newCLIRelay(t *testing.T) *cliRelay {
 	t.Helper()
 	r := &cliRelay{t: t, changed: make(chan struct{}), account: randHex(16), tokens: map[string]devicekey.ID{},
-		state: new(chain.State), pairings: map[string]*api.PairingState{}, joiners: map[string]devicekey.ID{}, emailIDs: map[string]string{}}
+		state: new(chain.State), pairings: map[string]*api.PairingState{}, joiners: map[string]devicekey.ID{}, emailIDs: map[string]string{},
+		cfg: api.Config{GitHubClientID: "client-1", EmailLogin: true}, ghUsed: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+api.PathConfig, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, api.Config{GitHubClientID: "client-1", EmailLogin: true})
+		r.mu.Lock()
+		cfg := r.cfg
+		r.mu.Unlock()
+		writeJSON(w, cfg)
 	})
 	mux.HandleFunc("POST "+api.PathLoginGitHub, r.loginGitHub)
 	mux.HandleFunc("POST "+api.PathEmailStart, r.emailStart)
@@ -95,7 +109,14 @@ func newCLIRelay(t *testing.T) *cliRelay {
 			"expires_in": 900, "interval": 1})
 	})
 	gh.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, req *http.Request) {
-		writeJSON(w, map[string]any{"access_token": githubToken, "token_type": "bearer", "scope": "user:email"})
+		r.mu.Lock()
+		tok := githubToken
+		if n := len(r.ghTokens); n > 0 {
+			tok += "_" + strconv.Itoa(n+1)
+		}
+		r.ghTokens = append(r.ghTokens, tok)
+		r.mu.Unlock()
+		writeJSON(w, map[string]any{"access_token": tok, "token_type": "bearer", "scope": "user:email"})
 	})
 	r.github = httptest.NewServer(gh)
 	t.Cleanup(r.github.Close)
@@ -118,7 +139,7 @@ func (r *cliRelay) bump() {
 	r.changed = make(chan struct{})
 }
 
-func (r *cliRelay) register(w http.ResponseWriter, h api.DeviceHello, credential []byte) {
+func (r *cliRelay) register(w http.ResponseWriter, h api.DeviceHello, credential []byte, terms string) {
 	if h.Verify(credential) != nil {
 		writeErr(w, api.CodeUnauthorized)
 		return
@@ -127,6 +148,10 @@ func (r *cliRelay) register(w http.ResponseWriter, h api.DeviceHello, credential
 	defer r.mu.Unlock()
 	if r.refuse != "" {
 		writeErr(w, r.refuse)
+		return
+	}
+	if r.terms != "" && terms != r.terms {
+		writeErr(w, api.CodeTermsRequired)
 		return
 	}
 	r.logins++
@@ -146,11 +171,20 @@ func (r *cliRelay) register(w http.ResponseWriter, h api.DeviceHello, credential
 
 func (r *cliRelay) loginGitHub(w http.ResponseWriter, req *http.Request) {
 	var in api.GitHubLogin
-	if api.Decode(req.Body, api.MaxLoginBody, &in) != nil || in.GitHubToken != githubToken {
+	if api.Decode(req.Body, api.MaxLoginBody, &in) != nil {
 		writeErr(w, api.CodeUnauthorized)
 		return
 	}
-	r.register(w, in.Device, api.GitHubCredential(in.GitHubToken))
+	r.mu.Lock()
+	r.requests = append(r.requests, loginReq{token: in.GitHubToken, terms: in.Terms})
+	valid := slices.Contains(r.ghTokens, in.GitHubToken) && !r.ghUsed[in.GitHubToken]
+	r.ghUsed[in.GitHubToken] = true
+	r.mu.Unlock()
+	if !valid {
+		writeErr(w, api.CodeUnauthorized)
+		return
+	}
+	r.register(w, in.Device, api.GitHubCredential(in.GitHubToken), in.Terms)
 }
 
 func (r *cliRelay) emailStart(w http.ResponseWriter, req *http.Request) {
@@ -173,13 +207,14 @@ func (r *cliRelay) emailFinish(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.mu.Lock()
+	r.requests = append(r.requests, loginReq{loginID: in.LoginID, code: in.Code, terms: in.Terms})
 	code, ok := r.emailIDs[in.LoginID]
 	r.mu.Unlock()
 	if !ok || code != in.Code {
 		writeErr(w, api.CodeInvalidCode)
 		return
 	}
-	r.register(w, in.Device, api.EmailCredential(in.LoginID, in.Code))
+	r.register(w, in.Device, api.EmailCredential(in.LoginID, in.Code), in.Terms)
 }
 
 func (r *cliRelay) auth(h func(http.ResponseWriter, *http.Request, devicekey.ID)) http.HandlerFunc {
