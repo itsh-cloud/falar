@@ -637,12 +637,13 @@ func TestLinkNoWakeByDefault(t *testing.T) {
 	if got := loud.send(HookStop); got.Block {
 		t.Fatal("the stop blocked twice")
 	}
-	linkIn(t, a, lLink, 2, "wake again")
+	// The stop that ends the turn checks for a wake, and no wake has run
+	// yet for the message the first stop blocked for.
 	eventually(t, "a wake", func() bool { return rig.runCount() == 1 })
 	rig.mu.Lock()
 	notice := rig.runs[0].notice
 	rig.mu.Unlock()
-	if notice != WakeNotice(2) {
+	if notice != WakeNotice(1) {
 		t.Fatalf("notice %q", notice)
 	}
 }

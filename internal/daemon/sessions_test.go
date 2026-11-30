@@ -536,7 +536,11 @@ func putTestLink(t *testing.T, n *node, label, name, dir string, wake bool) stri
 	now := time.Now().UTC().Truncate(time.Second)
 	l := store.Link{ID: id, Role: store.LinkInviter, State: store.LinkActive, Label: label, SessionName: name, Workdir: dir,
 		Wake: wake, OwnKeySince: now, CreatedAt: now, ExpiresAt: now.Add(7 * 24 * time.Hour)}
-	// The relay lists it, so a link sync keeps it.
+	// The relay lists it, so a link sync keeps it. A sync that read the
+	// relay's list before the link was added would end it as missing, so
+	// the link is added under the lock a sync holds, as a daemon adds one.
+	n.d.linkMu.Lock()
+	defer n.d.linkMu.Unlock()
 	xl := n.net.relay.linkSet()
 	xl.mu.Lock()
 	xl.links[id] = &fakeLink{st: api.LinkState{ID: id, State: api.LinkActive, ExpiresAt: l.ExpiresAt}, inviter: n.id, invRelay: n.net.relay}

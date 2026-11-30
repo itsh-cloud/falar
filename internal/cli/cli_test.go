@@ -28,14 +28,23 @@ import (
 )
 
 type syncBuf struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+	mu      sync.Mutex
+	b       bytes.Buffer
+	onWrite func(all string) // runs after each write with everything written
 }
 
 func (s *syncBuf) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
+	n, err := s.b.Write(p)
+	var all string
+	if s.onWrite != nil {
+		all = s.b.String()
+	}
+	s.mu.Unlock()
+	if s.onWrite != nil {
+		s.onWrite(all)
+	}
+	return n, err
 }
 
 func (s *syncBuf) String() string {
@@ -125,8 +134,9 @@ type harness struct {
 	starts    int
 	admin     *fakeAdmin
 	term      *fakeTerm
-	noTerm    bool         // the command runs without a controlling terminal
-	http      *http.Client // the CLI's HTTP client; nil is a plain one
+	noTerm    bool             // the command runs without a controlling terminal
+	http      *http.Client     // the CLI's HTTP client; nil is a plain one
+	onOutput  func(all string) // sees the command's output after each write
 	shutdowns int
 	hook      *fakeHook
 	ppid      int
@@ -253,7 +263,7 @@ func (h *harness) run(stdin io.Reader, args ...string) (int, string) {
 
 func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (int, string) {
 	h.t.Helper()
-	out := &syncBuf{}
+	out := &syncBuf{onWrite: h.onOutput}
 	if stdin == nil {
 		stdin = strings.NewReader("")
 	}
@@ -1141,8 +1151,9 @@ func TestPromptInterrupted(t *testing.T) {
 		r := newCLIRelay(t)
 		h := newHarness(t, r)
 		h.term.block = true
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		h.term.onRead = func() error { cancel(); return nil }
 		code, out := h.runCtx(ctx, nil, "login", "--name", "laptop")
 		if code != 130 || !strings.Contains(h.term.output(), "Press Enter") {
 			t.Fatalf("exit %d:\n%s", code, out)
@@ -1154,8 +1165,13 @@ func TestPromptInterrupted(t *testing.T) {
 		r.seed(first)
 		h := newHarness(t, r)
 		in := joinerInput(r, first, func(sas string) (string, string) { return "12a\n", sas })
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		h.onOutput = func(all string) {
+			if strings.Count(all, codePrompt) == 2 {
+				cancel()
+			}
+		}
 		code, out := h.runCtx(ctx, in, "login", "--name", "laptop")
 		if code != 130 || strings.Count(out, codePrompt) != 2 {
 			t.Fatalf("exit %d:\n%s", code, out)

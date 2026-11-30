@@ -387,6 +387,7 @@ func TestRedeemFlow(t *testing.T) {
 
 func TestRedeemLostAnswer(t *testing.T) {
 	p := newLinkPair(t, nil)
+	startSynced(t, p, p.nb)
 	ctx := context.Background()
 	inv := p.invite("to beta")
 	var taken atomic.Bool
@@ -437,8 +438,16 @@ func TestRedeemLostAnswer(t *testing.T) {
 	}
 }
 
+// startSynced waits for the start-up link sync of n, which holds linkMu
+// from its list on, so it cannot settle a redemption a test leaves pending.
+func startSynced(t *testing.T, p *linkPair, n *node) {
+	t.Helper()
+	eventually(t, "the start-up link sync", func() bool { return p.xl.listCount(n.id) > 0 })
+}
+
 func TestRedeemConflictHeld(t *testing.T) {
 	p := newLinkPair(t, nil)
+	startSynced(t, p, p.nb)
 	inv := p.invite("to beta")
 	var calls atomic.Int32
 	p.xl.setHook(func(step string, _ devicekey.ID) *linkAnswer {
@@ -738,8 +747,9 @@ func TestPeerEnd(t *testing.T) {
 	p.nb.d.endLink(ctx, storedLink(t, p.nb, id), endMisbehaved, "test")
 	p.nb.d.linkMu.Unlock()
 	l := waitLinkState(t, p.na, id, store.LinkEnded)
+	eventually(t, "the keys dropped", func() bool { return !hasLinkKeys(p.na, id) }) // after the end is stored
 	ws := p.na.warnings(warnLinkEnded)
-	if l.EndReason != endPeerMisbehaved || hasLinkKeys(p.na, id) || len(ws) != 1 ||
+	if l.EndReason != endPeerMisbehaved || len(ws) != 1 ||
 		ws[0].Detail != `link "to beta": the other side ended it, reporting that this side broke the link's rules` {
 		t.Fatalf("misbehaved end: %+v %+v", l, ws)
 	}
@@ -1130,27 +1140,32 @@ func TestExpiryAfterLostAnswer(t *testing.T) {
 		if _, err := p.nb.d.redeemLink(ctx, LinkRedeemReq{Session: p.sb.ID, Dir: sessDir(p.nb, p.sb.ID), Invite: inv.Invite, Label: "to alpha"}); err == nil {
 			t.Fatal("a lost answer reported success")
 		}
-		// The inviter pins before the clock moves, so its own sync does
-		// not expire the link first.
+		// The inviter pins before the clock moves, and holding its link
+		// lock keeps a sync it runs on an event from expiring the link
+		// before the redeemer posts the end.
 		waitLinkState(t, p.na, inv.ID, store.LinkRedeemed)
-		clock.add(7*24*time.Hour + time.Minute)
-		if err := p.nb.d.syncLinks(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if l := storedLink(t, p.nb, inv.ID); l.State != store.LinkRedeemed || l.Pending != nil {
-			t.Fatalf("the redemption the relay holds: %+v", l)
-		}
-		// Settled and still not accepted: the expiry is posted, and the
-		// inviter sees the other side's end.
-		if err := p.nb.d.syncLinks(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if l := storedLink(t, p.nb, inv.ID); l.State != store.LinkEnded || l.EndReason != endExpiredHere || l.Pending != nil {
-			t.Fatalf("redeemer past expires_at: %+v", l)
-		}
-		if st, _ := p.xl.state(inv.ID); st.State != api.LinkEnded || st.End == nil {
-			t.Fatalf("relay %+v", st)
-		}
+		func() {
+			p.na.d.linkMu.Lock()
+			defer p.na.d.linkMu.Unlock()
+			clock.add(7*24*time.Hour + time.Minute)
+			if err := p.nb.d.syncLinks(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if l := storedLink(t, p.nb, inv.ID); l.State != store.LinkRedeemed || l.Pending != nil {
+				t.Fatalf("the redemption the relay holds: %+v", l)
+			}
+			// Settled and still not accepted: the expiry is posted, and the
+			// inviter sees the other side's end.
+			if err := p.nb.d.syncLinks(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if l := storedLink(t, p.nb, inv.ID); l.State != store.LinkEnded || l.EndReason != endExpiredHere || l.Pending != nil {
+				t.Fatalf("redeemer past expires_at: %+v", l)
+			}
+			if st, _ := p.xl.state(inv.ID); st.State != api.LinkEnded || st.End == nil {
+				t.Fatalf("relay %+v", st)
+			}
+		}()
 		if err := p.na.d.syncLinks(ctx); err != nil {
 			t.Fatal(err)
 		}

@@ -48,6 +48,7 @@ func TestLinkRotation(t *testing.T) {
 	id := p.active(true, false)
 	old := currentLinkKey(t, p.na, id)
 	var checked atomic.Bool
+	var rotating atomic.Int64 // the daemon's clock as the rotation begins
 	p.xl.setHook(func(step string, dev devicekey.ID) *linkAnswer {
 		if step != api.LinkStepAnnounce || dev != p.na.id {
 			return nil
@@ -62,7 +63,10 @@ func TestLinkRotation(t *testing.T) {
 		}
 		signer, _ := p.na.d.linkSigner(id)
 		a, err := xlink.VerifyAnnounce(req.Announce.Announce, signer.PublicKey())
-		if err != nil || a.Seq != l.OwnSeq+1 || a.EncHash != cur.Public().Hash() || !a.KeySince.Equal(p.na.d.nowSecond()) || !a.Files {
+		// The clock runs on: the post may come a second after the key.
+		since := time.Unix(0, rotating.Load())
+		if err != nil || a.Seq != l.OwnSeq+1 || a.EncHash != cur.Public().Hash() || a.KeySince.Before(since) ||
+			a.KeySince.After(p.na.d.nowSecond()) || !a.Files {
 			t.Errorf("announcement %+v %v", a, err)
 		}
 		checked.Store(true)
@@ -74,6 +78,7 @@ func TestLinkRotation(t *testing.T) {
 		t.Fatal("rotated before 7 days")
 	}
 	clock.add(24*time.Hour + time.Minute)
+	rotating.Store(p.na.d.nowSecond().UnixNano())
 	p.na.d.rotationTick(ctx)
 	next := currentLinkKey(t, p.na, id)
 	if !checked.Load() || next.Public().KeyID() == old.Public().KeyID() {
