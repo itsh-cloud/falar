@@ -145,6 +145,9 @@ func (d *daemon) answerHook(e HookEvent, claim *atomic.Int32) (HookAnswer, error
 	stopped := d.chain.Stops().Any()
 	var pre hookRows
 	if s.EndedAt.IsZero() && e.AgentID == "" && !stopped {
+		if d.cfg.beforeHookRows != nil {
+			d.cfg.beforeHookRows(s.ID)
+		}
 		switch {
 		case e.Event == HookSessionStart || e.Event == HookUserPromptSubmit || e.Event == HookPostToolUse:
 			pre.headers, err = d.unreadHeaders(s.ID)
@@ -154,6 +157,7 @@ func (d *daemon) answerHook(e HookEvent, claim *atomic.Int32) (HookAnswer, error
 		if err != nil {
 			return HookAnswer{}, err
 		}
+		stopped = d.chain.Stops().Any() // again after the reads, as in checkWake
 	}
 	a, turnEnded := d.turnHook(s.ID, !s.EndedAt.IsZero(), e, stopped, pre, claim)
 	if turnEnded {
