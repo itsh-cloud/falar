@@ -147,12 +147,16 @@ func TestLoginTermsPrompt(t *testing.T) {
 		if code != 0 || !h.pinned() {
 			t.Fatalf("exit %d:\n%s", code, out)
 		}
-		if n := strings.Count(out, "enter the code WDJB-MJHT"); n != 2 {
+		// A device without a chain asks before the device flow, so the
+		// first login carries the version and one GitHub code is enough.
+		if n := strings.Count(out, "enter the code WDJB-MJHT"); n != 1 {
 			t.Errorf("%d device flows:\n%s", n, out)
 		}
+		if n := strings.Count(h.term.output(), termsQ); n != 1 {
+			t.Errorf("asked %d times", n)
+		}
 		reqs := r.loginRequests()
-		if len(reqs) != 2 || reqs[0].token != githubToken || reqs[0].terms != "" ||
-			reqs[1].token == githubToken || reqs[1].token != r.ghTokens[1] || reqs[1].terms != "beta-1" {
+		if len(reqs) != 1 || reqs[0].token != githubToken || reqs[0].terms != "beta-1" {
 			t.Errorf("login requests %+v", reqs)
 		}
 		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n") {
@@ -175,6 +179,22 @@ func TestLoginTermsPrompt(t *testing.T) {
 			t.Errorf("asked %d times", n)
 		}
 	})
+	t.Run("asked twice, github", func(t *testing.T) {
+		r, _ := termsRelay(t)
+		r.terms = "beta-2"
+		h := newHarness(t, r)
+		h.term.answer("y", "y")
+		code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+		if code != 1 || !strings.Contains(out, api.Error{Code: api.CodeTermsRequired}.Text()) {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		if n := len(r.loginRequests()); n != 1 {
+			t.Errorf("%d login requests, want 1", n)
+		}
+		if n := strings.Count(h.term.output(), termsQ); n != 1 {
+			t.Errorf("asked %d times", n)
+		}
+	})
 }
 
 func TestLoginTermsDeclined(t *testing.T) {
@@ -187,7 +207,12 @@ func TestLoginTermsDeclined(t *testing.T) {
 			if code != 1 || !strings.Contains(out, declined) {
 				t.Fatalf("answer %q, email %v: exit %d:\n%s", answer, email, code, out)
 			}
-			if n := len(r.loginRequests()); n != 1 || len(r.ghTokens) > 1 {
+			// A GitHub login asks before the device flow, so a no sends no request.
+			want := 0
+			if email {
+				want = 1
+			}
+			if n := len(r.loginRequests()); n != want || len(r.ghTokens) != 0 {
 				t.Errorf("answer %q, email %v: %d login requests, %d device flows", answer, email, n, len(r.ghTokens))
 			}
 			if _, err := paths.LoadCredentials(h.dirs); err == nil {
@@ -207,6 +232,34 @@ func TestLoginTermsNoTerminal(t *testing.T) {
 	}
 	if n := len(r.loginRequests()); n != 1 {
 		t.Errorf("%d login requests", n)
+	}
+	h = newHarness(t, r)
+	h.noTerm = true
+	code, out = h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+	if code != 1 || !strings.Contains(out, "accepting the beta terms needs a terminal") || len(r.ghTokens) != 0 {
+		t.Fatalf("github: exit %d, %d device flows:\n%s", code, len(r.ghTokens), out)
+	}
+}
+
+// A device that already has a chain logs in without the prompt while its
+// account has accepted the relay's version.
+func TestLoginTermsKnownDeviceNotAsked(t *testing.T) {
+	r, h, _ := pinnedNoToken(t)
+	srv := serveTerms(t, nil)
+	r.mu.Lock()
+	r.cfg.TermsVersion = "beta-1"
+	r.cfg.TermsURL = srv.URL + "/terms/beta-1"
+	r.cfg.TermsBy = "Example Operator"
+	r.mu.Unlock()
+	if code, out := h.run(strings.NewReader("\n"), "login"); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if strings.Contains(h.term.output(), termsQ) {
+		t.Errorf("asked on a known device:\n%s", h.term.output())
+	}
+	reqs := r.loginRequests()
+	if len(reqs) == 0 || reqs[len(reqs)-1].terms != "" {
+		t.Errorf("login requests %+v", reqs)
 	}
 }
 
