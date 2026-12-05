@@ -53,13 +53,16 @@ func (c *CLI) listLinks(ctx context.Context) error {
 		return nil
 	}
 	for _, l := range list {
-		c.printf("%s\n", linkLine(l))
+		c.printf("%s\n", styledLinkLine(c.outStyles(), l))
 	}
 	return nil
 }
 
 // linkLine describes a link on one line.
-func linkLine(l daemon.LinkInfo) string {
+func linkLine(l daemon.LinkInfo) string { return styledLinkLine(styles{}, l) }
+
+// styledLinkLine is linkLine with the link's state in its role.
+func styledLinkLine(st styles, l daemon.LinkInfo) string {
 	fp := "-"
 	if l.Fingerprint != "" {
 		fp = escape(l.Fingerprint)
@@ -68,7 +71,7 @@ func linkLine(l daemon.LinkInfo) string {
 	if l.Holder != "" {
 		holder = "held by " + escape(l.Holder)
 	}
-	line := fmt.Sprintf("%s  %q  %s  session %s  in: %s, wake %s  out: %s  %s  %s", escape(l.ID), escape(l.Label), escape(l.State),
+	line := fmt.Sprintf("%s  %q  %s  session %s  in: %s, wake %s  out: %s  %s  %s", escape(l.ID), escape(l.Label), st.state(linkStates, escape(l.State)),
 		escape(l.Session), scopeText(l.FilesIn), onOff(l.Wake), scopeText(l.FilesOut), fp, holder)
 	switch {
 	case l.Ended != "":
@@ -145,7 +148,7 @@ func (c *CLI) findLink(ctx context.Context, arg string) (daemon.LinkInfo, error)
 
 // askOn asks for one line on t.
 func askOn(ctx context.Context, t terminal, prompt string) (string, error) {
-	t.Printf("%s", prompt)
+	t.Printf("%s", termStyles(t).ask(prompt))
 	answer, err := t.ReadLine(ctx)
 	return strings.TrimSpace(answer), err
 }
@@ -196,9 +199,10 @@ func (c *CLI) linkInvite(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
+	st := termStyles(term)
 	term.Printf("Invite for link %q, valid until %s. Send it to the other person; it works once:\n\n%s\n\n",
-		escape(label), inv.ExpiresAt.Local().Format(time.DateTime), escape(inv.Invite))
-	term.Printf("Run falar link accept %q once they have redeemed it.\n", escape(label))
+		escape(label), inv.ExpiresAt.Local().Format(time.DateTime), st.hi(escape(inv.Invite)))
+	term.Printf("Run %s once they have redeemed it.\n", st.hi(fmt.Sprintf("falar link accept %q", escape(label))))
 	return nil
 }
 
@@ -232,10 +236,11 @@ func (c *CLI) linkRedeem(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("Fingerprint: %s\n", escape(l.Fingerprint))
-	term.Printf("The link is active once the other side accepts it. To be sure nobody else used the invite, " +
-		"compare this fingerprint with theirs over a second channel, such as a call, not the one the invite came through.\n")
-	term.Printf("%s\n", linkLine(l))
+	st := termStyles(term)
+	term.Printf("Fingerprint: %s\n", st.hi(escape(l.Fingerprint)))
+	term.Printf("%s\n", st.warn("The link is active once the other side accepts it. To be sure nobody else used the invite, "+
+		"compare this fingerprint with theirs over a second channel, such as a call, not the one the invite came through."))
+	term.Printf("%s\n", styledLinkLine(st, l))
 	return nil
 }
 
@@ -254,9 +259,10 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 	if l.Role != daemon.LinkRoleInviter || l.State != daemon.LinkRedeemed || l.Fingerprint == "" {
 		return fmt.Errorf("link %q is not waiting to be accepted", l.Label)
 	}
-	term.Printf("Link %q, session %s\nFingerprint: %s\n", escape(l.Label), escape(l.Session), escape(l.Fingerprint))
-	term.Printf("Compare this fingerprint with the one the other side's terminal showed, over a second channel such as a call. " +
-		"If it differs, or they were told the invite was already used, do not accept: someone else redeemed it.\n")
+	st := termStyles(term)
+	term.Printf("Link %q, session %s\nFingerprint: %s\n", escape(l.Label), escape(l.Session), st.hi(escape(l.Fingerprint)))
+	term.Printf("%s\n", st.warn("Compare this fingerprint with the one the other side's terminal showed, over a second channel such as a call. "+
+		"If it differs, or they were told the invite was already used, do not accept: someone else redeemed it."))
 	req := daemon.LinkAcceptReq{Fingerprint: l.Fingerprint}
 	if req.Files, req.Wake, err = askScope(ctx, term); err != nil {
 		return err
@@ -269,7 +275,7 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("%s\n", linkLine(res))
+	term.Printf("%s\n", styledLinkLine(st, res))
 	return nil
 }
 
@@ -316,7 +322,7 @@ func (c *CLI) linkScope(ctx context.Context, arg string, flags []string) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("%s\n", linkLine(res))
+	term.Printf("%s\n", styledLinkLine(termStyles(term), res))
 	return nil
 }
 
@@ -330,8 +336,9 @@ func (c *CLI) linkRevoke(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
+	st := termStyles(term)
 	if l.Unread > 0 {
-		term.Printf("This link has %d unread message(s), which ending it deletes.\n", l.Unread)
+		term.Printf("%s\n", st.warn(fmt.Sprintf("This link has %d unread message(s), which ending it deletes.", l.Unread)))
 	}
 	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("End link %q? The other side will see that it ended.", escape(l.Label)))
 	if err != nil {
@@ -341,6 +348,6 @@ func (c *CLI) linkRevoke(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("%s\n", linkLine(res))
+	term.Printf("%s\n", styledLinkLine(st, res))
 	return nil
 }

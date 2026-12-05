@@ -20,14 +20,15 @@ func (c *CLI) status(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.printf("State: %s\n", escape(st.State))
+	sty := c.outStyles()
+	c.printf("State: %s\n", sty.state(daemonStates, escape(st.State)))
 	if st.DeviceName != "" {
 		c.printf("Device: %q (%s)\nAccount: %s\nChain position: %d\n", escape(st.DeviceName), st.DeviceID, escape(st.Account), st.ChainSeq)
 	}
 	if st.Connected {
-		c.printf("Relay: connected over %s\n", escape(st.Transport))
+		c.printf("Relay: %s over %s\n", sty.style(roleOK, "connected"), escape(st.Transport))
 	} else {
-		c.printf("Relay: not connected\n")
+		c.printf("Relay: %s\n", sty.style(roleWarn, "not connected"))
 	}
 	s := st.Stops
 	self := "a chain link signed with this device's key is not in its own record, so its key may be in someone else's hands; " +
@@ -47,33 +48,33 @@ func (c *CLI) status(ctx context.Context) error {
 		{s.Relay != "", "the relay's chain does not match: " + s.Relay},
 	} {
 		if line.on {
-			c.printf("ALARM: %s. Messages are paused.\n", escape(line.text))
+			c.printf("%s\n", sty.bad(fmt.Sprintf("ALARM: %s. Messages are paused.", escape(line.text))))
 		}
 	}
 	for id, reason := range s.Claims {
-		c.printf("ALARM: device %s %s. Messages are paused.\n", id, escape(reason))
+		c.printf("%s\n", sty.bad(fmt.Sprintf("ALARM: device %s %s. Messages are paused.", id, escape(reason))))
 	}
 	for _, w := range st.Warnings {
-		c.printf("Warning: %s (%d times, last %s)\n", escape(w.Detail), w.Count, w.LastAt.Local().Format(time.DateTime))
+		c.printf("%s\n", sty.warn(fmt.Sprintf("Warning: %s (%d times, last %s)", escape(w.Detail), w.Count, w.LastAt.Local().Format(time.DateTime))))
 	}
 	if st.MoreWarnings > 0 {
-		c.printf("%d more warnings\n", st.MoreWarnings)
+		c.printf("%s\n", sty.dim(fmt.Sprintf("%d more warnings", st.MoreWarnings)))
 	}
 	if c.recoveryUnsettled() {
-		c.printf("Warning: %s\n", replacementUnsettled)
+		c.printf("%s\n", sty.warn("Warning: "+replacementUnsettled))
 	}
 	c.printf("Unread messages: %d\n", st.Unread)
 	switch {
 	case st.Version == "":
-		c.printf("an older falar daemon is running; restart it by running falar setup again\n")
+		c.printf("%s\n", sty.warn("an older falar daemon is running; restart it by running falar setup again"))
 	case st.Version != Version:
-		c.printf("the running falar daemon is version %s; restart it by running falar setup again\n", escape(st.Version))
+		c.printf("%s\n", sty.warn(fmt.Sprintf("the running falar daemon is version %s; restart it by running falar setup again", escape(st.Version))))
 	}
 	if len(st.Sessions) > 0 {
-		c.printf("Sessions on this device:\n")
+		c.printf("%s\n", sty.head("Sessions on this device:"))
 	}
 	for _, s := range st.Sessions {
-		c.printf("%s %q %s, %s, %s, %s\n", escape(s.ID), escape(s.Name), escape(s.Harness), escape(s.Status), hooksSeen(s), wakeText(s.Wake))
+		c.printf("%s %q %s, %s, %s, %s\n", sty.hi(escape(s.ID)), escape(s.Name), escape(s.Harness), sty.state(sessionStates, escape(s.Status)), hooksSeen(s), wakeText(s.Wake))
 	}
 	return nil
 }

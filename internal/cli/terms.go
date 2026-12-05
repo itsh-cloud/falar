@@ -66,12 +66,14 @@ func validTermsBy(s string) bool {
 // Only y agrees; the answer t prints their text. Input typed before each
 // question is dropped, so nothing typed ahead answers it.
 func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, error) {
+	st := termStyles(t)
 	t.Printf("falar is a free, invite-only beta run by %s.\n"+
 		"To continue you need to agree to the beta terms, version %s:\n  %s\n"+
-		"  (German original and English translation; you can save or print them there)\n"+
-		"Type t to read the terms here.\n", escape(cfg.TermsBy), escape(cfg.TermsVersion), escape(cfg.TermsURL))
+		"  %s\n"+
+		"Type t to read the terms here.\n", st.hi(escape(cfg.TermsBy)), st.hi(escape(cfg.TermsVersion)), st.link(escape(cfg.TermsURL)),
+		st.dim("(German original and English translation; you can save or print them there)"))
 	for {
-		t.Printf("Do you agree to the beta terms? [y/N/t] ")
+		t.Printf("%s [y/N/t] ", st.ask("Do you agree to the beta terms?"))
 		if err := t.Flush(); err != nil {
 			return false, err
 		}
@@ -85,7 +87,7 @@ func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, e
 		case "t":
 			lines, err := fetchTermsText(ctx, cfg.TermsURL+".txt")
 			if err != nil {
-				t.Printf("The terms could not be loaded here (%s); read them at %s\n", escape(err.Error()), escape(cfg.TermsURL))
+				t.Printf("%s\n", st.warn(fmt.Sprintf("The terms could not be loaded here (%s); read them at %s", escape(err.Error()), escape(cfg.TermsURL))))
 				continue
 			}
 			for _, line := range lines {

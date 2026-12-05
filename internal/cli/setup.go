@@ -38,6 +38,7 @@ type setupOpts struct {
 	Version string
 	Shell   string
 	Out     io.Writer
+	Styles  styles // Out's
 	// LookPath finds a harness's command.
 	LookPath func(string) (string, error)
 	// Restart stops a running daemon and starts this version's.
@@ -138,7 +139,7 @@ var setupHarnesses = []setupHarness{
 		install:   []string{"plugin", "install", "falar@falar", "--json", "-y"},
 		update:    [][]string{{"plugin", "marketplace", "update", "falar"}, {"plugin", "update", "falar@falar"}},
 		uninstall: []string{"plugin", "uninstall", "falar@falar"},
-		note:      func(setupOpts) string { return "Restart running Claude Code sessions to load the falar plugin.\n" },
+		note:      claudeNote,
 		listed:    claudeMarketplace,
 	},
 	{
@@ -152,14 +153,19 @@ var setupHarnesses = []setupHarness{
 	},
 }
 
+// claudeNote tells the user to restart Claude Code after an install or update.
+func claudeNote(o setupOpts) string {
+	return o.Styles.warn("Restart running Claude Code sessions to load the falar plugin.") + "\n"
+}
+
 // codexNote tells the user what Codex asks after an install or update.
 func codexNote(o setupOpts) string {
 	var b strings.Builder
-	b.WriteString(`Codex asks you to review falar's hooks the next time it starts. Choose "Review hooks" and check that they run these commands:` + "\n")
+	b.WriteString(o.Styles.warn(`Codex asks you to review falar's hooks the next time it starts. Choose "Review hooks" and check that they run these commands:`) + "\n")
 	for _, e := range integrations.Events[integrations.Codex] {
 		b.WriteString("  " + integrations.Command(integrations.Codex, o.Falar, o.Env, e) + "\n")
 	}
-	b.WriteString(`Do not choose "Trust all and continue" when other hooks are listed. Codex asks again after each falar update.` + "\n")
+	b.WriteString(o.Styles.warn(`Do not choose "Trust all and continue" when other hooks are listed. Codex asks again after each falar update.`) + "\n")
 	return b.String()
 }
 
@@ -187,7 +193,7 @@ func (c *CLI) setupCmd(ctx context.Context, args []string) error {
 	if strings.Contains(exe, "=") {
 		return fmt.Errorf("the path of the falar binary, %q, contains \"=\", which the hook commands cannot hold; move the binary to a path without one and run falar setup again", escape(exe))
 	}
-	o := setupOpts{Remove: remove, Data: c.Dirs.Data, Falar: exe, Version: Version, Shell: c.Getenv("SHELL"), Out: c.Out,
+	o := setupOpts{Remove: remove, Data: c.Dirs.Data, Falar: exe, Version: Version, Shell: c.Getenv("SHELL"), Out: c.Out, Styles: c.outStyles(),
 		LookPath: c.LookPath, Restart: c.restartDaemon, Settings: claudeSettingsPath(c.Getenv), Terminal: c.terminal,
 		Output: c.CommandOutput}
 	if runtime.GOOS == "linux" {
@@ -232,7 +238,7 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 	var failed []string
 	for _, sh := range setupHarnesses {
 		if _, err := o.LookPath(sh.bin); err != nil {
-			o.printf("%s: not found, skipped.\n", sh.name)
+			o.printf("%s\n", o.Styles.dim(sh.name+": not found, skipped."))
 			continue
 		}
 		var err error
@@ -244,12 +250,12 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 		}
 		switch {
 		case err != nil:
-			o.printf("%s: %s\n", sh.name, err)
+			o.printf("%s %s\n", o.Styles.bad(sh.name+":"), err)
 			failed = append(failed, sh.name)
 		case sh.h == integrations.ClaudeCode && ours:
 			offerAllowRules(ctx, o)
 		case sh.h == integrations.Codex && !o.Remove:
-			o.printf("Codex support is experimental. Report what breaks at https://github.com/itsh-cloud/falar/issues.\n")
+			o.printf("%s\n", o.Styles.warn("Codex support is experimental. Report what breaks at https://github.com/itsh-cloud/falar/issues."))
 		}
 	}
 	if o.Remove {
@@ -262,7 +268,7 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 	if err != nil {
 		return err
 	}
-	o.printf("For other MCP clients, add this server to their configuration:\n%s\n", mcp)
+	o.printf("%s\n%s\n", o.Styles.head("For other MCP clients, add this server to their configuration:"), o.Styles.dim(mcp))
 	if err := o.Restart(ctx); err != nil {
 		return err
 	}
@@ -308,7 +314,7 @@ func (sh setupHarness) setup(ctx context.Context, o setupOpts, run runFunc) (our
 	_, statErr := os.Stat(dir)
 	switch old, _ := os.ReadFile(stamp); {
 	case statErr == nil && string(old) == sum && treeMatches(dir, tree):
-		o.printf("%s: the falar plugin is up to date.\n", sh.name)
+		o.printf("%s\n", o.Styles.ok(sh.name+": the falar plugin is up to date."))
 		return ours, nil
 	case statErr == nil:
 		if err := writeTree(dir, tree); err != nil {
@@ -319,7 +325,7 @@ func (sh setupHarness) setup(ctx context.Context, o setupOpts, run runFunc) (our
 				return false, err
 			}
 		}
-		o.printf("%s: updated the falar plugin.\n", sh.name)
+		o.printf("%s\n", o.Styles.ok(sh.name+": updated the falar plugin."))
 	case errors.Is(statErr, fs.ErrNotExist):
 		if err := writeTree(dir, tree); err != nil {
 			return false, err
@@ -332,7 +338,7 @@ func (sh setupHarness) setup(ctx context.Context, o setupOpts, run runFunc) (our
 			sh.rollback(o, run)
 			return false, err
 		}
-		o.printf("%s: installed the falar plugin.\n", sh.name)
+		o.printf("%s\n", o.Styles.ok(sh.name+": installed the falar plugin."))
 		ours = true
 	default:
 		return false, statErr
@@ -396,7 +402,7 @@ func (sh setupHarness) rollback(o setupOpts, run runFunc) {
 func (sh setupHarness) remove(ctx context.Context, o setupOpts, run runFunc) error {
 	dir := sh.dir(o)
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-		o.printf("%s: no falar plugin to remove.\n", sh.name)
+		o.printf("%s\n", o.Styles.dim(sh.name+": no falar plugin to remove."))
 		return nil
 	}
 	m, err := sh.findMarketplace(ctx, o)
@@ -407,7 +413,7 @@ func (sh setupHarness) remove(ctx context.Context, o setupOpts, run runFunc) err
 		if err := sh.removeTree(o); err != nil {
 			return err
 		}
-		o.printf("%s: left the plugin marketplace named \"falar\" from %s in place; it is not falar's.\n", sh.name, escape(src))
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("%s: left the plugin marketplace named \"falar\" from %s in place; it is not falar's.", sh.name, escape(src))))
 		return nil
 	}
 	uninstallErr := sh.run(ctx, run, sh.uninstall...)
@@ -420,7 +426,7 @@ func (sh setupHarness) remove(ctx context.Context, o setupOpts, run runFunc) err
 	if uninstallErr != nil {
 		return uninstallErr
 	}
-	o.printf("%s: removed the falar plugin.\n", sh.name)
+	o.printf("%s\n", o.Styles.ok(sh.name+": removed the falar plugin."))
 	return nil
 }
 
@@ -457,12 +463,12 @@ func checkShell(ctx context.Context, o setupOpts, run runFunc) {
 		return
 	}
 	if !posixShells[filepath.Base(o.Shell)] {
-		o.printf("Warning: Codex runs hooks with your login shell, %s. falar's hook commands are written for bash, zsh, dash and sh.\n", escape(o.Shell))
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Warning: Codex runs hooks with your login shell, %s. falar's hook commands are written for bash, zsh, dash and sh.", escape(o.Shell))))
 	}
 	ctx, cancel := context.WithTimeout(ctx, harnessTimeout)
 	defer cancel()
 	if out, err := run(ctx, o.Shell, "-lc", "true"); err != nil || len(out) > 0 {
-		o.printf("Warning: %s -lc true printed output or failed, so Codex may not read falar's hook answers. Keep the login profile quiet when it is not interactive.\n", escape(o.Shell))
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Warning: %s -lc true printed output or failed, so Codex may not read falar's hook answers. Keep the login profile quiet when it is not interactive.", escape(o.Shell))))
 	}
 }
 

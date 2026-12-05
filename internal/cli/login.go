@@ -223,7 +223,7 @@ func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 	case creds.DeviceID == l.dev.signer.ID() && creds.Account != l.account:
 		// The daemon refuses such a login; logging in again binds it to
 		// the chain's account or refuses.
-		l.c.printf("The stored login is for another account, not the one this device's chain belongs to; logging in again.\n")
+		l.c.printf("%s\n", l.c.outStyles().warn("The stored login is for another account, not the one this device's chain belongs to; logging in again."))
 		return l.loginAgain(ctx)
 	case creds.DeviceID == l.dev.signer.ID():
 		// The daemon keeps the isolation condition of a refused token
@@ -234,7 +234,7 @@ func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 			return err
 		}
 		if ok && refused.Mark == store.TokenMark(creds.DeviceToken) {
-			l.c.printf("The relay refused this device's token at %s; logging in again to replace it.\n", refused.At.Format(time.RFC3339))
+			l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("The relay refused this device's token at %s; logging in again to replace it.", refused.At.Format(time.RFC3339))))
 			return l.loginAgain(ctx)
 		}
 		rc, err := relay.New(creds.Relay, creds.DeviceToken, l.c.HTTP)
@@ -248,7 +248,7 @@ func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 			return err
 		}
 	}
-	l.c.printf("The relay does not accept this device's token; logging in again.\n")
+	l.c.printf("%s\n", l.c.outStyles().warn("The relay does not accept this device's token; logging in again."))
 	return l.loginAgain(ctx)
 }
 
@@ -272,9 +272,9 @@ func (l *loginRun) loginAgain(ctx context.Context) error {
 // starts the daemon.
 func (l *loginRun) done() error {
 	l.releaseDaemon()
-	l.c.printf("This device is set up as %q.\n", escape(l.dev.name))
+	l.c.printf("%s\n", l.c.outStyles().ok(fmt.Sprintf("This device is set up as %q.", escape(l.dev.name))))
 	if err := l.c.StartDaemon(); err != nil {
-		_, _ = fmt.Fprintln(l.c.Err, "falar: the daemon did not start:", escape(err.Error()))
+		_, _ = fmt.Fprintln(l.c.Err, l.c.errStyles().bad("falar: the daemon did not start: "+escape(err.Error())))
 	}
 	return nil
 }
@@ -439,7 +439,7 @@ func (l *loginRun) authenticate(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if cfg.PrivacyURL != "" {
-		l.c.printf("Before you log in: how falar handles personal data\n  %s\n", escape(cfg.PrivacyURL))
+		l.c.printf("Before you log in: how falar handles personal data\n  %s\n", l.c.outStyles().link(escape(cfg.PrivacyURL)))
 	}
 	var res api.LoginResult
 	if l.email != "" {
@@ -503,7 +503,7 @@ func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, askFirst 
 	if err != nil {
 		return api.LoginResult{}, err
 	}
-	l.c.printf("You agreed to the beta terms, version %s: %s\n", escape(cfg.TermsVersion), escape(cfg.TermsURL))
+	l.c.printf("%s\n", l.c.outStyles().ok(fmt.Sprintf("You agreed to the beta terms, version %s: %s", escape(cfg.TermsVersion), escape(cfg.TermsURL))))
 	return res, nil
 }
 
@@ -552,7 +552,8 @@ func (l *loginRun) githubLogin(ctx context.Context, rc *relay.Client, cfg api.Co
 		if err != nil {
 			return api.LoginResult{}, fmt.Errorf("GitHub login: %w", err)
 		}
-		l.c.printf("To log in with GitHub, open %s and enter the code %s\n", escape(da.VerificationURI), escape(da.UserCode))
+		st := l.c.outStyles()
+		l.c.printf("To log in with GitHub, open %s and enter the code %s\n", st.link(escape(da.VerificationURI)), st.hi(escape(da.UserCode)))
 		tok, err := oc.DeviceAccessToken(octx, da)
 		if err != nil {
 			return api.LoginResult{}, fmt.Errorf("GitHub login: %w", err)
@@ -583,7 +584,7 @@ func (l *loginRun) emailLogin(ctx context.Context, rc *relay.Client, cfg api.Con
 	} else {
 		l.c.printf("A login code was sent to %s.\n", escape(l.email))
 	}
-	l.c.printf("Enter the code from the email: ")
+	l.c.printf("%s", l.c.outStyles().ask("Enter the code from the email: "))
 	code, err := l.c.readLine(ctx)
 	if err != nil {
 		return api.LoginResult{}, errors.New("no code was entered")
@@ -598,7 +599,7 @@ func (l *loginRun) emailLogin(ctx context.Context, rc *relay.Client, cfg api.Con
 // relogin logs in again with the same keys after the relay refused the
 // stored token.
 func (l *loginRun) relogin(ctx context.Context) error {
-	l.c.printf("The relay no longer accepts this device's token; logging in again.\n")
+	l.c.printf("%s\n", l.c.outStyles().warn("The relay no longer accepts this device's token; logging in again."))
 	return l.logIn(ctx)
 }
 
@@ -638,7 +639,7 @@ func (l *loginRun) settleGenesis(ctx context.Context) (bool, error) {
 			if err := l.st.SetMeta(metaHasChain, "1"); err != nil {
 				return false, err
 			}
-			l.c.printf("Another device created this account first; this device joins it instead.\n")
+			l.c.printf("%s\n", l.c.outStyles().warn("Another device created this account first; this device joins it instead."))
 			return false, nil
 		case isCode(err, api.CodeUnauthorized):
 			if err := l.relogin(ctx); err != nil {
@@ -698,9 +699,11 @@ func (l *loginRun) createGenesis(ctx context.Context) error {
 		return err
 	}
 	l.c.printf("This is the first device of the account; its recovery string is shown on the terminal.\n")
-	term.Printf("\nWrite down the account's recovery string and keep it offline:\n"+
+	st := termStyles(term)
+	term.Printf("\n%s\n"+
 		"it can recover the account when every device is lost, and it is shown only now.\n\n"+
-		"Recovery string: %s\n\nPress Enter once it is written down. ", seed.RecoveryString())
+		"%s\n\n%s", st.warn("Write down the account's recovery string and keep it offline:"),
+		st.secret("Recovery string:", seed.RecoveryString()), st.ask("Press Enter once it is written down. "))
 	if _, err := term.ReadLine(ctx); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -737,10 +740,11 @@ func (l *loginRun) join(ctx context.Context) error {
 		return err
 	}
 	id := l.dev.signer.ID()
-	l.c.printf("This device: %s\nOn a device already in this account, run: falar devices approve %s\n", id, id)
+	st := l.c.outStyles()
+	l.c.printf("This device: %s\nOn a device already in this account, run: %s\n", st.hi(id.String()), st.hi("falar devices approve "+id.String()))
 	if err := l.pair(ctx, jn, created); err != nil {
 		if aerr := l.rc.Abort(context.WithoutCancel(ctx), created.ID); aerr != nil && !isAnswer(aerr) {
-			_, _ = fmt.Fprintln(l.c.Err, "falar: the pairing could not be aborted on the relay:", escape(aerr.Error()))
+			_, _ = fmt.Fprintln(l.c.Err, l.c.errStyles().bad("falar: the pairing could not be aborted on the relay: "+escape(aerr.Error())))
 		}
 		if l.old != nil && (errors.Is(err, errPairingAborted) || errors.Is(err, errPairingExpired)) {
 			return fmt.Errorf("%w; if the account is at its machine limit, revoke this device's old ID %s from another device, then run falar login again", err, l.old.OldID)
@@ -843,7 +847,7 @@ func (l *loginRun) pair(ctx context.Context, jn *pairing.Joiner, created api.Pai
 	}
 	var code string
 	for !sixDigits(code) {
-		l.c.printf("%s", codePrompt)
+		l.c.printf("%s", l.c.outStyles().ask(codePrompt))
 		if code, err = l.c.readLine(ctx); err != nil {
 			return errors.New("no code was entered")
 		}
@@ -851,7 +855,7 @@ func (l *loginRun) pair(ctx context.Context, jn *pairing.Joiner, created api.Pai
 	if err := jn.Confirm(code); err != nil {
 		return errors.New("the code does not match the approving device's code; the pairing was aborted")
 	}
-	l.c.printf("Waiting for the approving device to confirm.\n")
+	l.c.printf("%s\n", l.c.outStyles().dim("Waiting for the approving device to confirm."))
 	granted, err := l.waitPairing(ctx, created, api.PairingGranted)
 	if err != nil {
 		return err

@@ -117,8 +117,8 @@ func (l *loginRun) recover(ctx context.Context, keep bool) error {
 		if err := l.takeIdentity(r.from, *r.keys); err != nil {
 			return err
 		}
-		l.c.printf("This device's ID %s is in the device list from an add this recovery did not make. "+
-			"It continues under the new ID %s, and the recovery revokes the old one.\n", r.from, l.dev.signer.ID())
+		l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("This device's ID %s is in the device list from an add this recovery did not make. "+
+			"It continues under the new ID %s, and the recovery revokes the old one.", r.from, l.dev.signer.ID())))
 		if err := l.session(ctx); err != nil {
 			return err
 		}
@@ -133,7 +133,7 @@ func (l *loginRun) recoveryString(ctx context.Context) (terminal, *devicekey.Sig
 	if err != nil {
 		return nil, nil, err
 	}
-	term.Printf("Enter the account's recovery string: ")
+	term.Printf("%s", termStyles(term).ask("Enter the account's recovery string: "))
 	text, err := term.ReadSecret(ctx)
 	if err == nil {
 		var seed devicekey.Seed
@@ -340,26 +340,27 @@ func (r *recovery) build(rec *devicekey.Signer) ([]chain.Link, error) {
 // confirm lists what the recovery changes and asks on the terminal.
 func (r *recovery) confirm(ctx context.Context, term terminal, plan []chain.Link) error {
 	self := r.l.dev.signer.ID()
+	st := termStyles(term)
 	if r.keys != nil {
-		term.Printf("This device continues under the new ID %s.\n", self)
+		term.Printf("This device continues under the new ID %s.\n", st.hi(self.String()))
 	}
 	for _, id := range r.prev {
 		if _, active := r.st.Device(id); active {
-			term.Printf("This device's earlier ID %s is revoked.\n", id)
+			term.Printf("This device's earlier ID %s is revoked.\n", st.hi(id.String()))
 		}
 	}
 	if r.keep {
-		term.Printf("The account's other devices stay in it:\n")
+		term.Printf("%s\n", st.head("The account's other devices stay in it:"))
 		for _, e := range otherDevices(r.st, self) {
 			if slices.Contains(r.prev, e.ID) {
 				continue
 			}
-			term.Printf("  %s  %q, added %s\n", e.ID, escape(e.Name), e.AddedAt.Local().Format(time.DateTime))
+			term.Printf("  %s  %q, added %s\n", st.hi(e.ID.String()), escape(e.Name), e.AddedAt.Local().Format(time.DateTime))
 		}
-		term.Printf("The relay's device list cannot be checked for being current: a device revoked since may be in it and stay. " +
-			"Keep the devices only when you know each of them.\n")
+		term.Printf("%s\n", st.warn("The relay's device list cannot be checked for being current: a device revoked since may be in it and stay. "+
+			"Keep the devices only when you know each of them."))
 	} else {
-		term.Printf("Recovery revokes every other device of the account and every enrollment key (%d changes), then adds this device.\n", len(plan)-1)
+		term.Printf("%s\n", st.warn(fmt.Sprintf("Recovery revokes every other device of the account and every enrollment key (%d changes), then adds this device.", len(plan)-1)))
 	}
 	ok, err := confirmOn(ctx, term, "Continue?")
 	if err != nil {
@@ -448,7 +449,7 @@ func (r *recovery) replace(ctx context.Context, term terminal) error {
 		map[string]string{metaRecoverReplace: hex.EncodeToString(h[:])}, []string{metaRecoverPending}); err != nil {
 		return notInstalled(err)
 	}
-	l.c.printf("This device is recovered into the account.\n")
+	l.c.printf("%s\n", l.c.outStyles().ok("This device is recovered into the account."))
 	if err := l.settleReplacement(ctx, term); err != nil {
 		return err
 	}
@@ -467,8 +468,10 @@ func (l *loginRun) newReplacement(ctx context.Context, term terminal, st *chain.
 	if err != nil {
 		return chain.Link{}, fmt.Errorf("the new recovery key cannot be added (%w)", err)
 	}
-	term.Printf("\nThe account gets a new recovery string. Write it down and keep it offline: "+
-		"it replaces the one entered, and it is shown only now.\n\nNew recovery string: %s\n\nPress Enter once it is written down. ", seed.RecoveryString())
+	sty := termStyles(term)
+	term.Printf("\n%s\n\n%s\n\n%s", sty.warn("The account gets a new recovery string. Write it down and keep it offline: "+
+		"it replaces the one entered, and it is shown only now."),
+		sty.secret("New recovery string:", seed.RecoveryString()), sty.ask("Press Enter once it is written down. "))
 	if _, err := term.ReadLine(ctx); err != nil {
 		if ctx.Err() != nil {
 			return chain.Link{}, ctx.Err()
@@ -501,7 +504,7 @@ func (l *loginRun) settleReplacement(ctx context.Context, term terminal) error {
 	case rec == nil || rec.Status == store.OwnSuperseded:
 		return l.reissue(ctx, term, nil)
 	case rec.Status == store.OwnAccepted:
-		l.c.printf("The new recovery string is installed.\n")
+		l.c.printf("%s\n", l.c.outStyles().ok("The new recovery string is installed."))
 		return l.st.DeleteMeta(metaRecoverReplace)
 	}
 	_, err = l.rc.Append(ctx, rec.Link, rec.Seq)
@@ -512,13 +515,13 @@ func (l *loginRun) settleReplacement(ctx context.Context, term terminal) error {
 		// seq; a single page the relay serves proves nothing.
 		st, err := l.pinnedChain(ctx)
 		if err != nil {
-			l.c.printf("%s\n", replacementUnconfirmed)
+			l.c.printf("%s\n", l.c.outStyles().warn(replacementUnconfirmed))
 			return err
 		}
 		at, ok := st.HashAt(rec.Seq)
 		switch {
 		case !ok:
-			l.c.printf("%s\n", replacementUnconfirmed)
+			l.c.printf("%s\n", l.c.outStyles().warn(replacementUnconfirmed))
 			return nil
 		case at != h:
 			if err := l.st.SetOwnLinkStatus(h, store.OwnSuperseded); err != nil {
@@ -532,10 +535,10 @@ func (l *loginRun) settleReplacement(ctx context.Context, term terminal) error {
 		if err := l.st.SetOwnLinkStatus(h, store.OwnRefused); err != nil {
 			return err
 		}
-		l.c.printf("%s\n", replacementRefused)
+		l.c.printf("%s\n", l.c.outStyles().bad(replacementRefused))
 		return nil
 	default:
-		l.c.printf("%s\n", replacementUnconfirmed)
+		l.c.printf("%s\n", l.c.outStyles().warn(replacementUnconfirmed))
 		return nil
 	}
 	if err := l.st.AcceptOwnLink(h); err != nil {
@@ -544,7 +547,7 @@ func (l *loginRun) settleReplacement(ctx context.Context, term terminal) error {
 	if err := l.st.DeleteMeta(metaRecoverReplace); err != nil {
 		return err
 	}
-	l.c.printf("The new recovery string is installed.\n")
+	l.c.printf("%s\n", l.c.outStyles().ok("The new recovery string is installed."))
 	return nil
 }
 
@@ -595,9 +598,9 @@ func (l *loginRun) reissue(ctx context.Context, term terminal, st *chain.State) 
 		return fmt.Errorf("the new recovery string shown earlier was not installed: another change took its place in the device list. "+
 			"A new one cannot be issued yet, since %s; the earlier recovery string still holds. Run falar login again later", ownLinkBlocked(err))
 	}
-	l.c.printf("The new recovery string shown earlier was not installed: another change took its place in the device list. " +
-		"A new one is shown on the terminal.\n")
-	term.Printf("\nThe new recovery string shown earlier was not installed, and the earlier recovery string still holds until this one is.\n")
+	l.c.printf("%s\n", l.c.outStyles().warn("The new recovery string shown earlier was not installed: another change took its place in the device list. "+
+		"A new one is shown on the terminal."))
+	term.Printf("\n%s\n", termStyles(term).warn("The new recovery string shown earlier was not installed, and the earlier recovery string still holds until this one is."))
 	link, err := l.newReplacement(ctx, term, st)
 	if err != nil {
 		return err

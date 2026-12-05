@@ -48,7 +48,7 @@ func offerAllowRules(ctx context.Context, o setupOpts) {
 	}
 	path := escape(o.Settings)
 	note := func(tools []string) {
-		o.printf("Claude Code: in auto mode Claude Code may block falar's read tools; to allow them, add %s to permissions.allow in %s.\n", quotedRules(tools), path)
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: in auto mode Claude Code may block falar's read tools; to allow them, add %s to permissions.allow in %s.", quotedRules(tools), path)))
 	}
 	f, err := loadSettings(o.Settings)
 	if err != nil {
@@ -65,7 +65,7 @@ func offerAllowRules(ctx context.Context, o setupOpts) {
 	}
 	t, err := o.Terminal()
 	if err != nil {
-		o.printf("Claude Code: run falar setup in a terminal to add allow rules for falar's read tools to %s.\n", path)
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: run falar setup in a terminal to add allow rules for falar's read tools to %s.", path)))
 		return
 	}
 	defer func() { _ = t.Close() }()
@@ -100,7 +100,7 @@ func offerAllowRules(ctx context.Context, o setupOpts) {
 		note(add)
 		return
 	}
-	o.printf("Claude Code: added allow rules for falar's read tools to %s.\n", path)
+	o.printf("%s\n", o.Styles.ok(fmt.Sprintf("Claude Code: added allow rules for falar's read tools to %s.", path)))
 }
 
 // removeAllowRules takes exactly the read tools' allow rules out of the
@@ -130,9 +130,9 @@ func removeAllowRules(o setupOpts) {
 	})
 	switch {
 	case err != nil:
-		o.printf("Claude Code: to remove the allow rules for falar's read tools, take %s out of permissions.allow in %s.\n", quotedRules(readTools), escape(o.Settings))
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: to remove the allow rules for falar's read tools, take %s out of permissions.allow in %s.", quotedRules(readTools), escape(o.Settings))))
 	case found:
-		o.printf("Claude Code: removed the allow rules for falar's read tools from %s.\n", escape(o.Settings))
+		o.printf("%s\n", o.Styles.ok(fmt.Sprintf("Claude Code: removed the allow rules for falar's read tools from %s.", escape(o.Settings))))
 	}
 }
 
