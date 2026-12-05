@@ -486,16 +486,21 @@ func (l *loginRun) hello(credential []byte) api.DeviceHello {
 
 // loginWithTerms runs login without a terms version. If the relay answers
 // terms_required and cfg names a version, it asks the user and, on yes,
-// runs login once more with that version.
-func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, login func(terms string) (api.LoginResult, error)) (api.LoginResult, error) {
-	res, err := login("")
-	if !isCode(err, api.CodeTermsRequired) || cfg.TermsVersion == "" {
-		return res, err
+// runs login once more with that version. With askFirst it asks before the
+// first login instead, which then carries the version: the relay ignores a
+// version the account accepted before.
+func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, askFirst bool, login func(terms string) (api.LoginResult, error)) (api.LoginResult, error) {
+	if !askFirst || cfg.TermsVersion == "" {
+		res, err := login("")
+		if !isCode(err, api.CodeTermsRequired) || cfg.TermsVersion == "" {
+			return res, err
+		}
 	}
 	if err := l.acceptTerms(ctx, cfg); err != nil {
 		return api.LoginResult{}, err
 	}
-	if res, err = login(cfg.TermsVersion); err != nil {
+	res, err := login(cfg.TermsVersion)
+	if err != nil {
 		return api.LoginResult{}, err
 	}
 	l.c.printf("You agreed to the beta terms, version %s: %s\n", escape(cfg.TermsVersion), escape(cfg.TermsURL))
@@ -522,7 +527,8 @@ func (l *loginRun) acceptTerms(ctx context.Context, cfg api.Config) error {
 
 // githubLogin runs GitHub's device flow and logs in with its token. The
 // relay revokes every token it is sent, so a login retried after
-// terms_required runs the device flow again.
+// terms_required runs the device flow again. A device without a chain asks
+// about the terms before the device flow, so one flow is enough.
 func (l *loginRun) githubLogin(ctx context.Context, rc *relay.Client, cfg api.Config) (api.LoginResult, error) {
 	if cfg.GitHubClientID == "" {
 		return api.LoginResult{}, errors.New("this relay does not offer GitHub login; use --email")
@@ -553,7 +559,7 @@ func (l *loginRun) githubLogin(ctx context.Context, rc *relay.Client, cfg api.Co
 		}
 		return rc.LoginGitHub(ctx, api.GitHubLogin{GitHubToken: tok.AccessToken, Device: l.hello(api.GitHubCredential(tok.AccessToken)), Terms: terms})
 	}
-	return l.loginWithTerms(ctx, cfg, login)
+	return l.loginWithTerms(ctx, cfg, l.account == "", login)
 }
 
 func loopbackURL(s string) bool {
@@ -584,7 +590,7 @@ func (l *loginRun) emailLogin(ctx context.Context, rc *relay.Client, cfg api.Con
 	}
 	code = strings.TrimSpace(code)
 	device := l.hello(api.EmailCredential(started.LoginID, code))
-	return l.loginWithTerms(ctx, cfg, func(terms string) (api.LoginResult, error) {
+	return l.loginWithTerms(ctx, cfg, false, func(terms string) (api.LoginResult, error) {
 		return rc.EmailFinish(ctx, api.EmailFinish{LoginID: started.LoginID, Code: code, Device: device, Terms: terms})
 	})
 }
@@ -692,7 +698,7 @@ func (l *loginRun) createGenesis(ctx context.Context) error {
 		return err
 	}
 	l.c.printf("This is the first device of the account; its recovery string is shown on the terminal.\n")
-	term.Printf("\nThis is the first device of the account. Write down its recovery string and keep it offline:\n"+
+	term.Printf("\nWrite down the account's recovery string and keep it offline:\n"+
 		"it can recover the account when every device is lost, and it is shown only now.\n\n"+
 		"Recovery string: %s\n\nPress Enter once it is written down. ", seed.RecoveryString())
 	if _, err := term.ReadLine(ctx); err != nil {
