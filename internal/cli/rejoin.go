@@ -153,10 +153,11 @@ func (l *loginRun) rejoinPinned(ctx context.Context, pin chain.Pin) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("This device leaves its current identity and pairs again as a new device in the same account.\n"+
-		"Its old ID %s is revoked once the new device has joined.\n", old.OldID)
+	sty := termStyles(term)
+	term.Printf("%s\nIts old ID %s is revoked once the new device has joined.\n",
+		sty.warn("This device leaves its current identity and pairs again as a new device in the same account."), sty.hi(old.OldID.String()))
 	for _, id := range old.Revoke {
-		term.Printf("It also revokes %s, which an earlier identity of this device had not revoked yet.\n", id)
+		term.Printf("It also revokes %s, which an earlier identity of this device had not revoked yet.\n", sty.hi(id.String()))
 	}
 	ok, err := confirmOn(ctx, term, "Continue?")
 	if err != nil || !ok {
@@ -278,7 +279,7 @@ func (l *loginRun) leaveIdentity(old *daemon.RejoinOld) error {
 		return err
 	}
 	old.Dirs = append(old.Dirs, dir)
-	l.c.printf("This device's old state is in %s until its old ID is revoked.\n", escape(filepath.Join(l.c.Dirs.Data, dir)))
+	l.c.printf("%s\n", l.c.outStyles().dim(fmt.Sprintf("This device's old state is in %s until its old ID is revoked.", escape(filepath.Join(l.c.Dirs.Data, dir)))))
 	st, err := store.Open(l.c.Dirs.StateDB())
 	if err != nil {
 		return err
@@ -292,8 +293,8 @@ func (l *loginRun) leaveIdentity(old *daemon.RejoinOld) error {
 }
 
 func (l *loginRun) continuesAs() {
-	l.c.printf("This device continues as the new device %s. Restart the agent harness sessions running on it, "+
-		"so they reach the daemon under its new identity.\n", l.dev.signer.ID())
+	l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("This device continues as the new device %s. Restart the agent harness sessions running on it, "+
+		"so they reach the daemon under its new identity.", l.dev.signer.ID())))
 }
 
 // oldRecord builds the rejoin record of this device's identity in the
@@ -392,8 +393,8 @@ func (l *loginRun) newIdentity(ctx context.Context) error {
 	if err := l.takeIdentity(prev, keys); err != nil {
 		return err
 	}
-	l.c.printf("The relay does not let this device pair under its ID %s. It continues under the new ID %s "+
-		"and revokes the old one once it has joined.\n", prev, l.dev.signer.ID())
+	l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("The relay does not let this device pair under its ID %s. It continues under the new ID %s "+
+		"and revokes the old one once it has joined.", prev, l.dev.signer.ID())))
 	return l.session(ctx)
 }
 

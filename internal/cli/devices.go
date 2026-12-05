@@ -70,29 +70,30 @@ func (c *CLI) listDevices(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.printf("Devices:\n")
+	st := c.outStyles()
+	c.printf("%s\n", st.head("Devices:"))
 	for _, d := range devs {
 		note := ""
 		if d.Self {
 			note = " (this device)"
 		}
-		c.printf("  %s  %q  %s, added %s%s\n", d.ID, escape(d.Name), escape(d.Kind), d.AddedAt.Format(time.DateTime), note)
+		c.printf("  %s  %q  %s, added %s%s\n", st.hi(d.ID.String()), escape(d.Name), escape(d.Kind), d.AddedAt.Format(time.DateTime), note)
 		if d.KeySince.IsZero() {
 			continue
 		}
-		c.printf("      key since %s, %d rotations\n", d.KeySince.Format(time.DateTime), d.Rotations)
+		c.printf("      %s\n", st.dim(fmt.Sprintf("key since %s, %d rotations", d.KeySince.Format(time.DateTime), d.Rotations)))
 		switch {
 		case d.Self:
 		case d.SeenAt.IsZero():
-			c.printf("      not heard from yet\n")
+			c.printf("      %s\n", st.style(roleWarn, "not heard from yet"))
 		case d.AckAt.IsZero():
-			c.printf("      last heard from %s at chain position %d\n", d.SeenAt.Format(time.DateTime), d.Seq)
+			c.printf("      %s\n", st.dim(fmt.Sprintf("last heard from %s at chain position %d", d.SeenAt.Format(time.DateTime), d.Seq)))
 		default:
-			c.printf("      last heard from %s at chain position %d, last acknowledgement %s\n",
-				d.SeenAt.Format(time.DateTime), d.Seq, d.AckAt.Format(time.DateTime))
+			c.printf("      %s\n", st.dim(fmt.Sprintf("last heard from %s at chain position %d, last acknowledgement %s",
+				d.SeenAt.Format(time.DateTime), d.Seq, d.AckAt.Format(time.DateTime))))
 		}
 		for _, seq := range d.MissingRevokes {
-			c.printf("      has not shown the revoke at chain position %d, over an hour after it\n", seq)
+			c.printf("      %s\n", st.style(roleBad, fmt.Sprintf("has not shown the revoke at chain position %d, over an hour after it", seq)))
 		}
 	}
 	pend, err := openPairings(ctx, a)
@@ -109,12 +110,13 @@ func (c *CLI) printPending(pend []api.PairingSummary) {
 	if len(pend) == 0 {
 		return
 	}
-	c.printf("Devices waiting for approval:\n")
+	st := c.outStyles()
+	c.printf("%s\n", st.head("Devices waiting for approval:"))
 	for _, p := range pend {
-		c.printf("  %s  since %s\n", p.JoinerDevice, p.CreatedAt.Format(time.DateTime))
+		c.printf("  %s  since %s\n", st.hi(p.JoinerDevice.String()), p.CreatedAt.Format(time.DateTime))
 	}
 	if len(pend) > 1 {
-		c.printf("Several devices are waiting. Approve only the device you are setting up, by its ID.\n")
+		c.printf("%s\n", st.warn("Several devices are waiting. Approve only the device you are setting up, by its ID."))
 	}
 }
 
@@ -160,10 +162,11 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 		_ = a.Abort(ctx, pick.ID)
 		return errors.New("the device that answered is not the device that asked to join; the pairing was aborted")
 	}
-	c.printf("Code: %s\n", escape(ap.SAS))
-	c.printf("Device name: \"\u2068%s\u2069\"\n", escape(ap.JoinerName))
-	c.printf("Device ID: %s\n", ap.JoinerID)
-	c.printf("Has the new device accepted the code? [y/N] ")
+	st := c.outStyles()
+	c.printf("Code: %s\n", st.hi(escape(ap.SAS)))
+	c.printf("Device name: \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
+	c.printf("Device ID: %s\n", st.hi(ap.JoinerID.String()))
+	c.printf("%s [y/N] ", st.ask("Has the new device accepted the code?"))
 	answer, err := c.readLine(ctx)
 	if err != nil || !strings.EqualFold(answer, "y") {
 		c.printf("\n")
@@ -176,7 +179,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	c.printf("Device %s was added.\n", done.DeviceID)
+	c.printf("%s\n", st.ok(fmt.Sprintf("Device %s was added.", done.DeviceID)))
 	return nil
 }
 
@@ -193,7 +196,7 @@ func (c *CLI) revoke(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	c.printf("Device %s was revoked (chain position %d).\n", dev, r.Seq)
+	c.printf("%s\n", c.outStyles().ok(fmt.Sprintf("Device %s was revoked (chain position %d).", dev, r.Seq)))
 	return nil
 }
 
@@ -234,16 +237,17 @@ func (c *CLI) rotations(ctx context.Context, id string) error {
 		c.printf("Device %s has no rotate links.\n", dev)
 		return nil
 	}
-	c.printf("Rotate links of device %s:\n", dev)
+	st := c.outStyles()
+	c.printf("%s\n", st.head(fmt.Sprintf("Rotate links of device %s:", dev)))
 	for _, r := range rots {
 		link, _ := r.LinkHash.MarshalText()
 		key, _ := r.EncHash.MarshalText()
 		note := ""
 		switch {
 		case r.NotAccepted:
-			note = "  signed here, not in the chain"
+			note = "  " + st.style(roleWarn, "signed here, not in the chain")
 		case dev == self && !r.SignedHere:
-			note = "  NOT signed by this device"
+			note = "  " + st.style(roleBad, "NOT signed by this device")
 		}
 		c.printf("  seq %d  %s  link %s  key %s%s\n", r.Seq, r.Time.Format(time.DateTime), link, key, note)
 	}
@@ -283,14 +287,15 @@ func (c *CLI) activity(ctx context.Context, args []string) error {
 	if req.Entries {
 		return daemon.WriteActivityBlock(c.Out, rep)
 	}
-	c.printf("Envelopes with device %s per UTC day; this device's records are complete from %s:\n", dev, rep.SentSince.Format(time.DateTime))
+	st := c.outStyles()
+	c.printf("%s\n", st.head(fmt.Sprintf("Envelopes with device %s per UTC day; this device's records are complete from %s:", dev, rep.SentSince.Format(time.DateTime))))
 	if len(rep.Days) == 0 {
-		c.printf("  none\n")
+		c.printf("  %s\n", st.dim("none"))
 	}
 	for _, d := range rep.Days {
 		note := ""
 		if d.Incomplete {
-			note = "  incomplete"
+			note = "  " + st.style(roleWarn, "incomplete")
 		}
 		c.printf("  %s  signed to it %d  accepted from it %d%s\n", d.Day.Format(time.DateOnly), d.SignedTo, d.AcceptedFrom, note)
 	}
@@ -329,29 +334,31 @@ func (c *CLI) compareActivity(ctx context.Context, id string) error {
 	}
 	c.printf("Compared the envelopes sent from %s to %s with the block device %s printed at %s.\n",
 		cmp.From.Format(time.DateTime), cmp.To.Format(time.DateTime), dev, block.AsOf.Format(time.DateTime))
-	c.printf("%s\n", daemon.CopyBlockNote)
+	st := c.outStyles()
+	c.printf("%s\n", st.warn(daemon.CopyBlockNote))
 	c.printf("%d envelopes match.\n", cmp.Matched)
-	c.printEntries(cmp.OwnKeyMisused, fmt.Sprintf("Device %s's block lists envelopes as accepted from this device that this device never signed (or signed differently); "+
+	c.printEntries(cmp.OwnKeyMisused, roleBad, fmt.Sprintf("Device %s's block lists envelopes as accepted from this device that this device never signed (or signed differently); "+
 		"if the block came unaltered from device %s, this device's key signed envelopes this device did not send.", dev, dev))
-	c.printEntries(cmp.PeerKeyMisused, fmt.Sprintf("This device accepted envelopes from device %s that its block does not list as signed, or lists with other content: "+
+	c.printEntries(cmp.PeerKeyMisused, roleBad, fmt.Sprintf("This device accepted envelopes from device %s that its block does not list as signed, or lists with other content: "+
 		"the key of device %s is in other hands.", dev, dev))
-	c.printEntries(cmp.NotAcceptedThere, fmt.Sprintf("Envelopes this device signed that device %s has not accepted: dropped, or not delivered yet. "+
+	c.printEntries(cmp.NotAcceptedThere, roleWarn, fmt.Sprintf("Envelopes this device signed that device %s has not accepted: dropped, or not delivered yet. "+
 		"This says nothing about either key.", dev))
-	c.printEntries(cmp.NotAcceptedHere, fmt.Sprintf("Envelopes device %s signed that this device has not accepted: dropped, or not delivered yet. "+
+	c.printEntries(cmp.NotAcceptedHere, roleWarn, fmt.Sprintf("Envelopes device %s signed that this device has not accepted: dropped, or not delivered yet. "+
 		"This says nothing about either key.", dev))
-	c.printEntries(cmp.Unjudged, "Entries outside the compared range, with no verdict:")
+	c.printEntries(cmp.Unjudged, roleHead, "Entries outside the compared range, with no verdict:")
 	if len(cmp.OwnKeyMisused)+len(cmp.PeerKeyMisused) > 0 {
 		return errors.New("the comparison shows a key signing envelopes its device did not send")
 	}
-	c.printf("No sign of a misused key in the compared range.\n")
+	c.printf("%s\n", st.ok("No sign of a misused key in the compared range."))
 	return nil
 }
 
-func (c *CLI) printEntries(es []daemon.ActivityEntry, title string) {
+// printEntries lists es under title, which r styles.
+func (c *CLI) printEntries(es []daemon.ActivityEntry, r role, title string) {
 	if len(es) == 0 {
 		return
 	}
-	c.printf("%s\n", title)
+	c.printf("%s\n", c.outStyles().line(r, title))
 	for _, e := range es {
 		c.printf("  %s %s %s %s %s\n", escape(e.Dir), e.SentAt.Format(time.RFC3339), escape(e.Lane), escape(e.Form), escape(e.ID))
 	}

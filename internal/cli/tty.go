@@ -107,17 +107,26 @@ func readLineCtx(ctx context.Context, r *bufio.Reader) (string, error) {
 	}
 }
 
-// terminal opens the controlling terminal, or refuses without one.
+// terminal opens the controlling terminal, or refuses without one. Its
+// styles are decided apart from standard output's and error's.
 func (c *CLI) terminal() (terminal, error) {
 	if c.Terminal == nil {
 		return nil, errNoTerminal
 	}
-	return c.Terminal()
+	t, err := c.Terminal()
+	if err != nil {
+		return nil, err
+	}
+	var w io.Writer
+	if tt, ok := t.(*tty); ok {
+		w = tt.f
+	}
+	return styledTerm{terminal: t, st: detectStyles(w, c.Getenv)}, nil
 }
 
 // confirmOn asks question on t and reports whether the answer is y.
 func confirmOn(ctx context.Context, t terminal, question string) (bool, error) {
-	t.Printf("%s [y/N] ", question)
+	t.Printf("%s [y/N] ", termStyles(t).ask(question))
 	answer, err := t.ReadLine(ctx)
 	if err != nil {
 		return false, err
