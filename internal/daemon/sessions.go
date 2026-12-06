@@ -699,6 +699,7 @@ func (d *daemon) peers(ctx context.Context) ([]Peer, error) {
 		d.warn(warnSessionsInval, "relay", fmt.Sprintf("%d invalid session records from the relay were ignored", n))
 	}
 	st := d.chain.State()
+	devices := st.Devices()
 	out := make([]Peer, 0, len(list))
 	for _, s := range list {
 		p := Peer{ID: s.ID, Name: s.Name, DeviceID: s.DeviceID, Harness: s.Harness, Status: s.Status, Self: s.DeviceID == d.self}
@@ -706,7 +707,7 @@ func (d *daemon) peers(ctx context.Context) ([]Peer, error) {
 			p.Machine = e.Name
 			// A name outside its device's prefix could pass for another
 			// machine's session, so it is shown by the session ID instead.
-			if p.Name != p.Machine && !strings.HasPrefix(p.Name, p.Machine+"/") {
+			if !ownsName(p.Machine, p.Name, devices) {
 				p.Name = p.Machine + "/" + p.ID[:8]
 			}
 		}
@@ -716,6 +717,26 @@ func (d *daemon) peers(ctx context.Context) ([]Peer, error) {
 	d.peerCache, d.peersAt = out, d.now()
 	d.mu.Unlock()
 	return append([]Peer(nil), out...), nil
+}
+
+// ownsName reports whether name is in machine's prefix and not in the
+// prefix of a device with a longer name. Device names may contain "/", so
+// "laptop/work/s1" belongs to "laptop/work", not to "laptop".
+func ownsName(machine, name string, devices []chain.Entry) bool {
+	if !inPrefix(name, machine) {
+		return false
+	}
+	for _, e := range devices {
+		if e.Kind == chain.KindDevice && len(e.Name) > len(machine) && inPrefix(name, e.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+// inPrefix reports whether name equals device or starts with device + "/".
+func inPrefix(name, device string) bool {
+	return name == device || strings.HasPrefix(name, device+"/")
 }
 
 // activePeers lists the sessions of devices active in the verified chain.

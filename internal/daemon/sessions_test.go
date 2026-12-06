@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -135,6 +136,43 @@ func TestNameLookupIgnoresForeignPrefix(t *testing.T) {
 		t.Fatal("the squatting session got the message")
 	}
 	send(t, a, sa.ID, sb.ID, "by id still works")
+}
+
+func TestNameLookupIgnoresLongerDevicePrefix(t *testing.T) {
+	tn := newNet(t, "laptop", "laptop/work")
+	l, w := tn.nodes[0], tn.nodes[1]
+	sl, sw := l.register("/w"), w.register("/w")
+	// laptop/work equals the longer device's name; laptop/other is laptop's own.
+	le, lo := l.register("/work"), l.register("/other")
+	if got, err := l.d.rename(bg, RenameReq{Session: sl.ID, Name: "work/s1"}); err != nil || got.Name != "laptop/work/s1" {
+		t.Fatalf("rename: %+v %v", got, err)
+	}
+	w.d.dropPeers()
+	list, err := w.d.activePeers(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{sl.ID: "laptop/" + sl.ID[:8], le.ID: "laptop/" + le.ID[:8], lo.ID: "laptop/other"} {
+		if i := slices.IndexFunc(list, func(p Peer) bool { return p.ID == id }); i < 0 || list[i].Name != want {
+			t.Fatalf("laptop's session %s not listed as %q: %+v", id, want, list)
+		}
+	}
+	if err := sendErr(t, w, sw.ID, "laptop/work", "x"); !strings.Contains(err.Error(), "no session") {
+		t.Fatalf("laptop's laptop/work session matched: %v", err)
+	}
+	if err := sendErr(t, w, sw.ID, "laptop/work/s1", "x"); !strings.Contains(err.Error(), "no session") {
+		t.Fatalf("laptop's session matched: %v", err)
+	}
+	ws := w.register("/s1")
+	if ws.Name != "laptop/work/s1" {
+		t.Fatalf("name %q", ws.Name)
+	}
+	w.d.dropPeers()
+	send(t, w, sw.ID, "laptop/work/s1", "to the real one")
+	eventually(t, "delivery to laptop/work's session", func() bool { return w.unread(ws.ID) == 1 })
+	if l.unread(sl.ID) != 0 {
+		t.Fatal("laptop's session got the message")
+	}
 }
 
 func TestNameLookupSkipsOffline(t *testing.T) {
