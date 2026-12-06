@@ -147,6 +147,7 @@ type harness struct {
 	bins       map[string]bool
 	rec        *recorder
 	onShutdown func()
+	spin       bool // standard output shows spinners, as on a styled terminal
 }
 
 // proc is a process of a test's process table.
@@ -317,6 +318,9 @@ func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (
 	if h.rec != nil {
 		c.RunCommand = h.rec.run
 		c.CommandOutput = h.rec.output
+	}
+	if h.spin {
+		c.outSpin = &h.spin
 	}
 	code := c.Run(ctx, args)
 	return code, out.String()
