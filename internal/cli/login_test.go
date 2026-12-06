@@ -460,3 +460,64 @@ func TestLoginNotInvited(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginShowsWaits(t *testing.T) {
+	const github = "enter the code WDJB-MJHT\nWaiting for you to enter the code on GitHub.\nLogged in with GitHub.\n"
+	t.Run("first device", func(t *testing.T) {
+		h := newHarness(t, newCLIRelay(t))
+		code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
+		if code != 0 || !strings.Contains(out, github) {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+	})
+	join := func(t *testing.T, spin bool) string {
+		t.Helper()
+		r := newCLIRelay(t)
+		first := newSigner(t)
+		r.seed(first)
+		h := newHarness(t, r)
+		if h.spin = spin; spin {
+			h.env["CLICOLOR_FORCE"] = "1"
+		}
+		in := joinerInput(r, first, func(sas string) (string, string) { return sas + "\n", sas })
+		code, out := h.run(in, "login", "--name", "laptop")
+		if code != 0 || !h.pinned() {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		return out
+	}
+	t.Run("joining device", func(t *testing.T) {
+		out := join(t, false)
+		for _, want := range []string{github,
+			"\nWaiting for another device to approve this one.\nAnother device is approving this one.\n" + codePrompt +
+				"Waiting for the approving device to confirm.\nThis device is set up as \"laptop\".\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("no %q:\n%s", want, out)
+			}
+		}
+	})
+	t.Run("spinner", func(t *testing.T) {
+		out := join(t, true)
+		// Every spinner is erased before the next output.
+		const erase = "\r\x1b[2K"
+		got := spinLine.ReplaceAllString(out, "")
+		for _, want := range []string{
+			"\x1b[1mWDJB-MJHT\x1b[m\n" + erase + "\x1b[32m✓ Logged in with GitHub.\x1b[m\n",
+			"\n" + erase + "\x1b[32m✓ Another device is approving this one.\x1b[m\n",
+			"\x1b[1m" + codePrompt + "\x1b[m" + erase + "\x1b[32m✓ This device is set up as",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("no %q:\n%q", want, got)
+			}
+		}
+		if n := strings.Count(got, "\r"); n != 3 || strings.Contains(got, "Waiting") {
+			t.Errorf("%d carriage returns:\n%q", n, got)
+		}
+		for _, text := range []string{"Waiting for you to enter the code on GitHub", "Waiting for another device to approve this one",
+			"Waiting for the approving device to confirm"} {
+			if !strings.Contains(out, "\x1b[2m"+text+"\x1b[m") {
+				t.Errorf("no spinner for %q", text)
+			}
+		}
+	})
+}

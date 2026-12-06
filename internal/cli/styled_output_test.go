@@ -217,6 +217,7 @@ func TestStyledLoginGitHubTerms(t *testing.T) {
 	checkHas(t, "login", styled,
 		"enter the code \x1b[1mWDJB-MJHT\x1b[m",
 		"open \x1b[4;4mh\x1b[m",
+		"\x1b[m\n\x1b[2mWaiting for you to enter the code on GitHub.\x1b[m\n\x1b[32m✓ Logged in with GitHub.\x1b[m\n",
 		"\x1b[32m✓ You agreed to the beta terms, version beta-1: ",
 		"\x1b[32m✓ This device is set up as \"laptop\".\x1b[m")
 	checkHas(t, "terminal", termStyled,

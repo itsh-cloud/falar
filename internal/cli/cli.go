@@ -111,6 +111,8 @@ type CLI struct {
 
 	in           *bufio.Reader
 	outSt, errSt *styles
+	// outSpin is whether waits show a spinner, decided on first use.
+	outSpin *bool
 }
 
 // usageError ends the command with exit code 2.

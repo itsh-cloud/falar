@@ -554,11 +554,20 @@ func (l *loginRun) githubLogin(ctx context.Context, rc *relay.Client, cfg api.Co
 		}
 		st := l.c.outStyles()
 		l.c.printf("To log in with GitHub, open %s and enter the code %s\n", st.link(escape(da.VerificationURI)), st.hi(escape(da.UserCode)))
+		p := l.c.waiting("Waiting for you to enter the code on GitHub")
 		tok, err := oc.DeviceAccessToken(octx, da)
 		if err != nil {
+			p.end("")
 			return api.LoginResult{}, fmt.Errorf("GitHub login: %w", err)
 		}
-		return rc.LoginGitHub(ctx, api.GitHubLogin{GitHubToken: tok.AccessToken, Device: l.hello(api.GitHubCredential(tok.AccessToken)), Terms: terms})
+		p.set("Logging in")
+		res, err := rc.LoginGitHub(ctx, api.GitHubLogin{GitHubToken: tok.AccessToken, Device: l.hello(api.GitHubCredential(tok.AccessToken)), Terms: terms})
+		if err != nil {
+			p.end("")
+			return res, err
+		}
+		p.end("Logged in with GitHub.")
+		return res, nil
 	}
 	return l.loginWithTerms(ctx, cfg, l.account == "", login)
 }
@@ -834,10 +843,13 @@ func (l *loginRun) ownGenesis() (bool, error) {
 }
 
 func (l *loginRun) pair(ctx context.Context, jn *pairing.Joiner, created api.PairingCreated) error {
+	p := l.c.waiting("Waiting for another device to approve this one")
 	offered, err := l.waitPairing(ctx, created, api.PairingOffered)
 	if err != nil {
+		p.end("")
 		return err
 	}
+	p.end("Another device is approving this one.")
 	reveal, err := jn.Reveal(*offered.Offer)
 	if err != nil {
 		return fmt.Errorf("the approving device's offer is invalid: %w", err)
@@ -855,8 +867,9 @@ func (l *loginRun) pair(ctx context.Context, jn *pairing.Joiner, created api.Pai
 	if err := jn.Confirm(code); err != nil {
 		return errors.New("the code does not match the approving device's code; the pairing was aborted")
 	}
-	l.c.printf("%s\n", l.c.outStyles().dim("Waiting for the approving device to confirm."))
+	p = l.c.waiting("Waiting for the approving device to confirm")
 	granted, err := l.waitPairing(ctx, created, api.PairingGranted)
+	p.end("")
 	if err != nil {
 		return err
 	}
