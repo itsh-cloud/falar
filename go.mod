@@ -7,7 +7,7 @@ toolchain go1.27.4
 require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.50.0
