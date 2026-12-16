@@ -238,7 +238,7 @@ func linkable(s store.Session, live []store.Session) error {
 	}
 	for _, o := range live {
 		if o.ID != s.ID && o.Name == s.Name {
-			return userErr(http.StatusConflict, "several live sessions are named %s; rename one of them first", s.Name)
+			return userErr(http.StatusConflict, "another live session is also named %s, and a link goes by the session name; rename one of them first", s.Name)
 		}
 	}
 	return nil

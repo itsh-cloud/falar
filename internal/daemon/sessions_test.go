@@ -636,10 +636,74 @@ func TestLinkNameReserved(t *testing.T) {
 	if _, err := a.d.rename(bg, RenameReq{Session: s3.ID, Name: "proj"}); userText(err) != "the name alpha/proj belongs to a falar link" {
 		t.Fatalf("rename onto a linked name: %v", err)
 	}
-	// An unlinked shared name stays shared.
-	other := mkdir(t, "other")
-	if x, y := a.register(other), a.register(other); x.Name != y.Name {
-		t.Fatalf("unlinked names %q %q", x.Name, y.Name)
+}
+
+// sameName gives the live session id a name another live session holds,
+// as sessions started before names were numbered can have.
+func sameName(t *testing.T, n *node, id, name string) {
+	t.Helper()
+	s, _, err := n.d.store.Session(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Name = name
+	if err := n.d.store.UpsertSession(s); err != nil {
+		t.Fatal(err)
+	}
+	n.d.push(bg, s)
+}
+
+func TestDuplicateNamesNumbered(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	dir := mkdir(t, "proj")
+	s1, s2, s3 := a.register(dir), a.register(dir), a.register(dir)
+	if s1.Name != "alpha/proj" || s2.Name != "alpha/proj-2" || s3.Name != "alpha/proj-3" {
+		t.Fatalf("names %q %q %q", s1.Name, s2.Name, s3.Name)
+	}
+	if rs, _ := tn.relay.session(s2.ID); rs.Name != "alpha/proj-2" {
+		t.Fatalf("relay name %q", rs.Name)
+	}
+	if o := a.register(mkdir(t, "other", "proj")); o.Name != "alpha/proj-4" {
+		t.Fatalf("same base name, other directory: %q", o.Name)
+	}
+	if err := a.d.store.EndSession(s1.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if s := a.register(dir); s.Name != "alpha/proj" {
+		t.Fatalf("after the holder ended: %q", s.Name)
+	}
+
+	if _, err := a.d.rename(bg, RenameReq{Session: s3.ID, Name: "proj-2"}); userText(err) != "another live session on this device is named alpha/proj-2" {
+		t.Fatalf("rename onto a held name: %v", err)
+	}
+	if got, err := a.d.rename(bg, RenameReq{Session: s3.ID, Name: "proj-3"}); err != nil || got.Name != "alpha/proj-3" {
+		t.Fatalf("rename onto its own name: %+v %v", got, err)
+	}
+	if _, err := a.d.rename(bg, RenameReq{Session: s2.ID, Name: "reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.d.rename(bg, RenameReq{Session: s3.ID, Name: "proj-2"}); err != nil || got.Name != "alpha/proj-2" {
+		t.Fatalf("rename onto a freed name: %+v %v", got, err)
+	}
+
+	// A revived session whose name another live session took meanwhile.
+	rev := mkdir(t, "rev")
+	hid := randomHex(8)
+	pid := int(30000 + nextHookPID.Add(1))
+	start := claudeStart(pid, hid, "startup")
+	start.Workdir = rev
+	old := a.hook(start)
+	end := claudeEnd(pid, hid, "other")
+	end.Workdir = rev
+	a.hook(end)
+	if taker := a.register(rev); taker.Name != old.Name {
+		t.Fatalf("taker %q", taker.Name)
+	}
+	resume := claudeStart(pid+1, hid, "resume")
+	resume.Workdir = rev
+	if got := a.hook(resume); got.ID != old.ID || got.Name != old.Name+"-2" {
+		t.Fatalf("revived: %+v", got)
 	}
 }
 

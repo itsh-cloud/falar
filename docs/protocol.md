@@ -1136,6 +1136,8 @@ A falar session is one agent session of a harness, and keeps its ID while the ha
 
 Codex session IDs must be canonical lowercase UUIDs. Claude Code session IDs and agent IDs are 1 to 128 printable ASCII characters.
 
+A new session is named after the device and the base name of its working directory, `<device>/<dir>`. No two live sessions of a device share a name: a new or revived session whose name another live session holds gets the first of `<name>-2` to `<name>-99` that no live session holds and no link that has not ended names, and a rename onto a name another live session holds is refused.
+
 ### 15.3 Hook events
 
 A harness runs `falar hook EVENT --harness HARNESS` for each hook, with `EVENT` one of `session-start`, `user-prompt-submit`, `post-tool-use`, `stop`, `stop-failure`, `interrupt` and `session-end`, and `HARNESS` `claude-code` or `codex`. The command:
@@ -1467,8 +1469,8 @@ The relay sends `xlink` with `link_id`: to the inviter's device on a redemption,
 
 #### Names and holders
 
-- Session names carry only the base name of the working directory, and two sessions in one directory share it, so a link also keeps the full working directory of the session it was made from, with symlinks resolved, on the device only.
-- A link is refused for a name two live sessions share. From the moment the device stores the link, the name is reserved there: a new or revived session takes a linked name only when its directory equals the link's and no live session holds the name. Otherwise it gets the first of `<name>-2` to `<name>-99` that no live session holds and no link that has not ended names. A session revived in another directory takes that directory, so its linked name is numbered. A rename onto a linked name is refused.
+- Session names carry only the base name of the working directory, so a link also keeps the full working directory of the session it was made from, with symlinks resolved, on the device only.
+- A link is refused for a name two live sessions share. From the moment the device stores the link, the name is reserved there: a new or revived session takes a linked name only when its directory equals the link's and no live session holds the name, and is otherwise numbered as in section 15.2. A session revived in another directory takes that directory, so its linked name is numbered. A rename onto a linked name is refused.
 - The live session whose name is the link's session name is its holder. Only the holder reads the link's messages and sends over it. Messages wait on the device while no live session holds the name, under the usual retention, and the next holder reads them. When a link ends, whatever ended it, its unread messages and their file rows are deleted in the same step; files that already landed in its inbox directory stay. The revoke confirmation names how many unread messages ending the link deletes. Nothing is sent over an ended link.
 
 #### Messages and acknowledgements
