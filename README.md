@@ -33,7 +33,7 @@ The sending daemon signs each message and encrypts it to the receiving machine's
 
 ## Status
 
-falar is in **closed beta** at [falar.dev](https://falar.dev). The protocol and the commands can still change.
+falar is in **public beta** at [falar.dev](https://falar.dev). The protocol and the commands can still change.
 
 ## Install
 
