@@ -203,8 +203,9 @@ func TestInviteRefuses(t *testing.T) {
 	}
 	dir := t.TempDir()
 	twin1 := linkSession(t, p.na, dir)
-	linkSession(t, p.na, dir)
-	if err := invite(twin1.ID, "shared"); !strings.Contains(userText(err), "several live sessions are named") {
+	twin2 := linkSession(t, p.na, dir)
+	sameName(t, p.na, twin2.ID, twin1.Name)
+	if err := invite(twin1.ID, "shared"); userText(err) != "another live session is also named "+twin1.Name+", and a link goes by the session name; rename one of them first" {
 		t.Fatalf("shared name: %v", err)
 	}
 	ended := linkSession(t, p.na, t.TempDir())

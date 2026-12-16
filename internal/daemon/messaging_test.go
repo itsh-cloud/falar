@@ -132,6 +132,8 @@ func TestAmbiguousNameRefused(t *testing.T) {
 	tn := newNet(t, "alpha", "beta")
 	a, b := tn.nodes[0], tn.nodes[1]
 	sa, b1, b2 := a.register("/w"), b.register("/same"), b.register("/same")
+	sameName(t, b, b2.ID, b1.Name)
+	a.d.dropPeers()
 	err := sendErr(t, a, sa.ID, "beta/same", "x")
 	if !strings.Contains(err.Error(), b1.ID) || !strings.Contains(err.Error(), b2.ID) {
 		t.Fatalf("error %q does not name both candidates", err)
