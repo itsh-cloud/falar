@@ -550,6 +550,20 @@ func TestLoginNotInvited(t *testing.T) {
 	}
 }
 
+func TestLoginEmailRequired(t *testing.T) {
+	r := newCLIRelay(t)
+	r.refuse = api.CodeEmailRequired
+	h := newHarness(t, r)
+	code, out := h.login(false)
+	want := "falar: GitHub reports no verified primary email address for this account. Verify one at GitHub, or log in with an email code.\n"
+	if code != 1 || !strings.HasSuffix(out, want) {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(h.dirs.CredentialsFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("credentials file: %v", err)
+	}
+}
+
 func TestLoginShowsWaits(t *testing.T) {
 	const github = "enter the code WDJB-MJHT\nWaiting for you to enter the code on GitHub.\nLogged in with GitHub.\n"
 	t.Run("first device", func(t *testing.T) {
