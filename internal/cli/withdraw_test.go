@@ -62,8 +62,10 @@ const (
 		"  Your contract ends when the relay receives your statement, and falar stops\n" +
 		"  working on all your devices at once.\n" +
 		"  Your account and its data (devices, device chain, sessions, queued messages,\n" +
-		"  files and links) are deleted 72 hours after receipt. The receipt names the time.\n" +
-		"  Until then you can stop the deletion by logging in again with \"falar login\".\n" +
+		"  files and links) are deleted 72 hours after receipt at the earliest. The relay\n" +
+		"  can postpone this, to 14 days after receipt at most. The receipt names both\n" +
+		"  times and the reasons.\n" +
+		"  Until the deletion you can stop it by logging in again with \"falar login\".\n" +
 		"  That is a new contract: you accept the beta limits and agree to the terms again.\n" +
 		"  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
@@ -94,9 +96,10 @@ func TestWithdraw(t *testing.T) {
 			"Confirm withdrawal [y/N] " +
 			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). The receipt goes to ada@example.org.\n" +
 			"falar has stopped working on all your devices.\n" +
-			"Your account and its data will be deleted after 2026-12-23T08:30:00Z (UTC).\n" +
+			"Your account and its data will be deleted after 2026-12-23T08:30:00Z (UTC), never earlier.\n" +
 			"To stop the deletion, log in again before then: falar login\n" +
 			"  (a new contract: you accept the beta limits and agree to the terms again)\n" +
+			"The relay can postpone the deletion, to 14 days after receipt at most; the receipt names the reasons.\n" +
 			"Until then, keep falar's data directory if you might log in again; it holds this device's keys:\n" +
 			"  " + h.dirs.Data + "\n" +
 			"After that time you can remove falar from this machine: \"falar setup --remove\", then delete the data directory.\n"
