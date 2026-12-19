@@ -283,6 +283,21 @@ func (c *Client) EmailFinish(ctx context.Context, in api.EmailFinish) (api.Login
 	return out, err
 }
 
+// Account reads the caller's account: its ID and stored email address.
+func (c *Client) Account(ctx context.Context) (api.Account, error) {
+	var out api.Account
+	err := c.get(ctx, api.PathAccount, nil, api.MaxSmallBody, &out)
+	return out, err
+}
+
+// Withdraw sends the account's withdrawal from its contract; the relay
+// deletes the account.
+func (c *Client) Withdraw(ctx context.Context, in api.Withdraw) (api.Withdrawn, error) {
+	var out api.Withdrawn
+	err := c.post(ctx, api.PathWithdraw, in, api.MaxSmallBody, &out)
+	return out, err
+}
+
 func (c *Client) Chain(ctx context.Context, from uint64) (api.ChainPage, error) {
 	var out api.ChainPage
 	err := c.get(ctx, api.PathChain, url.Values{api.QueryFrom: {strconv.FormatUint(from, 10)}}, api.MaxChainPage, &out)

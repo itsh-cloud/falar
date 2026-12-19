@@ -589,6 +589,10 @@ func (sv *server) handler(admin bool) http.Handler {
 		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepAccept, routeLink(sv, (*daemon).acceptLink))
 		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepScope, routeLink(sv, (*daemon).scopeLink))
 		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepRevoke, routeID(sv, (*daemon).revokeLink))
+		mux.HandleFunc("GET "+PathAccount, route(sv, func(d *daemon, ctx context.Context, _ struct{}) (api.Account, error) {
+			return d.accountInfo(ctx)
+		}))
+		mux.HandleFunc("POST "+PathWithdraw, route(sv, (*daemon).withdraw))
 		mux.HandleFunc("POST /devices/{id}/revoke", routeID(sv, func(d *daemon, ctx context.Context, id string) (Revoked, error) {
 			dev, err := devicekey.ParseID(id)
 			if err != nil {

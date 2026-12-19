@@ -331,3 +331,15 @@ func (c *Client) LinkScope(ctx context.Context, link string, s daemon.LinkScope)
 func (c *Client) LinkRevoke(ctx context.Context, link string) (daemon.LinkInfo, error) {
 	return call[daemon.LinkInfo](ctx, c, http.MethodPost, daemon.LinkPath(link, daemon.LinkStepRevoke), nil)
 }
+
+// Account reads the account's ID and stored email address on the admin
+// socket.
+func (c *Client) Account(ctx context.Context) (api.Account, error) {
+	return call[api.Account](ctx, c, http.MethodGet, daemon.PathAccount, nil)
+}
+
+// Withdraw sends the account's withdrawal from its contract on the admin
+// socket.
+func (c *Client) Withdraw(ctx context.Context, w api.Withdraw) (api.Withdrawn, error) {
+	return call[api.Withdrawn](ctx, c, http.MethodPost, daemon.PathWithdraw, w)
+}

@@ -93,6 +93,11 @@ type fakeRelay struct {
 	getKeyHook   func(devicekey.EncHash) (devicekey.EncPublic, *sendAnswer)
 	blobs        *fakeBlobs
 	xl           *fakeLinks // shared by the relays of linked test accounts
+
+	email        string         // the account's stored address
+	withdrawals  []api.Withdraw // withdrawals received, in order
+	withdrawCode string         // an error code every withdrawal answers
+	withdrawn    *api.Withdrawn // replaces the answer to a withdrawal
 }
 
 type uploadedKey struct {
@@ -130,6 +135,8 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 	mux.HandleFunc("POST "+api.PathBlobs, f.auth(f.blobs.put))
 	mux.HandleFunc("GET "+api.PathBlobs+"/{id}", f.auth(f.blobs.get))
 	mux.HandleFunc("DELETE "+api.PathBlobs+"/{id}", f.auth(f.blobs.del))
+	mux.HandleFunc("GET "+api.PathAccount, f.auth(f.getAccount))
+	mux.HandleFunc("POST "+api.PathWithdraw, f.auth(f.postWithdraw))
 	f.linkRoutes(mux)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
