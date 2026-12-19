@@ -56,17 +56,14 @@ func withdrawHarness(t *testing.T, email string) *harness {
 	return h
 }
 
-func withdrawEffectsText() string {
-	return "When you confirm:\n" +
+const (
+	withdrawEffectsText = "When you confirm:\n" +
 		"  The relay records your statement and mails you a receipt with its date and time.\n" +
 		"  Your account is deleted at once and cannot be restored: devices, device chain,\n" +
 		"  sessions, queued messages, files and links. falar stops working on all your devices.\n" +
 		"  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
 		"  your contract with immediate effect in the same way.\n\n"
-}
-
-const (
 	withdrawHead = "Withdraw from contract (Vertrag widerrufen)\n\n" +
 		"You are about to withdraw from your contract for the falar beta.\n" +
 		"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n"
@@ -89,7 +86,7 @@ func TestWithdraw(t *testing.T) {
 			"  Name:      Ada Lovelace\n" +
 			"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n" +
 			"  Receipt:   by email to ada@example.org\n\n" +
-			withdrawEffectsText() +
+			withdrawEffectsText +
 			"Confirm withdrawal [y/N] " +
 			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). A receipt is on its way to ada@example.org.\n" +
 			"Your account is being deleted. To remove falar from this machine: falar setup --remove\n" +
@@ -116,7 +113,7 @@ func TestWithdraw(t *testing.T) {
 			"  Name:      not given\n" +
 			"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n" +
 			"  Receipt:   by email to me@example.org\n\n" +
-			withdrawEffectsText() +
+			withdrawEffectsText +
 			"Confirm withdrawal [y/N] " +
 			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). A receipt is on its way to me@example.org.\n"
 		if got := h.term.output(); !strings.HasPrefix(got, want) {

@@ -79,9 +79,11 @@ func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, e
 	if err := t.Flush(); err != nil {
 		return false, err
 	}
-	if ok, err := confirmOn(ctx, t, "Do you accept these beta limits?"); err != nil {
+	accepted, err := confirmOn(ctx, t, "Do you accept these beta limits?")
+	if err != nil {
 		return false, err
-	} else if !ok {
+	}
+	if !accepted {
 		t.Printf("%s\n", st.warn(limitsDeclined))
 		return false, errShown
 	}
