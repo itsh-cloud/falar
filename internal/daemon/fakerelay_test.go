@@ -99,6 +99,7 @@ type fakeRelay struct {
 	withdrawCode string         // an error code every withdrawal answers
 	withdrawn    *api.Withdrawn // replaces the answer to a withdrawal
 	withdrawDrop bool           // a withdrawal is received, then its connection dropped
+	final        bool           // no login can cancel the account's next withdrawal
 }
 
 type uploadedKey struct {
