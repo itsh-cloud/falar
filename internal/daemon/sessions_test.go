@@ -633,8 +633,55 @@ func TestLinkNameReserved(t *testing.T) {
 	if s3.Name != "alpha/proj-3" {
 		t.Fatalf("third session %q", s3.Name)
 	}
-	if _, err := a.d.rename(bg, RenameReq{Session: s3.ID, Name: "proj"}); userText(err) != "the name alpha/proj belongs to a falar link" {
-		t.Fatalf("rename onto a linked name: %v", err)
+	if _, err := a.d.rename(bg, RenameReq{Session: s3.ID, Name: "proj"}); userText(err) != "another live session on this device is named alpha/proj" {
+		t.Fatalf("rename onto a linked name its holder holds: %v", err)
+	}
+	other := a.register(mkdir(t, "other"))
+	if _, err := a.d.rename(bg, RenameReq{Session: other.ID, Name: "proj"}); userText(err) != "the name alpha/proj belongs to a falar link" {
+		t.Fatalf("rename onto a linked name from another directory: %v", err)
+	}
+}
+
+// A link made from a numbered name stays reachable: after its holder ends,
+// a new session in the link's directory takes that name, and a session
+// there can be renamed onto it.
+func TestLinkedNumberedNameTaken(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	dir := mkdir(t, "proj")
+	s1, s2 := a.register(dir), a.register(dir)
+	if s1.Name != "alpha/proj" || s2.Name != "alpha/proj-2" {
+		t.Fatalf("names %q %q", s1.Name, s2.Name)
+	}
+	link := putTestLink(t, a, "to beta", s2.Name, resolveDir(dir), false)
+	if err := a.d.store.EndSession(s2.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.store.EndSession(s1.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	linkIn(t, a, link, 1, "waited")
+	s3 := a.register(dir)
+	if s3.Name != "alpha/proj-2" {
+		t.Fatalf("next session from the link's directory: %q", s3.Name)
+	}
+	if ms := readLink(t, a, s3); len(ms) != 1 || ms[0].Text != "waited" {
+		t.Fatalf("holder read: %+v", ms)
+	}
+	if s4 := a.register(dir); s4.Name != "alpha/proj" {
+		t.Fatalf("the session after it: %q", s4.Name)
+	}
+
+	s5 := a.register(dir)
+	if err := a.d.store.EndSession(s3.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	other := a.register(mkdir(t, "other", "proj"))
+	if _, err := a.d.rename(bg, RenameReq{Session: other.ID, Name: "proj-2"}); userText(err) != "the name alpha/proj-2 belongs to a falar link" {
+		t.Fatalf("rename from another directory: %v", err)
+	}
+	if got, err := a.d.rename(bg, RenameReq{Session: s5.ID, Name: "proj-2"}); err != nil || got.Name != "alpha/proj-2" {
+		t.Fatalf("rename in the link's directory: %+v %v", got, err)
 	}
 }
 
