@@ -95,7 +95,7 @@ func (d *daemon) withdraw(ctx context.Context, w api.Withdraw) (api.Withdrawn, e
 		}
 		return api.Withdrawn{}, d.accountFailure("the withdrawal failed", err)
 	}
-	if got.Account != d.account || got.ReceivedAt.IsZero() || !addressShape(got.ReceiptTo) {
+	if got.Account != d.account || got.ReceivedAt.IsZero() || !got.DeleteAt.After(got.ReceivedAt) || !addressShape(got.ReceiptTo) {
 		return api.Withdrawn{}, userErr(http.StatusGatewayTimeout, "the relay's answer was invalid")
 	}
 	d.log.Info("the account withdrew from its contract", "received_at", got.ReceivedAt)

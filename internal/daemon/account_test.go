@@ -39,7 +39,8 @@ func (f *fakeRelay) postWithdraw(w http.ResponseWriter, r *http.Request, _ devic
 		// The withdrawal is received, but its answer is lost.
 		panic(http.ErrAbortHandler)
 	}
-	out := api.Withdrawn{Account: f.account, ReceivedAt: time.Now().UTC(), ReceiptTo: f.email}
+	now := time.Now().UTC()
+	out := api.Withdrawn{Account: f.account, ReceivedAt: now, DeleteAt: now.Add(72 * time.Hour), ReceiptTo: f.email}
 	if f.withdrawn != nil {
 		out = *f.withdrawn
 	}
@@ -149,12 +150,13 @@ func TestWithdrawRouteRelayFailures(t *testing.T) {
 		revoked  bool
 		dropAuth bool
 	}{
-		"rate limited":    {code: api.CodeRateLimited, status: http.StatusBadGateway, text: api.Error{Code: api.CodeRateLimited}.Text()},
-		"bad request":     {code: api.CodeBadRequest, status: http.StatusBadGateway, text: api.Error{Code: api.CodeBadRequest}.Text()},
-		"token refused":   {dropAuth: true, status: http.StatusUnauthorized, text: StateTokenRevoked},
-		"other account":   {answer: &api.Withdrawn{Account: randomHex(16), ReceivedAt: time.Now(), ReceiptTo: "a@example.org"}, status: http.StatusGatewayTimeout, text: "the relay's answer was invalid"},
-		"no receipt time": {answer: &api.Withdrawn{ReceiptTo: "a@example.org"}, status: http.StatusGatewayTimeout, text: "the relay's answer was invalid"},
-		"internal":        {code: api.CodeInternal, status: http.StatusGatewayTimeout, text: api.Error{Code: api.CodeInternal}.Text()},
+		"rate limited":     {code: api.CodeRateLimited, status: http.StatusBadGateway, text: api.Error{Code: api.CodeRateLimited}.Text()},
+		"bad request":      {code: api.CodeBadRequest, status: http.StatusBadGateway, text: api.Error{Code: api.CodeBadRequest}.Text()},
+		"token refused":    {dropAuth: true, status: http.StatusUnauthorized, text: StateTokenRevoked},
+		"other account":    {answer: &api.Withdrawn{Account: randomHex(16), ReceivedAt: time.Now(), DeleteAt: time.Now().Add(time.Hour), ReceiptTo: "a@example.org"}, status: http.StatusGatewayTimeout, text: "the relay's answer was invalid"},
+		"no deletion time": {answer: &api.Withdrawn{ReceivedAt: time.Now(), ReceiptTo: "a@example.org"}, status: http.StatusGatewayTimeout, text: "the relay's answer was invalid"},
+		"no receipt time":  {answer: &api.Withdrawn{ReceiptTo: "a@example.org"}, status: http.StatusGatewayTimeout, text: "the relay's answer was invalid"},
+		"internal":         {code: api.CodeInternal, status: http.StatusGatewayTimeout, text: api.Error{Code: api.CodeInternal}.Text()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tn := newNet(t, "alpha")
