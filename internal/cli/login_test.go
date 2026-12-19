@@ -288,7 +288,7 @@ func TestLoginNewVersionAsksLimits(t *testing.T) {
 
 // A login during a withdrawal's grace period is asked the limits and terms
 // again, since the relay answers terms_required, and says when it cancelled
-// the withdrawal.
+// the deletion.
 func TestLoginCancelsWithdrawal(t *testing.T) {
 	const cancelled = "The deletion that was scheduled after your withdrawal is cancelled. Your account and its data stay. " +
 		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract. " +
