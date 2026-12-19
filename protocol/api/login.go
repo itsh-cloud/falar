@@ -63,8 +63,8 @@ type LoginResult struct {
 	DeviceToken string       `json:"device_token"`
 	HasChain    bool         `json:"has_chain"`
 	ChainSeq    uint64       `json:"chain_seq"`
-	// WithdrawalCancelled reports that this login cancelled a pending
-	// withdrawal of the account.
+	// WithdrawalCancelled reports that this login cancelled the deletion a
+	// withdrawal of the account had scheduled.
 	WithdrawalCancelled bool `json:"withdrawal_cancelled,omitempty"`
 }
 

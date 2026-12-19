@@ -77,12 +77,12 @@ func (d *daemon) accountInfo(ctx context.Context) (api.Account, error) {
 }
 
 // withdraw sends the account's withdrawal. Once the relay received it the
-// account is being deleted, so this device's token is refused from then on
-// and the daemon goes the way of a refused token at once. A failure that is
-// not a relay refusal answers 504: the relay may have received the
-// withdrawal, and falar withdraw must not say that nothing changed. That
-// includes internal, which also stands for an error body that does not
-// decode, such as a proxy's.
+// account is suspended and due for deletion, so this device's token is
+// refused from then on and the daemon goes the way of a refused token at
+// once. A failure that is not a relay refusal answers 504: the relay may
+// have received the withdrawal, and falar withdraw must not say that
+// nothing changed. That includes internal, which also stands for an error
+// body that does not decode, such as a proxy's.
 func (d *daemon) withdraw(ctx context.Context, w api.Withdraw) (api.Withdrawn, error) {
 	if err := CheckWithdraw(w); err != nil {
 		return api.Withdrawn{}, userErr(http.StatusBadRequest, "%s", err.Error())
