@@ -109,19 +109,11 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		return errShown
 	}
 	w, err := a.Withdraw(ctx, req)
-	if err != nil && (notLoggedIn(err) || refused(err)) {
-		return unsent(err)
-	}
 	if err != nil {
-		why := "the falar daemon did not answer"
-		var de *daemonclient.Error
-		switch {
-		case errors.As(err, &de):
-			why = escape(de.Text)
-		case ctx.Err() != nil:
-			why = "interrupted"
+		if notLoggedIn(err) || refused(err) {
+			return unsent(err)
 		}
-		term.Printf("%s\n", st.warn("No answer from the relay ("+strings.TrimSuffix(why, ".")+"). If it received your withdrawal, a receipt is on its way to "+
+		term.Printf("%s\n", st.warn("No answer from the relay ("+strings.TrimSuffix(noAnswerReason(ctx, err), ".")+"). If it received your withdrawal, a receipt is on its way to "+
 			escape(receipt)+" and your account is being deleted; otherwise nothing has changed.\n"+
 			`Run "falar withdraw" again to find out, or write to hello@falar.dev.`))
 		return errShown
@@ -130,6 +122,18 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		"Your account is being deleted. To remove falar from this machine: falar setup --remove")
 	term.Printf("Then delete falar's data directory: %s\n", escape(c.Dirs.Data))
 	return nil
+}
+
+// noAnswerReason is why a withdrawal that left this command got no answer.
+func noAnswerReason(ctx context.Context, err error) string {
+	var de *daemonclient.Error
+	switch {
+	case errors.As(err, &de):
+		return escape(de.Text)
+	case ctx.Err() != nil:
+		return "interrupted"
+	}
+	return "the falar daemon did not answer"
 }
 
 // refused reports whether the daemon answered that the withdrawal was not

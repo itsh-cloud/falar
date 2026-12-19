@@ -254,8 +254,8 @@ func (d *daemon) claimName(name, dir, id string) (string, error) {
 // for the process pid: a live one whose process is gone, else the one that
 // ended last. It starts with an unknown permission mode and no hook seen,
 // keeps its name unless another live session holds it or a link reserves
-// it (claimName), and takes its
-// directory from workdir if it has none. The caller holds sessMu.
+// it (claimName), and takes its directory from workdir if it has none. The
+// caller holds sessMu.
 func (d *daemon) reclaim(harness, hid string, pid int, workdir string) (store.Session, bool, error) {
 	s, ok, err := d.store.LiveSessionByHarnessID(harness, hid)
 	if err != nil {

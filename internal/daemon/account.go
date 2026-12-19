@@ -73,11 +73,11 @@ func (d *daemon) withdraw(ctx context.Context, w api.Withdraw) (api.Withdrawn, e
 		return api.Withdrawn{}, userErr(http.StatusBadRequest, "%s", err.Error())
 	}
 	got, err := d.relay.Withdraw(ctx, w)
-	if code := relay.ErrorCode(err); err != nil && (code == "" || code == api.CodeInternal) {
-		d.log.Warn("no answer to the withdrawal", "err", cutForLog(err.Error()))
-		return api.Withdrawn{}, userErr(http.StatusGatewayTimeout, "%s", noAnswer(err))
-	}
 	if err != nil {
+		if code := relay.ErrorCode(err); code == "" || code == api.CodeInternal {
+			d.log.Warn("no answer to the withdrawal", "err", cutForLog(err.Error()))
+			return api.Withdrawn{}, userErr(http.StatusGatewayTimeout, "%s", noAnswer(err))
+		}
 		return api.Withdrawn{}, d.accountFailure("the withdrawal failed", err)
 	}
 	if got.Account != d.account || got.ReceivedAt.IsZero() || got.ReceiptTo == "" || CheckWithdraw(api.Withdraw{Email: got.ReceiptTo}) != nil {
