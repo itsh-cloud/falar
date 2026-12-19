@@ -34,7 +34,7 @@ var errTokenRefused = userErr(http.StatusUnauthorized, "%s", StateTokenRevoked)
 // receipt.
 func CheckWithdraw(w api.Withdraw) error {
 	if len(w.Name) > api.MaxWithdrawName || !utf8.ValidString(w.Name) || strings.ContainsFunc(w.Name, controlOrFormat) {
-		return fmt.Errorf("the name must be at most %d bytes, without control characters", api.MaxWithdrawName)
+		return fmt.Errorf("the name must be at most %d bytes, without control or format characters", api.MaxWithdrawName)
 	}
 	if w.Email == "" {
 		return nil
