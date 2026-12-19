@@ -24,6 +24,9 @@ var (
 	termsVersion = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
 )
 
+// limitsDeclined answers a no to the beta-limits question.
+const limitsDeclined = `Nothing was created. You can run "falar login" again at any time.`
+
 // The terms text is fetched with a client of its own: the CLI's client
 // follows redirects and waits two minutes. Tests replace both.
 var (
@@ -47,7 +50,7 @@ func checkTermsConfig(cfg api.Config) error {
 		return nil
 	}
 	if !termsVersion.MatchString(cfg.TermsVersion) || !plainHTTPS(cfg.TermsURL) ||
-		!strings.HasSuffix(cfg.TermsURL, "/"+cfg.TermsVersion) || !validTermsBy(cfg.TermsBy) {
+		!strings.HasSuffix(cfg.TermsURL, "/"+cfg.TermsVersion) || !validTermsBy(cfg.TermsBy) || strings.TrimSpace(cfg.BetaLimits) == "" {
 		return errTermsConfig
 	}
 	return nil
@@ -62,15 +65,31 @@ func validTermsBy(s string) bool {
 	return s != "" && len(s) <= maxTermsBy && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
-// askTerms shows the terms of cfg on t and asks whether the user agrees.
-// Only y agrees; the answer t prints their text. Input typed before each
-// question is dropped, so nothing typed ahead answers it.
+// askTerms asks on t whether the user accepts the beta limits of cfg and,
+// after a yes, whether they agree to its terms. The limits question is a
+// separate step with its own answer; a no to it is answered on t and ends
+// the login with errShown. Only y answers yes; the answer t prints the terms.
+// Input typed before each question is dropped, so nothing typed ahead
+// answers it.
 func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, error) {
 	st := termStyles(t)
-	t.Printf("falar is a free, invite-only beta run by %s.\n"+
-		"To continue you need to agree to the beta terms, version %s:\n  %s\n"+
+	for _, line := range strings.Split(strings.TrimSuffix(cfg.BetaLimits, "\n"), "\n") {
+		t.Printf("%s\n", escape(strings.TrimSuffix(line, "\r")))
+	}
+	if err := t.Flush(); err != nil {
+		return false, err
+	}
+	if ok, err := confirmOn(ctx, t, "Do you accept these beta limits?"); err != nil {
+		return false, err
+	} else if !ok {
+		t.Printf("%s\n", st.warn(limitsDeclined))
+		return false, errShown
+	}
+	t.Printf("To continue you need to agree to the beta terms, version %s:\n  %s\n"+
 		"  %s\n"+
-		"Type t to read the terms here.\n", st.hi(escape(cfg.TermsBy)), st.hi(escape(cfg.TermsVersion)), st.link(escape(cfg.TermsURL)),
+		"  Consumers have a 14-day right of withdrawal, explained in § 11. To withdraw online: falar withdraw\n"+
+		"  A copy of the terms is mailed to your account's address.\n"+
+		"Type t to read the terms here.\n", st.hi(escape(cfg.TermsVersion)), st.link(escape(cfg.TermsURL)),
 		st.dim("(German original and English translation; you can save or print them there)"))
 	for {
 		t.Printf("%s [y/N/t] ", st.ask("Do you agree to the beta terms?"))

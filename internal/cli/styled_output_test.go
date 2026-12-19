@@ -64,16 +64,16 @@ func TestStyledOutputEscapesHostileText(t *testing.T) {
 		checkNoRawControls(t, "error", out)
 	}
 
-	// The relay's operator name, on the controlling terminal.
+	// The relay's limits text and terms URL, on the controlling terminal.
 	term := &fakeTerm{}
-	term.answer("n")
-	cfg := api.Config{TermsBy: hostile, TermsVersion: "beta-1", TermsURL: "https://falar.dev/terms/beta-1" + hostile}
+	term.answer("y", "n")
+	cfg := api.Config{TermsBy: "Example Operator", BetaLimits: hostile, TermsVersion: "beta-1", TermsURL: "https://falar.dev/terms/beta-1" + hostile}
 	if _, err := (&CLI{}).askTerms(context.Background(), styledTerm{terminal: term, st: styles{on: true}}, cfg); err != nil {
 		t.Fatal(err)
 	}
 	checkNoRawControls(t, "terms", term.output())
-	if !strings.Contains(term.output(), "\x1b[1m"+want+"\x1b[m") {
-		t.Errorf("terms by not styled:\n%q", term.output())
+	if first, _, _ := strings.Cut(hostile, "\n"); !strings.Contains(term.output(), escape(first)+"\n") {
+		t.Errorf("limits text not escaped:\n%q", term.output())
 	}
 }
 
@@ -199,7 +199,7 @@ func TestStyledLoginGitHubTerms(t *testing.T) {
 	newH := func() *harness {
 		r, _ := termsRelay(t)
 		h := newHarness(t, r)
-		h.term.answer("y")
+		h.term.answer("y", "y")
 		return h
 	}
 	plain, styled, termPlain, termStyled := styledRun(t, newH, nil, "\n", "login", "--name", "laptop")
@@ -221,7 +221,8 @@ func TestStyledLoginGitHubTerms(t *testing.T) {
 		"\x1b[32m✓ You agreed to the beta terms, version beta-1: ",
 		"\x1b[32m✓ This device is set up as \"laptop\".\x1b[m")
 	checkHas(t, "terminal", termStyled,
-		"run by \x1b[1mExample Operator\x1b[m.",
+		"\x1b[36m?\x1b[m \x1b[1mDo you accept these beta limits?\x1b[m [y/N] ",
+		"version \x1b[1mbeta-1\x1b[m:",
 		"\x1b[36m?\x1b[m \x1b[1mDo you agree to the beta terms?\x1b[m [y/N/t] ",
 		"\x1b[33m! Write down the account's recovery string",
 		"\x1b[1mRecovery string:\x1b[m\n╭",
