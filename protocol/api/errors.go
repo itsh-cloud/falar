@@ -18,6 +18,7 @@ const (
 	CodeDeviceNotActive = "device_not_active"
 	CodeNotInvited      = "not_invited"
 	CodeTermsRequired   = "terms_required"
+	CodeEmailRequired   = "email_required"
 	CodeUnavailable     = "unavailable"
 	CodeInternal        = "internal"
 )
@@ -26,7 +27,7 @@ const (
 var Codes = []string{
 	CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeConflict, CodeChainConflict, CodeTooLarge,
 	CodeRateLimited, CodeLimitReached, CodeExpired, CodeInvalidCode, CodeDeviceNotActive, CodeNotInvited, CodeTermsRequired,
-	CodeUnavailable, CodeInternal,
+	CodeEmailRequired, CodeUnavailable, CodeInternal,
 }
 
 // codeInfo is each code's HTTP status and the sentence a client shows for it.
@@ -48,6 +49,7 @@ var codeInfo = map[string]struct {
 	CodeDeviceNotActive: {http.StatusForbidden, "This device is not an active device of the account."},
 	CodeNotInvited:      {http.StatusForbidden, "falar is in a closed beta. Ask for an invite at https://falar.dev."},
 	CodeTermsRequired:   {http.StatusForbidden, "The beta terms need to be accepted first."},
+	CodeEmailRequired:   {http.StatusForbidden, "GitHub reports no verified primary email address for this account. Verify one at GitHub, or log in with an email code."},
 	CodeUnavailable:     {http.StatusServiceUnavailable, "The relay is temporarily unavailable; try again later."},
 	CodeInternal:        {http.StatusInternalServerError, "The relay failed to handle the request."},
 }

@@ -45,6 +45,8 @@ const (
 	PathKeys        = Prefix + "/keys"
 	PathBlobs       = Prefix + "/blobs"
 	PathLinks       = Prefix + "/xlinks"
+	PathAccount     = Prefix + "/account"
+	PathWithdraw    = Prefix + "/account/withdraw"
 )
 
 // Pairing steps, the last segment of a pairing step path.
@@ -109,6 +111,8 @@ func LinkBlobPath(link, blob string) string { return LinkStepPath(link, LinkStep
 // GitHub login is off. A non-empty TermsVersion is the terms version a login
 // must accept; TermsURL is its permanent page, with a plain-text twin at
 // TermsURL + ".txt", and TermsBy names the operator offering them.
+// BetaLimits, sent with every TermsVersion, is the text of the separate
+// question on the beta limits that a login asks before the terms.
 type Config struct {
 	GitHubClientID string `json:"github_client_id"`
 	EmailLogin     bool   `json:"email_login"`
@@ -117,6 +121,7 @@ type Config struct {
 	TermsURL       string `json:"terms_url,omitempty"`
 	TermsBy        string `json:"terms_by,omitempty"`
 	PrivacyURL     string `json:"privacy_url,omitempty"`
+	BetaLimits     string `json:"beta_limits,omitempty"`
 }
 
 // ChainPage answers GET /v1/chain?from=N: the links from seq N on, in
