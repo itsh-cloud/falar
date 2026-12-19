@@ -36,7 +36,8 @@ func (f *fakeAdmin) Withdraw(_ context.Context, w api.Withdraw) (api.Withdrawn, 
 	if to == "" {
 		to = f.account.Email
 	}
-	return api.Withdrawn{Account: f.account.ID, ReceivedAt: withdrawnAt, DeleteAt: withdrawnAt.Add(72 * time.Hour), ReceiptTo: to}, nil
+	return api.Withdrawn{Account: f.account.ID, ReceivedAt: withdrawnAt, DeleteAt: withdrawnAt.Add(72 * time.Hour), ReceiptTo: to,
+		Final: f.account.WithdrawalFinal}, nil
 }
 
 const withdrawAccount = "0123456789abcdef0123456789abcdef"
@@ -75,6 +76,34 @@ const (
 		"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n"
 	withdrawNoChange = "Nothing was sent. Your contract and your account are unchanged.\n"
 )
+
+// An account that cancelled a deletion within the last 30 days is told
+// before the confirmation, and after it, that no login cancels this one.
+func TestWithdrawFinal(t *testing.T) {
+	h := withdrawHarness(t, "ada@example.org")
+	h.admin.account.WithdrawalFinal = true
+	h.term.answer("", "y")
+	if code, out := h.run(nil, "withdraw"); code != 0 || out != "" {
+		t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	effects := strings.Replace(withdrawEffectsText,
+		"  Until the deletion you can stop it by logging in again with \"falar login\".\n"+
+			"  That is a new contract: you accept the beta limits and agree to the terms again.\n",
+		"  This withdrawal cannot be cancelled by logging in again: the account cancelled\n"+
+			"  a deletion within the last 30 days.\n", 1)
+	want := effects +
+		"Confirm withdrawal [y/N] " +
+		"Withdrawal received at 2026-12-20T08:30:00Z (UTC). The receipt goes to ada@example.org.\n" +
+		"falar has stopped working on all your devices.\n" +
+		"Your account and its data will be deleted after 2026-12-23T08:30:00Z (UTC), never earlier.\n" +
+		"This withdrawal cannot be cancelled by logging in again.\n" +
+		"The relay can postpone the deletion, to 14 days after receipt at most; the receipt names the reasons.\n" +
+		"After that time you can remove falar from this machine: \"falar setup --remove\", then delete the data directory:\n" +
+		"  " + h.dirs.Data + "\n"
+	if got := h.term.output(); effects == withdrawEffectsText || !strings.HasSuffix(got, want) {
+		t.Errorf("terminal:\n%s\nwant it to end with:\n%s", got, want)
+	}
+}
 
 func TestWithdraw(t *testing.T) {
 	t.Run("stored address", func(t *testing.T) {

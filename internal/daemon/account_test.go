@@ -16,7 +16,7 @@ import (
 func (f *fakeRelay) getAccount(w http.ResponseWriter, _ *http.Request, _ devicekey.ID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	writeJSON(w, api.Account{ID: f.account, Email: f.email})
+	writeJSON(w, api.Account{ID: f.account, Email: f.email, WithdrawalFinal: f.final})
 }
 
 // postWithdraw records a withdrawal and deletes the account's tokens, as
@@ -40,7 +40,7 @@ func (f *fakeRelay) postWithdraw(w http.ResponseWriter, r *http.Request, _ devic
 		panic(http.ErrAbortHandler)
 	}
 	now := time.Now().UTC()
-	out := api.Withdrawn{Account: f.account, ReceivedAt: now, DeleteAt: now.Add(72 * time.Hour), ReceiptTo: f.email}
+	out := api.Withdrawn{Account: f.account, ReceivedAt: now, DeleteAt: now.Add(72 * time.Hour), ReceiptTo: f.email, Final: f.final}
 	if f.withdrawn != nil {
 		out = *f.withdrawn
 	}
@@ -234,5 +234,23 @@ func TestAccountRoutesNotSetUp(t *testing.T) {
 		if code, msg := call(t, path, r.method, r.path, r.in, nil); code != http.StatusServiceUnavailable || msg != StateNotSetUp {
 			t.Errorf("%s: %d %q", r.path, code, msg)
 		}
+	}
+}
+
+// The admin routes pass on that no login can cancel the withdrawal.
+func TestWithdrawRouteFinal(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	tn.relay.mu.Lock()
+	tn.relay.email, tn.relay.final = "ada@example.org", true
+	tn.relay.mu.Unlock()
+	_, admin := serveNode(t, a, nil)
+	var acct api.Account
+	if code, msg := call(t, admin, http.MethodGet, PathAccount, nil, &acct); code != 200 || !acct.WithdrawalFinal {
+		t.Fatalf("account: %d %s %+v", code, msg, acct)
+	}
+	var got api.Withdrawn
+	if code, msg := call(t, admin, http.MethodPost, PathWithdraw, api.Withdraw{}, &got); code != 200 || !got.Final {
+		t.Fatalf("withdraw: %d %s %+v", code, msg, got)
 	}
 }
