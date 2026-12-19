@@ -20,14 +20,20 @@ const (
 	termsText    = "Beta terms, version beta-1\n\nSection 1 of the terms.\n"
 	termsQ       = "Do you agree to the beta terms? [y/N/t] "
 	declined     = "the beta terms were not accepted; nothing was changed"
+	limitsText   = "falar is a free beta. It is unfinished.\n\n  1. No availability is guaranteed.\n"
+	limitsQ      = "Do you accept these beta limits? [y/N] "
+	limitsNo     = `Nothing was created. You can run "falar login" again at any time.`
+	withdrawLine = `You can withdraw from this contract within 14 days: run "falar withdraw". Details: § 11 of the terms.` + "\n"
 )
 
-// termsBlock is what the terminal shows before the question for cfg.
+// termsBlock is what the terminal shows before the terms question for
+// cfg, after the limits question.
 func termsBlock(cfg api.Config) string {
-	return "falar is a free, invite-only beta run by " + cfg.TermsBy + ".\n" +
-		"To continue you need to agree to the beta terms, version " + cfg.TermsVersion + ":\n" +
+	return "To continue you need to agree to the beta terms, version " + cfg.TermsVersion + ":\n" +
 		"  " + cfg.TermsURL + "\n" +
 		"  (German original and English translation; you can save or print them there)\n" +
+		"  Consumers have a 14-day right of withdrawal, explained in § 11. To withdraw online: falar withdraw\n" +
+		"  A copy of the terms is mailed to your account's address.\n" +
 		"Type t to read the terms here.\n"
 }
 
@@ -60,6 +66,7 @@ func termsRelay(t *testing.T) (*cliRelay, *httptest.Server) {
 	r.cfg.TermsVersion = "beta-1"
 	r.cfg.TermsURL = srv.URL + "/terms/beta-1"
 	r.cfg.TermsBy = "Example Operator"
+	r.cfg.BetaLimits = limitsText
 	r.cfg.PrivacyURL = "https://falar.dev/privacy"
 	r.terms = "beta-1"
 	return r, srv
@@ -121,13 +128,13 @@ func TestLoginTermsPrompt(t *testing.T) {
 	t.Run("email", func(t *testing.T) {
 		r, _ := termsRelay(t)
 		h := newHarness(t, r)
-		h.term.answer("t", "y")
+		h.term.answer("y", "t", "y")
 		code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
 		if code != 0 || !h.pinned() {
 			t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
 		}
 		term := h.term.output()
-		if !strings.HasPrefix(term, termsBlock(r.cfg)+termsQ+termsText+termsQ) {
+		if !strings.HasPrefix(term, limitsText+limitsQ+termsBlock(r.cfg)+termsQ+termsText+termsQ) {
 			t.Errorf("terminal:\n%s", term)
 		}
 		reqs := r.loginRequests()
@@ -135,14 +142,14 @@ func TestLoginTermsPrompt(t *testing.T) {
 			reqs[1].loginID != reqs[0].loginID || reqs[1].code != "31415926" || reqs[0].code != "31415926" {
 			t.Errorf("login requests %+v", reqs)
 		}
-		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n") {
+		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n"+withdrawLine) {
 			t.Errorf("no confirmation:\n%s", out)
 		}
 	})
 	t.Run("github", func(t *testing.T) {
 		r, _ := termsRelay(t)
 		h := newHarness(t, r)
-		h.term.answer("y")
+		h.term.answer("y", "y")
 		code, out := h.run(strings.NewReader("\n"), "login", "--name", "laptop")
 		if code != 0 || !h.pinned() {
 			t.Fatalf("exit %d:\n%s", code, out)
@@ -152,14 +159,14 @@ func TestLoginTermsPrompt(t *testing.T) {
 		if n := strings.Count(out, "enter the code WDJB-MJHT"); n != 1 {
 			t.Errorf("%d device flows:\n%s", n, out)
 		}
-		if n := strings.Count(h.term.output(), termsQ); n != 1 {
-			t.Errorf("asked %d times", n)
+		if n, m := strings.Count(h.term.output(), termsQ), strings.Count(h.term.output(), limitsQ); n != 1 || m != 1 {
+			t.Errorf("asked %d times, limits %d times", n, m)
 		}
 		reqs := r.loginRequests()
 		if len(reqs) != 1 || reqs[0].token != githubToken || reqs[0].terms != "beta-1" {
 			t.Errorf("login requests %+v", reqs)
 		}
-		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n") {
+		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n"+withdrawLine) {
 			t.Errorf("no confirmation:\n%s", out)
 		}
 	})
@@ -202,7 +209,7 @@ func TestLoginTermsDeclined(t *testing.T) {
 		for _, email := range []bool{true, false} {
 			r, _ := termsRelay(t)
 			h := newHarness(t, r)
-			h.term.answer(answer)
+			h.term.answer("y", answer)
 			code, out := h.login(email)
 			if code != 1 || !strings.Contains(out, declined) {
 				t.Fatalf("answer %q, email %v: exit %d:\n%s", answer, email, code, out)
@@ -219,6 +226,72 @@ func TestLoginTermsDeclined(t *testing.T) {
 				t.Errorf("answer %q, email %v: credentials stored", answer, email)
 			}
 		}
+	}
+}
+
+// The limits question comes before the terms with its own answer; only y
+// goes on, and a no ends the login before a request carries the terms.
+func TestLoginLimitsDeclined(t *testing.T) {
+	for _, answer := range []string{"n", "N", "", "yes", "t"} {
+		for _, email := range []bool{true, false} {
+			r, _ := termsRelay(t)
+			h := newHarness(t, r)
+			h.term.answer(answer, "y")
+			code, out := h.login(email)
+			if code != 1 || strings.Contains(out, "falar:") {
+				t.Fatalf("answer %q, email %v: exit %d:\n%s", answer, email, code, out)
+			}
+			if term := h.term.output(); term != limitsText+limitsQ+limitsNo+"\n" {
+				t.Errorf("answer %q, email %v: terminal:\n%s", answer, email, term)
+			}
+			want := 0
+			if email {
+				want = 1
+			}
+			reqs := r.loginRequests()
+			if len(reqs) != want || len(r.ghTokens) != 0 {
+				t.Errorf("answer %q, email %v: %d login requests, %d device flows", answer, email, len(reqs), len(r.ghTokens))
+			}
+			for _, req := range reqs {
+				if req.terms != "" {
+					t.Errorf("answer %q, email %v: a request carried the terms", answer, email)
+				}
+			}
+			if _, err := paths.LoadCredentials(h.dirs); err == nil {
+				t.Errorf("answer %q, email %v: credentials stored", answer, email)
+			}
+		}
+	}
+}
+
+// An account that accepted an older version is asked about the limits again
+// with the new version.
+func TestLoginNewVersionAsksLimits(t *testing.T) {
+	r, h, _ := pinnedNoToken(t)
+	srv := serveTerms(t, nil)
+	r.mu.Lock()
+	r.cfg.TermsVersion = "beta-1"
+	r.cfg.TermsURL = srv.URL + "/terms/beta-1"
+	r.cfg.TermsBy = "Example Operator"
+	r.cfg.BetaLimits = limitsText
+	r.terms = "beta-1"
+	r.mu.Unlock()
+	h.term.answer("y", "y")
+	code, out := h.run(strings.NewReader("\n"), "login")
+	if code != 0 || !strings.Contains(out, withdrawLine) {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if term := h.term.output(); !strings.HasPrefix(term, limitsText+limitsQ+termsBlock(r.cfg)+termsQ) {
+		t.Errorf("terminal:\n%s", term)
+	}
+}
+
+// Without a terms version a login neither asks nor points to a withdrawal.
+func TestLoginNoTermsNoWithdrawLine(t *testing.T) {
+	h := newHarness(t, newCLIRelay(t))
+	code, out := h.login(true)
+	if code != 0 || strings.Contains(out, "withdraw") || strings.Contains(h.term.output(), limitsQ) {
+		t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
 	}
 }
 
@@ -250,6 +323,7 @@ func TestLoginTermsKnownDeviceNotAsked(t *testing.T) {
 	r.cfg.TermsVersion = "beta-1"
 	r.cfg.TermsURL = srv.URL + "/terms/beta-1"
 	r.cfg.TermsBy = "Example Operator"
+	r.cfg.BetaLimits = limitsText
 	r.mu.Unlock()
 	if code, out := h.run(strings.NewReader("\n"), "login"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -270,7 +344,7 @@ func TestLoginTermsNoAutoAnswer(t *testing.T) {
 		h.env[k] = "y"
 	}
 	code, out := h.run(strings.NewReader("31415926\ny\ny\n"), "login", "--email", "a@example.org", "--name", "laptop")
-	if code != 1 || !strings.Contains(out, declined) {
+	if code != 1 || !strings.HasSuffix(h.term.output(), limitsNo+"\n") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	for _, flag := range []string{"--yes", "-y", "--accept-terms", "--terms=beta-1"} {
@@ -285,7 +359,7 @@ func TestLoginTermsFlushesInput(t *testing.T) {
 	h := newHarness(t, r)
 	h.term.typeahead = []string{"y"}
 	code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
-	if code != 1 || !strings.Contains(out, declined) {
+	if code != 1 || !strings.HasSuffix(h.term.output(), limitsNo+"\n") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	if ev := h.term.events; len(ev) < 2 || ev[0] != "flush" || ev[1] != "read" {
@@ -295,7 +369,7 @@ func TestLoginTermsFlushesInput(t *testing.T) {
 
 func TestTermsConfigInvalid(t *testing.T) {
 	valid := api.Config{TermsVersion: "beta-1", TermsURL: "https://falar.dev/terms/beta-1", TermsBy: "Example Operator",
-		PrivacyURL: "https://falar.dev/privacy"}
+		BetaLimits: limitsText, PrivacyURL: "https://falar.dev/privacy"}
 	if err := checkTermsConfig(valid); err != nil {
 		t.Fatalf("valid config: %v", err)
 	}
@@ -325,6 +399,8 @@ func TestTermsConfigInvalid(t *testing.T) {
 		"terms by newline":       func(c *api.Config) { c.TermsBy = "Example Operator\n" },
 		"terms by escape":        func(c *api.Config) { c.TermsBy = "Example \x1b[2KOperator" },
 		"terms by empty":         func(c *api.Config) { c.TermsBy = "" },
+		"limits missing":         func(c *api.Config) { c.BetaLimits = "" },
+		"limits blank":           func(c *api.Config) { c.BetaLimits = " \n\t\n" },
 	}
 	for name, change := range bad {
 		cfg := valid
@@ -357,8 +433,8 @@ func TestTermsTextHostile(t *testing.T) {
 	srv := serveTerms(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(hostile))
 	}))
-	cfg := api.Config{TermsVersion: "beta-1", TermsURL: srv.URL + "/terms/beta-1", TermsBy: "Example Operator"}
-	term := &fakeTerm{answers: []string{"t", "n"}}
+	cfg := api.Config{TermsVersion: "beta-1", TermsURL: srv.URL + "/terms/beta-1", TermsBy: "Example Operator", BetaLimits: limitsText}
+	term := &fakeTerm{answers: []string{"y", "t", "n"}}
 	ok, err := (&CLI{}).askTerms(context.Background(), term, cfg)
 	if ok || err != nil {
 		t.Fatalf("askTerms: %v %v", ok, err)
@@ -372,6 +448,19 @@ func TestTermsTextHostile(t *testing.T) {
 	want := termsQ + `one\u{1b}[2Kgone` + "\n" + `\u{1b}]52;c;ZXZpbA==\u{7}` + "\n" + `carriage\u{d}return` + "\n" + `nul\u{0}byte` + "\n" + termsQ
 	if !strings.Contains(out, want) {
 		t.Errorf("terminal:\n%s\nwant it to contain:\n%s", out, want)
+	}
+}
+
+func TestLimitsTextHostile(t *testing.T) {
+	hostile := "one\x1b[2Kgone\n\x1b]52;c;ZXZpbA==\x07\ncarriage\rreturn\r\n"
+	cfg := api.Config{TermsVersion: "beta-1", TermsURL: "https://falar.dev/terms/beta-1", TermsBy: "Example Operator", BetaLimits: hostile}
+	term := &fakeTerm{answers: []string{"n"}}
+	if ok, err := (&CLI{}).askTerms(context.Background(), term, cfg); ok || !errors.Is(err, errShown) {
+		t.Fatalf("askTerms: %v %v", ok, err)
+	}
+	want := `one\u{1b}[2Kgone` + "\n" + `\u{1b}]52;c;ZXZpbA==\u{7}` + "\n" + `carriage\u{d}return` + "\n" + limitsQ + limitsNo + "\n"
+	if out := term.output(); out != want {
+		t.Errorf("terminal:\n%q\nwant:\n%q", out, want)
 	}
 }
 
@@ -434,7 +523,7 @@ func TestTermsFetchLimits(t *testing.T) {
 			}
 			return http.DefaultTransport.RoundTrip(req)
 		})}
-		h.term.answer("t", "y")
+		h.term.answer("y", "t", "y")
 		code, out := h.run(strings.NewReader("31415926\n"), "login", "--email", "a@example.org", "--name", "laptop")
 		if code != 0 || seen.Load() != 0 || !strings.Contains(h.term.output(), termsText) {
 			t.Fatalf("exit %d, %d requests through the CLI's client:\n%s\nterminal:\n%s", code, seen.Load(), out, h.term.output())

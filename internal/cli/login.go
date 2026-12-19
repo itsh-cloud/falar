@@ -504,6 +504,7 @@ func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, askFirst 
 		return api.LoginResult{}, err
 	}
 	l.c.printf("%s\n", l.c.outStyles().ok(fmt.Sprintf("You agreed to the beta terms, version %s: %s", escape(cfg.TermsVersion), escape(cfg.TermsURL))))
+	l.c.printf("You can withdraw from this contract within 14 days: run \"falar withdraw\". Details: § 11 of the terms.\n")
 	return res, nil
 }
 
