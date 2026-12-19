@@ -81,6 +81,7 @@ type fakeAdmin struct {
 	accountReads int
 	withdrawals  []api.Withdraw
 	withdrawErr  error
+	onWithdraw   func() // runs as each withdrawal arrives
 }
 
 func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }

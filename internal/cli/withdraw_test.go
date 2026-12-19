@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -25,6 +26,9 @@ func (f *fakeAdmin) Withdraw(_ context.Context, w api.Withdraw) (api.Withdrawn, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.withdrawals = append(f.withdrawals, w)
+	if f.onWithdraw != nil {
+		f.onWithdraw()
+	}
 	if f.withdrawErr != nil {
 		return api.Withdrawn{}, f.withdrawErr
 	}
@@ -88,7 +92,8 @@ func TestWithdraw(t *testing.T) {
 			withdrawEffectsText() +
 			"Confirm withdrawal [y/N] " +
 			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). A receipt is on its way to ada@example.org.\n" +
-			"Your account is being deleted. To remove falar from this machine: falar setup --remove\n"
+			"Your account is being deleted. To remove falar from this machine: falar setup --remove\n" +
+			"Then delete falar's data directory: " + h.dirs.Data + "\n"
 		if got := h.term.output(); got != want {
 			t.Errorf("terminal:\n%s\nwant:\n%s", got, want)
 		}
@@ -254,6 +259,58 @@ func TestWithdrawRelayRefuses(t *testing.T) {
 	if code, _ := h.run(nil, "withdraw"); code != 1 || !strings.HasSuffix(h.term.output(), "[y/N] "+want) {
 		t.Fatalf("withdrawal: exit %d\nterminal:\n%s", code, h.term.output())
 	}
+	h = withdrawHarness(t, "ada@example.org")
+	h.admin.withdrawErr = &daemonclient.Error{Status: http.StatusBadRequest, Text: "malformed request"}
+	h.term.answer("", "y")
+	if code, _ := h.run(nil, "withdraw"); code != 1 || !strings.Contains(h.term.output(), "could not be sent (malformed request). Nothing has changed.\n") {
+		t.Fatalf("refused by the daemon: exit %d\nterminal:\n%s", code, h.term.output())
+	}
+}
+
+// Once the request has left the command, a failure that is not a refusal
+// may hide a withdrawal the relay received.
+func TestWithdrawNoAnswer(t *testing.T) {
+	noAnswer := func(why, to string) string {
+		return "No answer from the relay (" + why + "). If it received your withdrawal, a receipt is on its way to " + to +
+			" and your account is being deleted; otherwise nothing has changed.\n" +
+			`Run "falar withdraw" again to find out, or write to hello@falar.dev.` + "\n"
+	}
+	for name, c := range map[string]struct {
+		err  error
+		why  string
+		mail string
+	}{
+		"relay connection":  {&daemonclient.Error{Status: http.StatusGatewayTimeout, Text: "the connection failed"}, "the connection failed", "ada@example.org"},
+		"relay internal":    {&daemonclient.Error{Status: http.StatusGatewayTimeout, Text: api.Error{Code: api.CodeInternal}.Text()}, "The relay failed to handle the request", "ada@example.org"},
+		"daemon failed":     {&daemonclient.Error{Status: http.StatusInternalServerError, Text: "internal error, see the daemon log"}, "internal error, see the daemon log", "ada@example.org"},
+		"daemon connection": {errors.New(`Post "http://falar/account/withdraw": EOF`), "the falar daemon did not answer", "ada@example.org"},
+		"entered address":   {errors.New("EOF"), "the falar daemon did not answer", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := withdrawHarness(t, c.mail)
+			h.admin.withdrawErr = c.err
+			to := c.mail
+			if to == "" {
+				to = "me@example.org"
+				h.term.answer(to)
+			}
+			h.term.answer("", "y")
+			code, out := h.run(nil, "withdraw")
+			if code != 1 || out != "" || !strings.HasSuffix(h.term.output(), "[y/N] "+noAnswer(c.why, to)) {
+				t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+			}
+		})
+	}
+	t.Run("interrupted", func(t *testing.T) {
+		h := withdrawHarness(t, "ada@example.org")
+		ctx, cancel := context.WithCancel(context.Background())
+		h.admin.onWithdraw = cancel
+		h.admin.withdrawErr = context.Canceled
+		h.term.answer("", "y")
+		if code, _ := h.runCtx(ctx, nil, "withdraw"); code != 130 || !strings.HasSuffix(h.term.output(), "[y/N] "+noAnswer("interrupted", "ada@example.org")) {
+			t.Fatalf("exit %d\nterminal:\n%s", code, h.term.output())
+		}
+	})
 }
 
 func TestWithdrawEscapesRelayStrings(t *testing.T) {
