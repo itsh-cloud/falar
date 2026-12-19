@@ -204,12 +204,11 @@ func fillDir(s *store.Session, workdir string) {
 const maxNumbered = 99
 
 // claimName returns the name a new or revived session id from dir takes
-// for name. It takes name while no other live session holds it, and a name
-// a link that has not ended names only from the link's directory;
-// otherwise the session gets the first of name-2 to name-99 that no live
-// session holds and no such link names, or, when that is no valid name,
-// the device name and the first 8 digits of its ID. The caller holds
-// sessMu.
+// for name, among name and name-2 to name-99: one that no other live
+// session holds and that a link which has not ended names only from dir,
+// if any, so a session in a link's directory becomes its holder; else the
+// first that no other live session holds and no such link names; else the
+// device name and the first 8 digits of its ID. The caller holds sessMu.
 func (d *daemon) claimName(name, dir, id string) (string, error) {
 	links, err := d.store.XLinks()
 	if err != nil {
@@ -219,35 +218,45 @@ func (d *daemon) claimName(name, dir, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	linked, mine := map[string]bool{}, true
-	for _, l := range links {
-		if l.State == store.LinkEnded {
-			continue
-		}
-		linked[l.SessionName] = true
-		if l.SessionName == name && (dir == "" || l.Workdir != dir) {
-			mine = false
-		}
-	}
 	held := map[string]bool{}
 	for _, s := range live {
 		if s.ID != id {
 			held[s.Name] = true
 		}
 	}
-	if !held[name] && (!linked[name] || mine) {
-		return name, nil
-	}
+	cands := []string{name}
 	for n := 2; n <= maxNumbered; n++ {
 		c := fmt.Sprintf("%s-%d", name, n)
 		if names.ValidName(c) != nil {
 			break
 		}
-		if !held[c] && !linked[c] {
-			return c, nil
+		cands = append(cands, c)
+	}
+	for _, linkedHere := range []bool{true, false} {
+		for _, c := range cands {
+			linked, mine := linkClaim(links, c, dir)
+			if !held[c] && linked == linkedHere && (!linked || mine) {
+				return c, nil
+			}
 		}
 	}
 	return d.deviceName() + "/" + id[:8], nil
+}
+
+// linkClaim reports whether a link that has not ended names name, and
+// whether every such link was made from dir.
+func linkClaim(links []store.Link, name, dir string) (linked, mine bool) {
+	mine = dir != ""
+	for _, l := range links {
+		if l.State == store.LinkEnded || l.SessionName != name {
+			continue
+		}
+		linked = true
+		if l.Workdir != dir {
+			mine = false
+		}
+	}
+	return linked, linked && mine
 }
 
 // reclaim revives the session of harness with the harness session ID hid
@@ -575,7 +584,7 @@ func (d *daemon) rename(ctx context.Context, r RenameReq) (LocalSession, error) 
 	d.sessMu.Lock()
 	s, err := d.liveSession(r.Session)
 	if err == nil && name != s.Name {
-		err = d.checkNameFree(name)
+		err = d.checkNameFree(name, s.Dir)
 	}
 	if err == nil {
 		s.Name = name
@@ -592,17 +601,16 @@ func (d *daemon) rename(ctx context.Context, r RenameReq) (LocalSession, error) 
 	return LocalSession{ID: s.ID, Name: s.Name}, nil
 }
 
-// checkNameFree refuses name when a link that has not ended names it or a
-// live session holds it. The caller holds sessMu.
-func (d *daemon) checkNameFree(name string) error {
+// checkNameFree refuses name, for a session in dir, when a link that has
+// not ended names it from another directory or a live session holds it.
+// The caller holds sessMu.
+func (d *daemon) checkNameFree(name, dir string) error {
 	links, err := d.store.XLinks()
 	if err != nil {
 		return err
 	}
-	for _, l := range links {
-		if l.State != store.LinkEnded && l.SessionName == name {
-			return userErr(http.StatusConflict, "the name %s belongs to a falar link", name)
-		}
+	if linked, mine := linkClaim(links, name, dir); linked && !mine {
+		return userErr(http.StatusConflict, "the name %s belongs to a falar link", name)
 	}
 	live, err := d.store.ListSessions()
 	if err != nil {
