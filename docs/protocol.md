@@ -735,6 +735,14 @@ A message carries text, files or both: at most 5 files, each at most the account
 | Blob transfers | per device 2 at once, per account 4 at once; uploads per device a burst of 10, then 120 per hour by default; 10 minutes per transfer, cut off below 16 KiB in a 30-second window | relay setting |
 | Minimum rotate interval | 6 days after the later of the signer's `KeySince` and one week before the account's creation, by default; 1 second to 6.5 days | relay setting |
 | Control envelopes | per device a burst of 20, then 60 per minute; 50,000 per account per day by default | relay setting |
+| Machines (active `device` entries) | 10 by default, at most 100 | relay setting per account |
+| Full chain loads | 20 per hour per account by default | relay setting |
+| Mails | 4,000 per day relay-wide; of these, login codes to addresses without an account 3,000, and 10 per mailbox; by default | relay setting |
+| Account with no chain link | deleted 7 days after it was created, by default, once it accepted the current terms version | relay setting |
+| Withdrawal name | 200 bytes | `api.MaxWithdrawName` |
+| Withdrawals | 3 per hour per device | relay |
+
+A relay copies the per-account settings into an account when it creates it. relay.falar.dev creates accounts with 2 machines, files of up to 10 MiB, 1 GiB of uploaded files per UTC calendar month and 100 MiB of unexpired blobs.
 
 ## 12. Domain strings
 
@@ -847,11 +855,17 @@ proof = Ed25519 signature over D("falar-relay-login-v1", SHA-256(credential))
 
 The relay checks the hello before it calls GitHub or sends any mail: the signing key passes the key check (section 4.1), the name is valid (section 3.3), and the proof verifies over the credential of this request. A proof is therefore useless for another token, another email login or another code.
 
-GitHub login: the relay checks with GitHub that the token belongs to its OAuth app, reads the user ID and the primary verified email address, and revokes the token right after. It finds the account by GitHub user ID, else by that email address when the account found has no GitHub user ID (an account linked to another GitHub user answers `conflict`), else creates one. A relay in closed beta answers `not_invited` to a GitHub login that would create an account for an identity not on its allowlist; an `email:` entry admits a login whose verified primary GitHub email matches.
+GitHub login: the relay checks with GitHub that the token belongs to its OAuth app, reads the user ID and the primary verified email address, and revokes the token right after. It finds the account by GitHub user ID, else by that email address when the account found has no GitHub user ID (an account linked to another GitHub user answers `conflict`), else creates one. A relay in closed beta answers `not_invited` to a GitHub login that would create an account for an identity not on its allowlist; an `email:` entry admits a login whose verified primary GitHub email matches. A GitHub login that would create an account answers `email_required` when GitHub reports no verified primary email address; logins of existing accounts are unaffected.
 
-Email login: `start` answers the same way, and in the same time, whether or not an account has the address. A relay in closed beta sends no code to an address that is not on its allowlist and has no account, and `start` still answers the same way. `finish` with a correct code answers `not_invited` for such an address. The code is 8 decimal digits, valid for 10 minutes and for 5 attempts across all `finish` requests of that login ID. A wrong or used code, or an exhausted or expired login, is `invalid_code`.
+Email login: `start` answers the same way, and in the same time, whether or not an account has the address. A relay in closed beta sends no code to an address that is not on its allowlist and has no account, and `start` still answers the same way. `finish` with a correct code answers `not_invited` for such an address. The code is 8 decimal digits, valid for 10 minutes and for 5 attempts across all `finish` requests of that login ID. A wrong or used code, or an exhausted or expired login, is `invalid_code`. An address that is not valid, including one whose domain has no dot or is an IP literal in brackets, is `bad_request`.
+
+Mail limits: every mail the relay sends (login codes, contract confirmations, withdrawal receipts and notices) counts against one relay-wide daily ceiling, 4,000 by default, kept across restarts. Login codes are not sent once the day's count has reached it, codes to addresses without an account use at most 3,000 of the day by default, and each mailbox without an account gets at most 10 of them a day by default; codes to an account's own address are not capped per mailbox. `start` answers the same way, and in the same time, whether a code went out or not. A mailbox is the address in lower case, with a `+suffix` dropped from the local part, and for `gmail.com` and `googlemail.com` with the dots of the local part dropped and both domains read as one; the mailbox also keys the per-address start limits, and the account keeps the address as entered. `start` refuses an address whose domain has no dot or is an IP literal (`bad_request`). Contract confirmations and withdrawal receipts and notices count against the ceiling but are never refused by it; they wait in a queue kept across restarts and are retried for up to 7 days until the mail server takes them.
 
 Terms: when the relay names a terms version in `/v1/config` and the login would create an account, or the account has not accepted that version, the request must carry that version in `terms`. Otherwise the relay answers `terms_required` and changes nothing. A correct code answered with `terms_required` or `not_invited` stays usable for one more `finish` within its expiry; after `terms_required` a GitHub login needs a new token, because the relay revoked the old one. The relay records every accepted version with its time. It ignores `terms` when the account has accepted the current version, so a client may ask before the first request and send the version with it. Clients ask on the controlling terminal and offer no way to answer for the user.
+
+With every `terms_version` the relay sends `beta_limits`, the text of that version's beta limits, fixed per version. Before the terms, clients show this text as sent and ask, as a separate question with its own answer, whether the user accepts it; only a yes leads to the terms question, and a no ends the login before any request carries the version. A client refuses a `Config` that names a terms version without `beta_limits`, like any other invalid terms setting. After every accepted version the relay mails the account's address a contract confirmation holding that version's full text and its beta limits.
+
+Accounts never set up: the relay deletes an account with no chain link 7 days after it was created (a relay setting), if the account accepted the relay's current terms version. Accounts that accepted only older versions are kept.
 
 Both answer `LoginResult`: the account ID, the device ID (derived from the hello's key), a new device token, whether the account has a chain and, if so, its head seq. A new login of the same device replaces its token. A device ID registered to another account, or one that was in this account's chain and no longer is, is refused with `forbidden`. The token of an unpaired device stops working 1 hour after login unless a link (genesis or add) makes the device active first; an account keeps at most 3 unpaired devices, and a fourth login of a new device deletes the oldest unpaired registration, which can log in again later. A revoked device's token stops working at once.
 
@@ -885,6 +899,8 @@ Both answer `LoginResult`: the account ID, the device ID (derived from the hello
 | GET `/v1/blobs/{id}` | active | | file ciphertext |
 | DELETE `/v1/blobs/{id}` | active | | none |
 | `/v1/xlinks` and below | active; section 16.6 | section 16.6 | section 16.6 |
+| GET `/v1/account` | active | | `Account` |
+| POST `/v1/account/withdraw` | active | `Withdraw` | `Withdrawn` |
 
 Every request is scoped to the caller's account: IDs of another account's sessions, pairings or blobs are `not_found`. The link routes are the one cross-account path: each checks that the caller's device is the right endpoint of the link (section 16.6). A registered device calling an endpoint for active devices gets `device_not_active`.
 
@@ -894,7 +910,7 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 
 | Body | Fields |
 |---|---|
-| `Config` | `github_client_id` (string, empty when GitHub login is off), `email_login` (boolean), then, each omitted when empty: `closed_beta` (boolean), `terms_version` (string, the terms version a login must accept), `terms_url` (string, the permanent URL of that version, ending in `/<version>`, with a plain-text twin at that URL plus `.txt`), `terms_by` (string, the operator offering the terms), `privacy_url` (string) |
+| `Config` | `github_client_id` (string, empty when GitHub login is off), `email_login` (boolean), then, each omitted when empty: `closed_beta` (boolean), `terms_version` (string, the terms version a login must accept), `terms_url` (string, the permanent URL of that version, ending in `/<version>`, with a plain-text twin at that URL plus `.txt`), `terms_by` (string, the operator offering the terms), `privacy_url` (string), `beta_limits` (string, the beta limits of the terms version; section 14.3) |
 | `DeviceHello` | `sign` (byte string), `name` (string), `proof` (byte string) |
 | `GitHubLogin` | `github_token` (string), `device` (`DeviceHello`), `terms` (string, the accepted terms version, omitted when empty; section 14.3) |
 | `EmailStart` | `email` (string) |
@@ -923,6 +939,9 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 | `PairingReveal` | `reveal` (Reveal) |
 | `PairingGrant` | `grant` (Grant) |
 | `BlobCreated` | `id` (ID), `expires` (time) |
+| `Account` | `id` (ID), `email` (string, the account's stored address, omitted when it has none) |
+| `Withdraw` | `name` (string, omitted when empty), `email` (string, the receipt address, omitted when empty; section 14.15) |
+| `Withdrawn` | `account` (ID), `received_at` (time, when the relay received the withdrawal), `receipt_to` (string, the address the receipt goes to) |
 | link bodies | section 16.6 |
 | error body | `error`: an object of `code` (string), `message` (string, omitted when empty), `retry_after` (integer seconds, omitted when zero), `limit` (string, omitted when empty; section 14.12) |
 
@@ -951,7 +970,7 @@ A receiver refuses a body larger than its cap before decoding it; the relay answ
 | Error body | `MaxErrorBody` | 4,096 |
 | `PairingGrant` | `MaxGrantBody(chain_bytes, links)` | 38,452,486 at the chain caps |
 | `PairingState` | `MaxPairingState(chain_bytes, links)` = `MaxGrantBody(chain_bytes, links)` + 16 KiB | 38,468,870 at the chain caps |
-| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated`, `BlobCreated` | `MaxSmallBody` | 8,192 |
+| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated`, `BlobCreated`, `Account`, `Withdrawn` | `MaxSmallBody` | 8,192 |
 | Blob upload and download (raw bytes) | `MaxBlobBody` = 25 MiB + 29 | 26,214,429 |
 | `LinkCreate`, `LinkOffer`, `LinkRedeem`, `LinkAccept`, `LinkAnnounce`, `LinkEnd` | `MaxLinkBody` | 8,192 |
 | `LinkSend` | `MaxSendBody` | 615,765 |
@@ -1009,6 +1028,8 @@ A registered device that is not active may append, once the account has a chain,
 
 The relay keeps a byte budget per account for its chain, which counts every link except rotates: a rotate is never refused for the budget. A recovery-signed add of kind `device` whose signing key is the caller's own (a self-add) does not count against the budget, and neither does an add of kind `recovery` directly after it signed by the device that self-add created. The exemption is bounded by the account's age: a self-add, with its replacement, is exempt while the account's earlier exempt self-adds are fewer than one plus the whole days from the account's creation to the self-add's `time`. The relay's storage limits still count every link.
 
+The relay keeps verified chains in a cache. Loading and verifying an account's whole chain when it is not cached counts toward a per-account budget, 20 per hour by default, charged before the load starts. Past it, that account's requests that would load its chain answer `rate_limited` with `retry_after`; other accounts are unaffected.
+
 The relay stores the link's bytes exactly as decoded and sends `chain` to the account's active devices. A link that makes a device active clears its 1-hour token expiry (section 14.3). A `revoke` of a device revokes its token, closes its streams and polls and deletes its queue.
 
 `PUT /v1/sessions/{id}` creates or updates a session of the caller's device; an ID that belongs to another device is `conflict`. The record must be valid (section 14.5); the relay sets `last_seen`. A device has at most 64 sessions, offline ones included: a new session evicts the device's oldest offline one, and with 64 that are not offline it is refused with `limit_reached`. `GET /v1/sessions` lists the account's sessions, reporting `offline` for every session of a device that has no open stream or poll and was last seen more than 2 minutes ago. Offline sessions are deleted after 7 days. Every change sends `sessions` to the account's active devices.
@@ -1061,6 +1082,7 @@ A failure answers an HTTP status and an error body (section 14.5).
 | `device_not_active` | 403 | the caller is registered but not active |
 | `not_invited` | 403 | a login a relay in closed beta does not admit (section 14.3) |
 | `terms_required` | 403 | a login that must carry the relay's current terms version (section 14.3) |
+| `email_required` | 403 | a GitHub login that would create an account for an identity without a verified primary email address (section 14.3) |
 | `unavailable` | 503 | the relay cannot take the request now; `retry_after` gives the wait |
 | `internal` | 500 | the relay failed |
 
@@ -1102,6 +1124,14 @@ A body shorter than declared stores nothing. A stored blob answers 201 with `Blo
 
 Each transfer has 10 minutes, and one that moves less than 16 KiB in a 30-second window is cut off.
 
+### 14.15 Account and withdrawal
+
+`GET /v1/account` answers the caller's account ID and its stored email address.
+
+`POST /v1/account/withdraw` is the online withdrawal: the account withdraws from its contract, or ends it, and is deleted. `name` is free text, trimmed, of at most 200 bytes without control or format characters, empty when not given. `email` is where the receipt goes: required when the account has no stored address, and `bad_request` when it has one, so a device cannot redirect the receipt. In one transaction the relay stores a withdrawal record (the account ID, the time of receipt and, once done, the time of the deletion) and queues the receipt to the stored or given address and a notice to the operator. It then deletes the account with its devices, chain, sessions, queued messages, files and links, which ends every token of the account, and answers `Withdrawn` with its time of receipt. A deletion that fails part way is finished later, and the answer is `Withdrawn` all the same, since the withdrawal was received. A repeated request while the account's deletion is pending answers the stored `Withdrawn` and records and mails nothing again. The receipt's name and address are kept only until the mail server has taken the receipt. A device sends at most 3 withdrawals per hour (`rate_limited`).
+
+Clients send a withdrawal only after the user confirmed it on the controlling terminal, and offer no flag or environment variable that answers for the user. The reference client sends it only from `falar withdraw`, through the admin socket (section 15.1), never through an agent's tools, and after the answer leaves the device as after a refused token.
+
 ## 15. Local API and harness integration
 
 This section is not part of the wire protocol. It describes how the reference client connects agent harnesses to its daemon, so that a session learns that messages wait for it and is woken when it is idle.
@@ -1125,6 +1155,8 @@ Cross-account links (section 16) add routes to both sockets, each within the 8 K
 
 - `daemon.sock`: `POST /links` takes `session`, omitted when empty, and answers a list of links: every link for an empty session, else the links that session holds. Each entry gives the link's `id`, `label`, linked session name (`session`), the live session holding it (`holder`, omitted when none), `role`, `state`, `files_in`, `wake`, `files_out` (whether the other side accepts files), and, each omitted when empty, `fingerprint`, `expires_at`, `ended` (the end's text) and `unread` (the link's messages still unread). `POST /send` takes `link`, a label or link ID, instead of `to`, and the status counts the links that have not ended in `links`.
 - `admin.sock`: `GET /links/sessions` (each live session of this device with its `id`, `name` and `dir`, the full working directory, empty while unknown), `POST /links/invite` (`session`, `dir` as the terminal showed it, `label`; answers the link's `id`, the `invite` string and `expires_at`), `POST /links/redeem` (`session`, `dir`, `invite`, `label`, `files`, `wake`), `POST /links/{id}/accept` (`fingerprint` as the terminal showed it, `files`, `wake`), `POST /links/{id}/scope` (`files`, `wake`) and `POST /links/{id}/revoke`, each but the invite answering the link's entry. Only `falar link` calls them, after confirming each step on the controlling terminal (section 16.7).
+
+The account routes of `admin.sock` relay the routes of section 14.15 with the same bodies: `GET /account` answers `Account`, and `POST /account/withdraw` takes `Withdraw` and answers `Withdrawn`. A token the relay refuses answers 401, and a device that is not set up 503. Only `falar withdraw` calls them, after confirming on the controlling terminal. After a withdrawal the daemon records its token as refused and stops its relay connection, as when the relay refuses the token.
 
 ### 15.2 Correlation
 
