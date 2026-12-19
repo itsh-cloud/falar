@@ -31,15 +31,16 @@ var errTokenRefused = userErr(http.StatusUnauthorized, "%s", StateTokenRevoked)
 
 // Errors of CheckWithdraw, one per field.
 var (
-	errWithdrawName   = fmt.Errorf("the name may hold only letters, digits, spaces and . ' - and at most %d bytes", api.MaxWithdrawName)
+	errWithdrawName   = fmt.Errorf("the name may hold only letters, spaces and . ' -, a . only before a space or at the end, and at most %d bytes", api.MaxWithdrawName)
 	errReceiptAddress = errors.New("the receipt address needs a name, an @ and a domain with a dot")
 )
 
 // CheckWithdraw refuses a withdrawal whose name or receipt address the
 // relay refuses. The name goes into a mail falar sends, so it is held to
-// the characters of a person's name.
+// the characters of a person's name: no digits or other numbers, and no
+// dot that could join a domain name.
 func CheckWithdraw(w api.Withdraw) error {
-	if len(w.Name) > api.MaxWithdrawName || !utf8.ValidString(w.Name) || strings.ContainsFunc(w.Name, notNameRune) {
+	if len(w.Name) > api.MaxWithdrawName || !utf8.ValidString(w.Name) || strings.ContainsFunc(w.Name, notNameRune) || dotInside(w.Name) {
 		return errWithdrawName
 	}
 	if w.Email == "" {
@@ -53,7 +54,18 @@ func CheckWithdraw(w api.Withdraw) error {
 }
 
 func notNameRune(r rune) bool {
-	return !unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" .'-", r)
+	return !unicode.IsLetter(r) && !unicode.IsMark(r) && !strings.ContainsRune(" .'-", r)
+}
+
+// dotInside reports whether a . in name is followed by anything but a
+// space, as in a domain name.
+func dotInside(name string) bool {
+	for i := strings.IndexByte(name, '.'); i >= 0; i = strings.IndexByte(name, '.') {
+		if name = name[i+1:]; name != "" && name[0] != ' ' {
+			return true
+		}
+	}
+	return false
 }
 
 // addressShape reports whether s is at most 254 bytes of visible ASCII with
