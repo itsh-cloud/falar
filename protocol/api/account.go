@@ -28,6 +28,6 @@ type Withdrawn struct {
 	ReceivedAt time.Time `json:"received_at"`
 	ReceiptTo  string    `json:"receipt_to"`
 	// DeleteAt is when the relay deletes the account unless a login
-	// cancels the withdrawal before then.
+	// cancels the deletion before then.
 	DeleteAt time.Time `json:"delete_at"`
 }
