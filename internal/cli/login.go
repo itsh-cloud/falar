@@ -465,6 +465,9 @@ func (l *loginRun) authenticate(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	l.creds, l.rc = creds, rc
+	if res.WithdrawalCancelled {
+		l.c.printf("%s\n", l.c.outStyles().ok("This login cancelled the withdrawal of the account; it is not deleted."))
+	}
 	return res.HasChain, nil
 }
 

@@ -36,7 +36,7 @@ func (f *fakeAdmin) Withdraw(_ context.Context, w api.Withdraw) (api.Withdrawn, 
 	if to == "" {
 		to = f.account.Email
 	}
-	return api.Withdrawn{Account: f.account.ID, ReceivedAt: withdrawnAt, ReceiptTo: to}, nil
+	return api.Withdrawn{Account: f.account.ID, ReceivedAt: withdrawnAt, DeleteAt: withdrawnAt.Add(72 * time.Hour), ReceiptTo: to}, nil
 }
 
 const withdrawAccount = "0123456789abcdef0123456789abcdef"
@@ -59,8 +59,9 @@ func withdrawHarness(t *testing.T, email string) *harness {
 const (
 	withdrawEffectsText = "When you confirm:\n" +
 		"  The relay records your statement and mails you a receipt with its date and time.\n" +
-		"  Your account is deleted at once and cannot be restored: devices, device chain,\n" +
-		"  sessions, queued messages, files and links. falar stops working on all your devices.\n" +
+		"  falar stops working on all your devices at once. Your account is deleted with its\n" +
+		"  devices, device chain, sessions, queued messages, files and links 72 hours later,\n" +
+		"  unless you log in again before then, which cancels the withdrawal.\n" +
 		"  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
 		"  your contract with immediate effect in the same way.\n\n"
@@ -89,8 +90,8 @@ func TestWithdraw(t *testing.T) {
 			withdrawEffectsText +
 			"Confirm withdrawal [y/N] " +
 			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). A receipt is on its way to ada@example.org.\n" +
-			"Your account is being deleted. To remove falar from this machine: falar setup --remove\n" +
-			"Then delete falar's data directory: " + h.dirs.Data + "\n"
+			"Your account will be deleted at 2026-12-23T08:30:00Z (UTC). To cancel the withdrawal before then, run \"falar login\".\n" +
+			"Once it is deleted, remove falar from this machine with \"falar setup --remove\" and delete falar's data directory: " + h.dirs.Data + "\n"
 		if got := h.term.output(); got != want {
 			t.Errorf("terminal:\n%s\nwant:\n%s", got, want)
 		}
@@ -277,8 +278,8 @@ func TestWithdrawRelayRefuses(t *testing.T) {
 func TestWithdrawNoAnswer(t *testing.T) {
 	noAnswer := func(why, to string) string {
 		return "No answer from the relay (" + why + "). If it received your withdrawal, a receipt is on its way to " + to +
-			" and your account is being deleted; otherwise nothing has changed.\n" +
-			`Run "falar withdraw" again to find out, or write to hello@falar.dev.` + "\n"
+			" and your account will be deleted; otherwise nothing has changed.\n" +
+			"The receipt mail tells you which, or write to hello@falar.dev.\n"
 	}
 	for name, c := range map[string]struct {
 		err  error

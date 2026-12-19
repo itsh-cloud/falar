@@ -916,7 +916,7 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 | `EmailStart` | `email` (string) |
 | `EmailStarted` | `login_id` (ID), `expires_at` (time) |
 | `EmailFinish` | `login_id` (ID), `code` (string), `device` (`DeviceHello`), `terms` (string, the accepted terms version, omitted when empty; section 14.3) |
-| `LoginResult` | `account` (ID), `device_id` (device ID), `device_token` (string), `has_chain` (boolean), `chain_seq` (integer) |
+| `LoginResult` | `account` (ID), `device_id` (device ID), `device_token` (string), `has_chain` (boolean), `chain_seq` (integer), `withdrawal_cancelled` (boolean, omitted when false: this login cancelled a pending withdrawal; section 14.15) |
 | `ChainPage` | `links` (list of links), `seq` (integer), `head` (hash), `more` (boolean) |
 | `Append` | `link` (link), `seq` (integer) |
 | `Appended` | `seq` (integer), `head` (hash) |
@@ -941,7 +941,7 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 | `BlobCreated` | `id` (ID), `expires` (time) |
 | `Account` | `id` (ID), `email` (string, the account's stored address, omitted when it has none) |
 | `Withdraw` | `name` (string, omitted when empty), `email` (string, the receipt address, omitted when empty; section 14.15) |
-| `Withdrawn` | `account` (ID), `received_at` (time, when the relay received the withdrawal), `receipt_to` (string, the address the receipt goes to) |
+| `Withdrawn` | `account` (ID), `received_at` (time, when the relay received the withdrawal), `receipt_to` (string, the address the receipt goes to), `delete_at` (time, when the relay deletes the account unless a login cancels the withdrawal first) |
 | link bodies | section 16.6 |
 | error body | `error`: an object of `code` (string), `message` (string, omitted when empty), `retry_after` (integer seconds, omitted when zero), `limit` (string, omitted when empty; section 14.12) |
 
@@ -1130,7 +1130,7 @@ Each transfer has 10 minutes, and one that moves less than 16 KiB in a 30-second
 
 `POST /v1/account/withdraw` is the online withdrawal: the account withdraws from its contract, or ends it, and is deleted. `name` is trimmed and holds at most 200 bytes of letters, combining marks, digits, spaces and `.`, `'` and `-`, so no link or other text can ride a mail falar sends; it is empty when not given. `email` is where the receipt goes, valid as a login address is (section 14.3): required when the account has no stored address, and `bad_request` when it has one, so a device cannot redirect the receipt. In one transaction the relay stores a withdrawal record (the account ID, the time of receipt and, once done, the time of the deletion) and queues the receipt to the stored or given address and a notice to the operator. It then deletes the account with its devices, chain, sessions, queued messages, files and links, which ends every token of the account, and answers `Withdrawn` with its time of receipt. A deletion that fails part way is finished later, and the answer is `Withdrawn` all the same, since the withdrawal was received. A repeated request while the account's deletion is pending answers the stored `Withdrawn` and records and mails nothing again. The receipt's name and address are kept only until the mail server has taken the receipt. A device sends at most 3 withdrawals per hour (`rate_limited`).
 
-Clients send a withdrawal only after the user confirmed it on the controlling terminal, and offer no flag or environment variable that answers for the user. The reference client sends it only from `falar withdraw`, through the admin socket (section 15.1), never through an agent's tools, and after the answer leaves the device as after a refused token.
+Clients send a withdrawal only after the user confirmed it on the controlling terminal, and offer no flag or environment variable that answers for the user. The reference client sends it only from `falar withdraw`, through the admin socket (section 15.1), never through an agent's tools, and after the answer leaves the device as after a refused token. It shows `delete_at` and that a login before then cancels the withdrawal. A login that cancels one carries the current terms version like a new contract, so the client asks the limits and terms questions again, and it says when `withdrawal_cancelled` is set.
 
 ## 15. Local API and harness integration
 

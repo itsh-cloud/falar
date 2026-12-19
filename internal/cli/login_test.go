@@ -286,6 +286,33 @@ func TestLoginNewVersionAsksLimits(t *testing.T) {
 	}
 }
 
+// A login during a withdrawal's grace period is asked the limits and terms
+// again, since the relay answers terms_required, and says when it cancelled
+// the withdrawal.
+func TestLoginCancelsWithdrawal(t *testing.T) {
+	const cancelled = "This login cancelled the withdrawal of the account; it is not deleted.\n"
+	for _, cancel := range []bool{true, false} {
+		r, h, _ := pinnedNoToken(t)
+		srv := serveTerms(t, nil)
+		r.mu.Lock()
+		r.cfg.TermsVersion = "beta-1"
+		r.cfg.TermsURL = srv.URL + "/terms/beta-1"
+		r.cfg.TermsBy = "Example Operator"
+		r.cfg.BetaLimits = limitsText
+		r.terms = "beta-1"
+		r.answer = func(res *api.LoginResult) { res.WithdrawalCancelled = cancel }
+		r.mu.Unlock()
+		h.term.answer("y", "y")
+		code, out := h.run(strings.NewReader("\n"), "login")
+		if code != 0 || cancel != strings.Contains(out, cancelled) {
+			t.Fatalf("cancel %v: exit %d:\n%s", cancel, code, out)
+		}
+		if term := h.term.output(); !strings.HasPrefix(term, limitsText+limitsQ+termsBlock(r.cfg)+termsQ) {
+			t.Errorf("cancel %v: terminal:\n%s", cancel, term)
+		}
+	}
+}
+
 // Without a terms version a login neither asks nor points to a withdrawal.
 func TestLoginNoTermsNoWithdrawLine(t *testing.T) {
 	h := newHarness(t, newCLIRelay(t))

@@ -16,15 +16,17 @@ import (
 )
 
 // The labels follow Art. 11a of Directive 2011/83/EU; the texts are the
-// approved wording and change only with it.
+// approved wording and change only with it. The texts on the deletion
+// after the grace period are placeholders until that wording is approved.
 const (
 	withdrawNotLoggedIn = `This device is not logged in. Run "falar withdraw" on a logged-in device, or withdraw by email to hello@falar.dev.`
 	withdrawUnchanged   = "Nothing was sent. Your contract and your account are unchanged."
 	withdrawStatement   = "I withdraw from my contract for the falar beta."
 	withdrawEffects     = "When you confirm:\n" +
 		"  The relay records your statement and mails you a receipt with its date and time.\n" +
-		"  Your account is deleted at once and cannot be restored: devices, device chain,\n" +
-		"  sessions, queued messages, files and links. falar stops working on all your devices.\n" +
+		"  falar stops working on all your devices at once. Your account is deleted with its\n" +
+		"  devices, device chain, sessions, queued messages, files and links 72 hours later,\n" +
+		"  unless you log in again before then, which cancels the withdrawal.\n" +
 		"  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
 		"  your contract with immediate effect in the same way.\n"
@@ -116,13 +118,14 @@ func (c *CLI) withdraw(ctx context.Context) error {
 			return unsent(err)
 		}
 		term.Printf("%s\n", st.warn("No answer from the relay ("+strings.TrimSuffix(noAnswerReason(ctx, err), ".")+"). If it received your withdrawal, a receipt is on its way to "+
-			escape(receipt)+" and your account is being deleted; otherwise nothing has changed.\n"+
-			`Run "falar withdraw" again to find out, or write to hello@falar.dev.`))
+			escape(receipt)+" and your account will be deleted; otherwise nothing has changed.\n"+
+			"The receipt mail tells you which, or write to hello@falar.dev."))
 		return errShown
 	}
-	term.Printf("%s\n%s\n", st.ok("Withdrawal received at "+w.ReceivedAt.UTC().Format(time.RFC3339)+" (UTC). A receipt is on its way to "+escape(w.ReceiptTo)+"."),
-		"Your account is being deleted. To remove falar from this machine: falar setup --remove")
-	term.Printf("Then delete falar's data directory: %s\n", escape(c.Dirs.Data))
+	term.Printf("%s\n", st.ok("Withdrawal received at "+w.ReceivedAt.UTC().Format(time.RFC3339)+" (UTC). A receipt is on its way to "+escape(w.ReceiptTo)+"."))
+	term.Printf("Your account will be deleted at %s (UTC). To cancel the withdrawal before then, run \"falar login\".\n"+
+		"Once it is deleted, remove falar from this machine with \"falar setup --remove\" and delete falar's data directory: %s\n",
+		w.DeleteAt.UTC().Format(time.RFC3339), escape(c.Dirs.Data))
 	return nil
 }
 
