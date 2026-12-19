@@ -737,8 +737,8 @@ A message carries text, files or both: at most 5 files, each at most the account
 | Control envelopes | per device a burst of 20, then 60 per minute; 50,000 per account per day by default | relay setting |
 | Machines (active `device` entries) | 10 by default, at most 100 | relay setting per account |
 | Full chain loads | 20 per hour per account by default | relay setting |
-| Mails | 4,000 per day relay-wide; of these, login codes to addresses without an account 3,000, and 10 per mailbox; by default | relay setting |
-| Account with no chain link | deleted 7 days after it was created, by default, once it accepted the current terms version | relay setting |
+| Mails | 4,000 per day relay-wide, of which login codes to addresses without an account at most 3,000 and at most 10 per mailbox, by default | relay setting |
+| Account with no chain link | deleted 7 days after it was created, by default, if it accepted the current terms version | relay setting |
 | Withdrawal name | 200 bytes | `api.MaxWithdrawName` |
 | Withdrawals | 3 per hour per device | relay |
 
@@ -1156,7 +1156,7 @@ Cross-account links (section 16) add routes to both sockets, each within the 8 K
 - `daemon.sock`: `POST /links` takes `session`, omitted when empty, and answers a list of links: every link for an empty session, else the links that session holds. Each entry gives the link's `id`, `label`, linked session name (`session`), the live session holding it (`holder`, omitted when none), `role`, `state`, `files_in`, `wake`, `files_out` (whether the other side accepts files), and, each omitted when empty, `fingerprint`, `expires_at`, `ended` (the end's text) and `unread` (the link's messages still unread). `POST /send` takes `link`, a label or link ID, instead of `to`, and the status counts the links that have not ended in `links`.
 - `admin.sock`: `GET /links/sessions` (each live session of this device with its `id`, `name` and `dir`, the full working directory, empty while unknown), `POST /links/invite` (`session`, `dir` as the terminal showed it, `label`; answers the link's `id`, the `invite` string and `expires_at`), `POST /links/redeem` (`session`, `dir`, `invite`, `label`, `files`, `wake`), `POST /links/{id}/accept` (`fingerprint` as the terminal showed it, `files`, `wake`), `POST /links/{id}/scope` (`files`, `wake`) and `POST /links/{id}/revoke`, each but the invite answering the link's entry. Only `falar link` calls them, after confirming each step on the controlling terminal (section 16.7).
 
-The account routes of `admin.sock` relay the routes of section 14.15 with the same bodies: `GET /account` answers `Account`, and `POST /account/withdraw` takes `Withdraw` and answers `Withdrawn`. A token the relay refuses answers 401, and a device that is not set up 503. A withdrawal the relay refused with an error code answers 502; any other failure once the request was sent answers 504, since the relay may have received it, and `falar withdraw` then says so instead of reporting that nothing changed. Only `falar withdraw` calls them, after confirming on the controlling terminal. After a withdrawal the daemon records its token as refused and stops its relay connection, as when the relay refuses the token.
+The account routes of `admin.sock` relay the routes of section 14.15 with the same bodies: `GET /account` answers `Account`, and `POST /account/withdraw` takes `Withdraw` and answers `Withdrawn`. A token the relay refuses answers 401, and a device that is not set up 503. A withdrawal the relay refused with an error code other than `internal` answers 502; any other failure once the request was sent answers 504, since the relay may have received it, and `falar withdraw` then says so instead of reporting that nothing changed. Only `falar withdraw` calls them, after confirming on the controlling terminal. After a withdrawal the daemon records its token as refused and stops its relay connection, as when the relay refuses the token.
 
 ### 15.2 Correlation
 
@@ -1168,7 +1168,7 @@ A falar session is one agent session of a harness, and keeps its ID while the ha
 
 Codex session IDs must be canonical lowercase UUIDs. Claude Code session IDs and agent IDs are 1 to 128 printable ASCII characters.
 
-A new session is named after the device and the base name of its working directory, `<device>/<dir>`. No two live sessions of a device share a name: a new or revived session whose name another live session holds gets the first of `<name>-2` to `<name>-99` that no live session holds and no link that has not ended names, and a rename onto a name another live session holds is refused.
+A new session is named after the device and the base name of its working directory, `<device>/<dir>`. A new or revived session whose name another live session of the device holds gets the first of `<name>-2` to `<name>-99` that no live session holds and no link that has not ended names, and a rename onto a name another live session holds is refused.
 
 ### 15.3 Hook events
 
