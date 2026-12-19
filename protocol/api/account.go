@@ -6,10 +6,13 @@ import "time"
 const MaxWithdrawName = 200
 
 // Account answers GET /v1/account. Email is the account's stored address,
-// empty when it has none.
+// empty when it has none. WithdrawalFinal reports that the account
+// cancelled a deletion within the last 30 days, so a withdrawal now cannot
+// be cancelled by login.
 type Account struct {
-	ID    string `json:"id"`
-	Email string `json:"email,omitempty"`
+	ID              string `json:"id"`
+	Email           string `json:"email,omitempty"`
+	WithdrawalFinal bool   `json:"withdrawal_final,omitempty"`
 }
 
 // Withdraw is POST /v1/account/withdraw: the caller's account withdraws
@@ -30,4 +33,7 @@ type Withdrawn struct {
 	// DeleteAt is when the relay deletes the account unless a login
 	// cancels the deletion before then.
 	DeleteAt time.Time `json:"delete_at"`
+	// Final reports that no login can cancel this deletion; the account is
+	// deleted at DeleteAt.
+	Final bool `json:"final,omitempty"`
 }
