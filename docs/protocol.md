@@ -739,7 +739,7 @@ A message carries text, files or both: at most 5 files, each at most the account
 | Control envelopes | per device a burst of 20, then 60 per minute; 50,000 per account per day by default | relay setting |
 | Machines (active `device` entries) | 10 by default, at most 100 | relay setting per account |
 | Full chain loads | 20 per hour per account by default | relay setting |
-| Login code mails | 2,900 per UTC day relay-wide, of which the last 1,000 only to accounts at least 30 days old with a chain, 3 a day per mailbox; a code to an address without an account takes 2 of a daily share of 1,500, at most 10 a day per mailbox; codes to an account's own address at most 10 a day per mailbox and client, 50 per client and 200 per IPv6 /48 or IPv4 /24, and once half the day's budget is used 100 per recipient domain; by default | relay setting |
+| Login code mails | 2,900 per UTC day relay-wide, of which the last 1,000 only to accounts at least 30 days old with a chain, 3 a day per mailbox; a code to an address without an account takes 2 of a daily share of 1,500, at most 10 a day per mailbox; codes to an account's own address at most 10 a day per mailbox and client, 50 per client and 200 per IPv6 /48 or IPv4 /24, and once half the day's budget is used 100 per recipient domain except for accounts at least 30 days old with a chain; by default | relay setting |
 | Sign-ups | 600 accounts per UTC day, email and GitHub together; 20 email sign-ups per recipient domain a day, 2 once half the day's accounts were created, large mail providers exempt; by default | relay setting |
 | Outbox mails | withdrawal receipts 600 and contract confirmations 900 per UTC day, retries included, by default; past its budget a mail waits for the next day; the operator digest, at most one an hour, has no budget | relay setting |
 | New contracts | paused once the day's confirmations, sent and waiting, reach 750 for sign-ups and new terms versions and 900 for cancellations, by default | relay setting |
@@ -870,7 +870,7 @@ Mail limits: the relay counts the mails it hands to its mail server per UTC day,
 
 - Login codes have a budget of 2,900 a day; its last 1,000 go only to accounts created at least 30 days ago that have a chain, at most 3 a day per mailbox.
 - A code to an address without an account takes 2 of a daily share of 1,500, since it can lead to a contract confirmation, and such a mailbox gets at most 10 codes a day. No such code goes out while no account could be created for the address (below).
-- A code to an account's own address is capped at 10 a day per mailbox and client, 50 a day per client, and 200 a day per IPv6 /48 or IPv4 /24; once half the day's code budget is used, also at 100 a day per recipient domain.
+- A code to an account's own address is capped at 10 a day per mailbox and client, 50 a day per client, and 200 a day per IPv6 /48 or IPv4 /24; once half the day's code budget is used, also at 100 a day per recipient domain, except for accounts at least 30 days old with a chain.
 
 Sign-ups: at most 600 accounts are created per UTC day, by email and GitHub together, and at most 20 by email per recipient domain a day, 2 once 300 accounts were created that day. Large mail providers (a relay setting listing domains such as `gmail.com` and `outlook.com`) are exempt from the per-domain limits. A sign-up past a limit is refused with `rate_limited` and a `retry_after` up to 00:00 UTC. All defaults here are relay settings.
 
