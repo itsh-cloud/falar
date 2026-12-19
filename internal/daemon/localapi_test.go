@@ -208,6 +208,7 @@ func TestAdminRoutesOnlyOnAdminSocket(t *testing.T) {
 	for _, r := range []struct{ method, path string }{
 		{http.MethodGet, "/devices"}, {http.MethodGet, "/pairings"},
 		{http.MethodPost, "/pairings/" + randomHex(16) + "/approve"}, {http.MethodPost, "/devices/x/revoke"},
+		{http.MethodGet, PathAccount}, {http.MethodPost, PathWithdraw},
 	} {
 		if code, _ := call(t, sock, r.method, r.path, nil, nil); code != http.StatusNotFound {
 			t.Fatalf("%s %s on the daemon socket: %d", r.method, r.path, code)

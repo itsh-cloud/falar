@@ -1,0 +1,192 @@
+package daemon
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
+)
+
+func (f *fakeRelay) getAccount(w http.ResponseWriter, _ *http.Request, _ devicekey.ID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	writeJSON(w, api.Account{ID: f.account, Email: f.email})
+}
+
+// postWithdraw records a withdrawal and deletes the account's tokens, as
+// the deletion that follows it does.
+func (f *fakeRelay) postWithdraw(w http.ResponseWriter, r *http.Request, _ devicekey.ID) {
+	var in api.Withdraw
+	if err := api.Decode(r.Body, api.MaxSmallBody, &in); err != nil {
+		writeRelayError(w, api.CodeBadRequest, 0)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.withdrawCode != "" {
+		writeRelayError(w, f.withdrawCode, 0)
+		return
+	}
+	f.withdrawals = append(f.withdrawals, in)
+	clear(f.tokens)
+	out := api.Withdrawn{Account: f.account, ReceivedAt: time.Now().UTC(), ReceiptTo: f.email}
+	if f.withdrawn != nil {
+		out = *f.withdrawn
+	}
+	writeJSON(w, out)
+}
+
+func (f *fakeRelay) withdrawCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.withdrawals)
+}
+
+func TestWithdrawRoute(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	tn.relay.mu.Lock()
+	tn.relay.email = "ada@example.org"
+	tn.relay.mu.Unlock()
+	_, admin := serveNode(t, a, nil)
+
+	var acct api.Account
+	if code, msg := call(t, admin, http.MethodGet, PathAccount, nil, &acct); code != 200 || acct != (api.Account{ID: tn.account, Email: "ada@example.org"}) {
+		t.Fatalf("account: %d %s %+v", code, msg, acct)
+	}
+	var got api.Withdrawn
+	if code, msg := call(t, admin, http.MethodPost, PathWithdraw, api.Withdraw{Name: "Ada"}, &got); code != 200 {
+		t.Fatalf("withdraw: %d %s", code, msg)
+	}
+	if got.Account != tn.account || got.ReceiptTo != "ada@example.org" || got.ReceivedAt.IsZero() {
+		t.Errorf("withdrawn %+v", got)
+	}
+	tn.relay.mu.Lock()
+	sent := tn.relay.withdrawals
+	tn.relay.mu.Unlock()
+	if len(sent) != 1 || sent[0] != (api.Withdraw{Name: "Ada"}) {
+		t.Errorf("relay received %+v", sent)
+	}
+	// The device is left as after a refused token, at once: run ends and
+	// the mark is on disk.
+	if st := a.d.status().State; st != StateTokenRevoked {
+		t.Errorf("state %q", st)
+	}
+	select {
+	case <-a.d.revoked:
+	default:
+		t.Error("run was not ended")
+	}
+	if _, ok, err := a.d.store.TokenRefused(); err != nil || !ok {
+		t.Errorf("refused-token mark: %v %v", ok, err)
+	}
+	if code, msg := call(t, admin, http.MethodGet, PathAccount, nil, nil); code != http.StatusUnauthorized || msg != StateTokenRevoked {
+		t.Errorf("account after the withdrawal: %d %s", code, msg)
+	}
+}
+
+func TestWithdrawRouteRefusals(t *testing.T) {
+	tn := newNet(t, "alpha")
+	a := tn.nodes[0]
+	tn.relay.mu.Lock()
+	tn.relay.email = "ada@example.org"
+	tn.relay.mu.Unlock()
+	_, admin := serveNode(t, a, nil)
+	for name, w := range map[string]api.Withdraw{
+		"name too long":       {Name: strings.Repeat("n", api.MaxWithdrawName+1)},
+		"name with a control": {Name: "Ada\x1b[2K"},
+		"name with an rlo":    {Name: "Ada\u202e"},
+		"address with space":  {Email: "a b@example.org"},
+		"address without at":  {Email: "example.org"},
+		"address too long":    {Email: strings.Repeat("a", 250) + "@x.org"},
+	} {
+		if code, _ := call(t, admin, http.MethodPost, PathWithdraw, w, nil); code != http.StatusBadRequest {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	if code, _ := call(t, admin, http.MethodPost, PathWithdraw, api.Withdraw{Name: strings.Repeat("n", api.MaxWithdrawName)}, nil); code != 200 {
+		t.Errorf("a 200-byte name: %d", code)
+	}
+	if n := tn.relay.withdrawCount(); n != 1 {
+		t.Errorf("%d withdrawals reached the relay", n)
+	}
+}
+
+func TestWithdrawRouteRelayFailures(t *testing.T) {
+	for name, c := range map[string]struct {
+		code     string
+		answer   *api.Withdrawn
+		status   int
+		text     string
+		revoked  bool
+		dropAuth bool
+	}{
+		"rate limited":    {code: api.CodeRateLimited, status: http.StatusBadGateway, text: api.Error{Code: api.CodeRateLimited}.Text()},
+		"bad request":     {code: api.CodeBadRequest, status: http.StatusBadGateway, text: api.Error{Code: api.CodeBadRequest}.Text()},
+		"token refused":   {dropAuth: true, status: http.StatusUnauthorized, text: StateTokenRevoked},
+		"other account":   {answer: &api.Withdrawn{Account: randomHex(16), ReceivedAt: time.Now(), ReceiptTo: "a@example.org"}, status: http.StatusBadGateway, text: "the relay's answer to the withdrawal is invalid"},
+		"no receipt time": {answer: &api.Withdrawn{ReceiptTo: "a@example.org"}, status: http.StatusBadGateway, text: "the relay's answer to the withdrawal is invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tn := newNet(t, "alpha")
+			a := tn.nodes[0]
+			_, admin := serveNode(t, a, nil)
+			tn.relay.mu.Lock()
+			tn.relay.withdrawCode = c.code
+			if c.answer != nil {
+				ans := *c.answer
+				if ans.Account == "" {
+					ans.Account = tn.account
+				}
+				tn.relay.withdrawn = &ans
+			}
+			if c.dropAuth {
+				clear(tn.relay.tokens)
+			}
+			tn.relay.mu.Unlock()
+			if code, msg := call(t, admin, http.MethodPost, PathWithdraw, api.Withdraw{}, nil); code != c.status || msg != c.text {
+				t.Errorf("answer %d %q, want %d %q", code, msg, c.status, c.text)
+			}
+			if !c.dropAuth && a.d.status().State != StateRunning {
+				t.Errorf("state %q", a.d.status().State)
+			}
+		})
+	}
+	t.Run("relay unreachable", func(t *testing.T) {
+		tn := newNet(t, "alpha")
+		a := tn.nodes[0]
+		_, admin := serveNode(t, a, nil)
+		_ = tn.relay.srv.Listener.Close()
+		tn.relay.srv.CloseClientConnections()
+		if code, msg := call(t, admin, http.MethodPost, PathWithdraw, api.Withdraw{}, nil); code != http.StatusBadGateway || msg != "the relay could not be reached" {
+			t.Errorf("answer %d %q", code, msg)
+		}
+	})
+}
+
+// falar withdraw reads this answer as "not logged in".
+func TestAccountRoutesNotSetUp(t *testing.T) {
+	sv := newServer(slog.New(slog.DiscardHandler))
+	path := filepath.Join(t.TempDir(), "admin.sock")
+	ln, err := sv.listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = sv.serve(ctx, ln, true) }()
+	for _, r := range []struct {
+		method, path string
+		in           any
+	}{{http.MethodGet, PathAccount, nil}, {http.MethodPost, PathWithdraw, api.Withdraw{}}} {
+		if code, msg := call(t, path, r.method, r.path, r.in, nil); code != http.StatusServiceUnavailable || msg != StateNotSetUp {
+			t.Errorf("%s: %d %q", r.path, code, msg)
+		}
+	}
+}

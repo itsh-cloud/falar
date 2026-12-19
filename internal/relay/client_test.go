@@ -171,6 +171,14 @@ func TestRequestShape(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case api.PathChain:
 			writeJSON(w, 200, api.ChainPage{Links: nil, Seq: 3})
+		case api.PathAccount:
+			writeJSON(w, 200, api.Account{ID: "acct", Email: "a@example.org"})
+		case api.PathWithdraw:
+			var in api.Withdraw
+			if err := api.Decode(r.Body, api.MaxSmallBody, &in); err != nil || in.Name != "Ada" {
+				t.Errorf("withdraw body %+v %v", in, err)
+			}
+			writeJSON(w, 200, api.Withdrawn{Account: "acct", ReceiptTo: "a@example.org"})
 		}
 	}))
 	ctx := context.Background()
@@ -183,10 +191,18 @@ func TestRequestShape(t *testing.T) {
 	if p, err := c.Chain(ctx, 2); err != nil || p.Seq != 3 {
 		t.Fatalf("Chain: %+v %v", p, err)
 	}
+	if a, err := c.Account(ctx); err != nil || a.ID != "acct" || a.Email != "a@example.org" {
+		t.Fatalf("Account: %+v %v", a, err)
+	}
+	if w, err := c.Withdraw(ctx, api.Withdraw{Name: "Ada"}); err != nil || w.Account != "acct" {
+		t.Fatalf("Withdraw: %+v %v", w, err)
+	}
 	want := []string{
 		"GET /v1/config auth= ct=",
 		"POST /v1/ack auth=Bear ct=application/json",
 		"GET /v1/chain?from=2 auth=Bear ct=",
+		"GET /v1/account auth=Bear ct=",
+		"POST /v1/account/withdraw auth=Bear ct=application/json",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
