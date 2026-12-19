@@ -1,0 +1,277 @@
+package cli
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
+	"falar.dev/falar/internal/paths"
+	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
+)
+
+func (f *fakeAdmin) Account(context.Context) (api.Account, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.accountReads++
+	return f.account, f.accountErr
+}
+
+func (f *fakeAdmin) Withdraw(_ context.Context, w api.Withdraw) (api.Withdrawn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.withdrawals = append(f.withdrawals, w)
+	if f.withdrawErr != nil {
+		return api.Withdrawn{}, f.withdrawErr
+	}
+	to := w.Email
+	if to == "" {
+		to = f.account.Email
+	}
+	return api.Withdrawn{Account: f.account.ID, ReceivedAt: withdrawnAt, ReceiptTo: to}, nil
+}
+
+const withdrawAccount = "0123456789abcdef0123456789abcdef"
+
+var withdrawnAt = time.Date(2026, 12, 20, 9, 30, 0, 0, time.FixedZone("CET", 3600))
+
+// withdrawHarness is a logged-in device of an account with address, on
+// the relay relay.falar.dev.
+func withdrawHarness(t *testing.T, email string) *harness {
+	t.Helper()
+	h := newHarness(t, nil)
+	if err := paths.SaveCredentials(h.dirs, paths.Credentials{Relay: "https://relay.falar.dev", Account: withdrawAccount,
+		DeviceID: devicekey.ID{7}, DeviceToken: "fdt_" + strings.Repeat("A", 43)}); err != nil {
+		t.Fatal(err)
+	}
+	h.admin.account = api.Account{ID: withdrawAccount, Email: email}
+	return h
+}
+
+func withdrawEffectsText() string {
+	return "When you confirm:\n" +
+		"  The relay records your statement and mails you a receipt with its date and time.\n" +
+		"  Your account is deleted at once and cannot be restored: devices, device chain,\n" +
+		"  sessions, queued messages, files and links. falar stops working on all your devices.\n" +
+		"  You pay nothing and owe nothing.\n" +
+		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
+		"  your contract with immediate effect in the same way.\n\n"
+}
+
+const (
+	withdrawHead = "Withdraw from contract (Vertrag widerrufen)\n\n" +
+		"You are about to withdraw from your contract for the falar beta.\n" +
+		"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n"
+	withdrawNoChange = "Nothing was sent. Your contract and your account are unchanged.\n"
+)
+
+func TestWithdraw(t *testing.T) {
+	t.Run("stored address", func(t *testing.T) {
+		h := withdrawHarness(t, "ada@example.org")
+		h.term.answer("Ada Lovelace", "y")
+		code, out := h.run(nil, "withdraw")
+		if code != 0 || out != "" {
+			t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+		}
+		want := withdrawHead +
+			"  Receipt:   by email to ada@example.org\n\n" +
+			"Your name, as it should appear on the receipt (optional): \n" +
+			"Your withdrawal statement:\n" +
+			"  I withdraw from my contract for the falar beta.\n" +
+			"  Name:      Ada Lovelace\n" +
+			"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n" +
+			"  Receipt:   by email to ada@example.org\n\n" +
+			withdrawEffectsText() +
+			"Confirm withdrawal [y/N] " +
+			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). A receipt is on its way to ada@example.org.\n" +
+			"Your account is being deleted. To remove falar from this machine: falar setup --remove\n"
+		if got := h.term.output(); got != want {
+			t.Errorf("terminal:\n%s\nwant:\n%s", got, want)
+		}
+		if len(h.admin.withdrawals) != 1 || h.admin.withdrawals[0] != (api.Withdraw{Name: "Ada Lovelace"}) {
+			t.Errorf("withdrawals %+v", h.admin.withdrawals)
+		}
+	})
+	t.Run("no stored address", func(t *testing.T) {
+		h := withdrawHarness(t, "")
+		h.term.answer("me@example.org", "", "y")
+		code, out := h.run(nil, "withdraw")
+		if code != 0 {
+			t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+		}
+		want := withdrawHead +
+			"Email address for the receipt: \n" +
+			"Your name, as it should appear on the receipt (optional): \n" +
+			"Your withdrawal statement:\n" +
+			"  I withdraw from my contract for the falar beta.\n" +
+			"  Name:      not given\n" +
+			"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n" +
+			"  Receipt:   by email to me@example.org\n\n" +
+			withdrawEffectsText() +
+			"Confirm withdrawal [y/N] " +
+			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). A receipt is on its way to me@example.org.\n"
+		if got := h.term.output(); !strings.HasPrefix(got, want) {
+			t.Errorf("terminal:\n%s\nwant it to start with:\n%s", got, want)
+		}
+		if len(h.admin.withdrawals) != 1 || h.admin.withdrawals[0] != (api.Withdraw{Email: "me@example.org"}) {
+			t.Errorf("withdrawals %+v", h.admin.withdrawals)
+		}
+	})
+}
+
+// Every step before the confirmation can end the command, and none of them
+// sends anything.
+func TestWithdrawRefusedSendsNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		email   string
+		answers []string
+	}{
+		"no":                {"ada@example.org", []string{"Ada", "n"}},
+		"empty confirm":     {"ada@example.org", []string{"Ada", ""}},
+		"yes spelt out":     {"ada@example.org", []string{"Ada", "yes"}},
+		"name too long":     {"ada@example.org", []string{strings.Repeat("n", api.MaxWithdrawName+1), "y"}},
+		"name with escape":  {"ada@example.org", []string{"Ada\x1b[2K", "y"}},
+		"no receipt":        {"", []string{"", "Ada", "y"}},
+		"receipt not email": {"", []string{"not an address", "Ada", "y"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := withdrawHarness(t, c.email)
+			h.term.answer(c.answers...)
+			code, out := h.run(nil, "withdraw")
+			if code != 1 || out != "" || !strings.HasSuffix(h.term.output(), withdrawNoChange) {
+				t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+			}
+			if len(h.admin.withdrawals) != 0 {
+				t.Errorf("sent %+v", h.admin.withdrawals)
+			}
+		})
+	}
+	t.Run("interrupted", func(t *testing.T) {
+		h := withdrawHarness(t, "ada@example.org")
+		h.term.block = true
+		ctx, cancel := context.WithCancel(context.Background())
+		h.term.onRead = func() error { cancel(); return nil }
+		if code, out := h.runCtx(ctx, nil, "withdraw"); code != 130 {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		if len(h.admin.withdrawals) != 0 {
+			t.Errorf("sent %+v", h.admin.withdrawals)
+		}
+	})
+	t.Run("typed ahead", func(t *testing.T) {
+		for _, ahead := range [][]string{{"y", "y"}, {"Ada", "y"}} {
+			h := withdrawHarness(t, "ada@example.org")
+			// Both lines are typed while the name is asked for; the
+			// second would answer the confirmation.
+			h.term.onRead = func() error {
+				h.term.mu.Lock()
+				defer h.term.mu.Unlock()
+				if h.term.lines == 1 {
+					h.term.typeahead = []string{ahead[0], ahead[1]}
+				}
+				return nil
+			}
+			if code, _ := h.run(nil, "withdraw"); code != 1 || len(h.admin.withdrawals) != 0 {
+				t.Fatalf("%q: exit %d, sent %+v", ahead, code, h.admin.withdrawals)
+			}
+		}
+	})
+}
+
+func TestWithdrawNeedsTerminal(t *testing.T) {
+	h := withdrawHarness(t, "ada@example.org")
+	h.noTerm = true
+	code, out := h.run(strings.NewReader("Ada\ny\n"), "withdraw")
+	if code != 1 || !strings.Contains(out, errNoTerminal.Error()) {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if h.admin.accountReads != 0 || len(h.admin.withdrawals) != 0 {
+		t.Errorf("reached the daemon: %d reads, %+v", h.admin.accountReads, h.admin.withdrawals)
+	}
+}
+
+func TestWithdrawNoAutoAnswer(t *testing.T) {
+	h := withdrawHarness(t, "ada@example.org")
+	for _, k := range []string{"FALAR_YES", "FALAR_WITHDRAW", "YES", "CI"} {
+		h.env[k] = "y"
+	}
+	if code, _ := h.run(strings.NewReader("Ada\ny\n"), "withdraw"); code != 1 || len(h.admin.withdrawals) != 0 {
+		t.Fatalf("exit %d, sent %+v", code, h.admin.withdrawals)
+	}
+	for _, flag := range []string{"--yes", "-y", "--name=Ada"} {
+		if code, out := h.run(nil, "withdraw", flag); code != 2 {
+			t.Errorf("%s: exit %d:\n%s", flag, code, out)
+		}
+	}
+	if len(h.admin.withdrawals) != 0 {
+		t.Errorf("sent %+v", h.admin.withdrawals)
+	}
+}
+
+func TestWithdrawNotLoggedIn(t *testing.T) {
+	const line = `This device is not logged in. Run "falar withdraw" on a logged-in device, or withdraw by email to hello@falar.dev.` + "\n"
+	h := newHarness(t, nil)
+	code, out := h.run(nil, "withdraw")
+	if code != 1 || out != "" || h.term.output() != line || h.admin.accountReads != 0 {
+		t.Fatalf("no credentials: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	for name, err := range map[string]error{
+		"not set up":    &daemonclient.Error{Status: http.StatusServiceUnavailable, Text: daemon.StateNotSetUp},
+		"token refused": &daemonclient.Error{Status: http.StatusUnauthorized, Text: daemon.StateTokenRevoked},
+	} {
+		h := withdrawHarness(t, "ada@example.org")
+		h.admin.accountErr = err
+		code, out := h.run(nil, "withdraw")
+		if code != 1 || out != "" || h.term.output() != line {
+			t.Errorf("%s: exit %d:\n%s\nterminal:\n%s", name, code, out, h.term.output())
+		}
+		h = withdrawHarness(t, "ada@example.org")
+		h.admin.withdrawErr = err
+		h.term.answer("", "y")
+		code, _ = h.run(nil, "withdraw")
+		if code != 1 || !strings.HasSuffix(h.term.output(), "[y/N] "+line) {
+			t.Errorf("%s at the withdrawal: exit %d\nterminal:\n%s", name, code, h.term.output())
+		}
+	}
+}
+
+func TestWithdrawRelayRefuses(t *testing.T) {
+	const want = "The withdrawal could not be sent (The relay is temporarily unavailable; try again later). Nothing has changed.\n" +
+		"You can also withdraw by email to hello@falar.dev.\n"
+	refusal := &daemonclient.Error{Status: http.StatusBadGateway, Text: api.Error{Code: api.CodeUnavailable}.Text()}
+	h := withdrawHarness(t, "ada@example.org")
+	h.admin.accountErr = refusal
+	if code, out := h.run(nil, "withdraw"); code != 1 || out != "" || h.term.output() != want {
+		t.Fatalf("account: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	h = withdrawHarness(t, "ada@example.org")
+	h.admin.withdrawErr = refusal
+	h.term.answer("", "y")
+	if code, _ := h.run(nil, "withdraw"); code != 1 || !strings.HasSuffix(h.term.output(), "[y/N] "+want) {
+		t.Fatalf("withdrawal: exit %d\nterminal:\n%s", code, h.term.output())
+	}
+}
+
+func TestWithdrawEscapesRelayStrings(t *testing.T) {
+	h := withdrawHarness(t, "ada@example.org\x1b]52;c;x\x07")
+	h.admin.account.ID = "acct\x1b[2K"
+	h.term.answer("", "y")
+	h.run(nil, "withdraw")
+	out := h.term.output()
+	for i := 0; i < len(out); i++ {
+		if b := out[i]; b < 0x20 && b != '\n' {
+			t.Fatalf("raw control byte %#x in:\n%q", b, out)
+		}
+	}
+}
+
+func TestUsageNamesWithdraw(t *testing.T) {
+	h := newHarness(t, nil)
+	if _, out := h.run(nil); !strings.Contains(out, "\n  falar withdraw    Withdraw from contract here\n") {
+		t.Errorf("usage:\n%s", out)
+	}
+}

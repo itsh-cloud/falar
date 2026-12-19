@@ -92,6 +92,7 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar sessions` | List the account's agent sessions |
 | `falar status` | Connection, alarms, warnings, and each local session's hooks and wake |
 | `falar setup [--remove]` | Install or remove the Claude Code and Codex plugins |
+| `falar withdraw` | Withdraw from contract here: the relay mails a receipt and deletes the account at once |
 | `falar daemon` | Run the per-machine daemon; other commands start it |
 | `falar mcp` | Serve the MCP tools on stdio; the plugins run it |
 | `falar hook EVENT --harness HARNESS` | Handle one harness hook; the plugins run it |

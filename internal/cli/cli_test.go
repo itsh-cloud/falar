@@ -73,6 +73,14 @@ type fakeAdmin struct {
 	invite   daemon.LinkInvite
 	linkInfo daemon.LinkInfo
 	sessions []daemon.LinkSession
+
+	// account answers Account, unless accountErr is set; withdrawals
+	// records the withdrawals in order, which withdrawErr refuses.
+	account      api.Account
+	accountErr   error
+	accountReads int
+	withdrawals  []api.Withdraw
+	withdrawErr  error
 }
 
 func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }
