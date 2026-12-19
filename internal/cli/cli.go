@@ -51,6 +51,7 @@ const usage = `usage:
   falar daemon
   falar mcp
   falar setup [--remove]
+  falar withdraw    Withdraw from contract here
   falar hook EVENT --harness HARNESS
   falar version
 `
@@ -71,6 +72,8 @@ type adminAPI interface {
 	LinkAccept(context.Context, string, daemon.LinkAcceptReq) (daemon.LinkInfo, error)
 	LinkScope(context.Context, string, daemon.LinkScope) (daemon.LinkInfo, error)
 	LinkRevoke(context.Context, string) (daemon.LinkInfo, error)
+	Account(context.Context) (api.Account, error)
+	Withdraw(context.Context, api.Withdraw) (api.Withdrawn, error)
 }
 
 // daemonAPI is the part of the daemon socket the CLI uses.
@@ -114,6 +117,9 @@ type CLI struct {
 	// outSpin is whether waits show a spinner, decided on first use.
 	outSpin *bool
 }
+
+// errShown ends a command with exit code 1 whose outcome it already showed.
+var errShown = errors.New("shown")
 
 // usageError ends the command with exit code 2.
 type usageError struct{ text string }
@@ -191,6 +197,8 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 	case ctx.Err() != nil:
 		_, _ = fmt.Fprintln(c.Err, "\n"+c.errStyles().bad("falar: interrupted"))
 		return 130
+	case errors.Is(err, errShown):
+		return 1
 	case errors.As(err, &ue):
 		if ue.text != "" {
 			_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+ue.text))
@@ -224,6 +232,7 @@ func (c *CLI) dispatch(ctx context.Context, args []string) error {
 		"status":   c.status,
 		"daemon":   func(ctx context.Context) error { return daemon.Run(ctx, c.Dirs) },
 		"mcp":      func(ctx context.Context) error { return mcpserver.Run(ctx, c.Dirs) },
+		"withdraw": c.withdraw,
 		"version": func(context.Context) error {
 			_, _ = fmt.Fprintln(c.Out, "falar", c.outStyles().hi(Version))
 			return nil
