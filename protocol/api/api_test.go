@@ -274,12 +274,13 @@ func TestErrorTextIgnoresMessage(t *testing.T) {
 			t.Errorf("%s: status %d", code, s)
 		}
 	}
-	if len(Codes) != 16 {
-		t.Errorf("%d codes, want 16", len(Codes))
+	if len(Codes) != 17 {
+		t.Errorf("%d codes, want 17", len(Codes))
 	}
 	for code, text := range map[string]string{
 		CodeNotInvited:    "falar is in a closed beta. Ask for an invite at https://falar.dev.",
 		CodeTermsRequired: "The beta terms need to be accepted first.",
+		CodeEmailRequired: "GitHub reports no verified primary email address for this account. Verify one at GitHub, or log in with an email code.",
 	} {
 		if !slices.Contains(Codes, code) {
 			t.Errorf("%s: not in Codes", code)
@@ -309,6 +310,9 @@ func TestConfigBetaFields(t *testing.T) {
 	}
 	if want := `{"github_client_id":"","email_login":false}`; string(b) != want {
 		t.Errorf("Config{} = %s, want %s", b, want)
+	}
+	if b, _ := json.Marshal(Config{BetaLimits: "x"}); !strings.Contains(string(b), `"beta_limits":"x"`) {
+		t.Errorf("Config with limits = %s", b)
 	}
 }
 
