@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -76,7 +77,7 @@ func (c *CLI) withdraw(ctx context.Context) error {
 			return err
 		}
 		if req.Email == "" || daemon.CheckWithdraw(api.Withdraw{Email: req.Email}) != nil {
-			term.Printf("%s\n", st.warn(withdrawUnchanged))
+			term.Printf("%s\n%s\n", st.bad("The receipt address is not valid: it needs a name, an @ and a domain with a dot, like ada@example.org."), st.warn(withdrawUnchanged))
 			return errShown
 		}
 		receipt = req.Email
@@ -88,7 +89,8 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		return err
 	}
 	if daemon.CheckWithdraw(api.Withdraw{Name: req.Name}) != nil {
-		term.Printf("%s\n", st.warn(withdrawUnchanged))
+		term.Printf("%s\n%s\n", st.bad(fmt.Sprintf("The name is not valid: it may hold only letters, digits, spaces and . ' - and at most %d bytes.", api.MaxWithdrawName)),
+			st.warn(withdrawUnchanged))
 		return errShown
 	}
 	name := escape(req.Name)

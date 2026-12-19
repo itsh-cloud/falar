@@ -29,25 +29,40 @@ const maxReceiptAddress = 254
 // unauthorized; falar withdraw reads its status as "not logged in".
 var errTokenRefused = userErr(http.StatusUnauthorized, "%s", StateTokenRevoked)
 
+// Errors of CheckWithdraw, one per field.
+var (
+	errWithdrawName   = fmt.Errorf("the name may hold only letters, digits, spaces and . ' - and at most %d bytes", api.MaxWithdrawName)
+	errReceiptAddress = errors.New("the receipt address needs a name, an @ and a domain with a dot")
+)
+
 // CheckWithdraw refuses a withdrawal whose name or receipt address the
-// relay would refuse, or that would put control characters into the
-// receipt.
+// relay refuses. The name goes into a mail falar sends, so it is held to
+// the characters of a person's name.
 func CheckWithdraw(w api.Withdraw) error {
-	if len(w.Name) > api.MaxWithdrawName || !utf8.ValidString(w.Name) || strings.ContainsFunc(w.Name, controlOrFormat) {
-		return fmt.Errorf("the name must be at most %d bytes, without control or format characters", api.MaxWithdrawName)
+	if len(w.Name) > api.MaxWithdrawName || !utf8.ValidString(w.Name) || strings.ContainsFunc(w.Name, notNameRune) {
+		return errWithdrawName
 	}
 	if w.Email == "" {
 		return nil
 	}
-	local, domain, ok := strings.Cut(w.Email, "@")
-	if len(w.Email) > maxReceiptAddress || !ok || local == "" || domain == "" ||
-		strings.ContainsFunc(w.Email, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
-		return errors.New("the receipt address is not an email address")
+	_, domain, _ := strings.Cut(w.Email, "@")
+	if !addressShape(w.Email) || !strings.Contains(domain, ".") || strings.HasPrefix(domain, "[") {
+		return errReceiptAddress
 	}
 	return nil
 }
 
-func controlOrFormat(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf) }
+func notNameRune(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" .'-", r)
+}
+
+// addressShape reports whether s is at most 254 bytes of visible ASCII with
+// one @ and text on both sides.
+func addressShape(s string) bool {
+	local, domain, ok := strings.Cut(s, "@")
+	return len(s) <= maxReceiptAddress && ok && local != "" && domain != "" && !strings.Contains(domain, "@") &&
+		!strings.ContainsFunc(s, func(r rune) bool { return r < 0x21 || r > 0x7e })
+}
 
 // accountInfo reads the account's ID and stored address from the relay.
 func (d *daemon) accountInfo(ctx context.Context) (api.Account, error) {
@@ -80,7 +95,7 @@ func (d *daemon) withdraw(ctx context.Context, w api.Withdraw) (api.Withdrawn, e
 		}
 		return api.Withdrawn{}, d.accountFailure("the withdrawal failed", err)
 	}
-	if got.Account != d.account || got.ReceivedAt.IsZero() || got.ReceiptTo == "" || CheckWithdraw(api.Withdraw{Email: got.ReceiptTo}) != nil {
+	if got.Account != d.account || got.ReceivedAt.IsZero() || !addressShape(got.ReceiptTo) {
 		return api.Withdrawn{}, userErr(http.StatusGatewayTimeout, "the relay's answer was invalid")
 	}
 	d.log.Info("the account withdrew from its contract", "received_at", got.ReceivedAt)

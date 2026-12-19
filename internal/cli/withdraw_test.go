@@ -139,6 +139,9 @@ func TestWithdrawRefusedSendsNothing(t *testing.T) {
 		"name with escape":  {"ada@example.org", []string{"Ada\x1b[2K", "y"}},
 		"no receipt":        {"", []string{"", "Ada", "y"}},
 		"receipt not email": {"", []string{"not an address", "Ada", "y"}},
+		"name with a link":  {"ada@example.org", []string{"Ada https://evil.example", "y"}},
+		"receipt no dot":    {"", []string{"me@localhost", "Ada", "y"}},
+		"receipt ip":        {"", []string{"me@[127.0.0.1]", "Ada", "y"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := withdrawHarness(t, c.email)
@@ -146,6 +149,11 @@ func TestWithdrawRefusedSendsNothing(t *testing.T) {
 			code, out := h.run(nil, "withdraw")
 			if code != 1 || out != "" || !strings.HasSuffix(h.term.output(), withdrawNoChange) {
 				t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+			}
+			field := map[bool]string{true: "The name is not valid: it may hold only letters, digits, spaces and . ' - and at most 200 bytes.\n" + withdrawNoChange,
+				false: "The receipt address is not valid: it needs a name, an @ and a domain with a dot, like ada@example.org.\n" + withdrawNoChange}
+			if bad := strings.HasPrefix(name, "name"); (bad || strings.HasPrefix(name, "receipt") || name == "no receipt") && !strings.HasSuffix(h.term.output(), field[bad]) {
+				t.Errorf("the refusal does not name the field:\n%s", h.term.output())
 			}
 			if len(h.admin.withdrawals) != 0 {
 				t.Errorf("sent %+v", h.admin.withdrawals)
