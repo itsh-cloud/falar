@@ -40,7 +40,7 @@ Known limits:
 
 - Any unrestricted device can revoke every other device. A thief who acts first can lock the owner out of the account.
 - The reference client keeps its keys in a file readable only by its OS user (mode 0600), so every process running as that user, agents included, can read them. On macOS a keychain item can be limited to one signed binary, which the reference client does not use yet. On Linux the desktop keyrings hand an item to any process of the same user, so they protect the keys no better than the file.
-- Any process running as the same OS user can approve and revoke devices through the client daemon's admin socket, which checks only that its peer runs as that user.
+- Any process running as the same OS user can approve and revoke devices and withdraw the account through the client daemon's admin socket, which checks only that its peer runs as that user; so can anyone holding a copy of a device token, against the relay directly. A withdrawal deletes the account only after a grace period, and a login by the owner within it cancels the withdrawal (section 14.15).
 - Filesystem snapshots and backups can keep retired encryption keys and so extend how much past ciphertext a stolen key opens.
 - Each device rotates its encryption key every 7 days and deletes a retired key once no sender may seal to it and no envelope sealed to it, control envelopes included, can still be fresh (section 10.7): about 15 days after the key was set, or about 7 days after its rotation lands when that is later, so a stolen key opens about two weeks of stored ciphertext. A device that is offline for longer than 7 days does not rotate and extends its own exposure window; senders hold messages for a recipient whose current key is older than 8 days.
 - Weekly rotations give a malicious relay validly signed conflicting links on demand: it can refuse a device's rotate link, accept another device's link at the same seq, and later serve the refused link in a conflicting chain. A proven fork stops a device until it pairs again (section 10.4).
@@ -740,7 +740,7 @@ A message carries text, files or both: at most 5 files, each at most the account
 | Mails | 4,000 per day relay-wide, of which login codes to addresses without an account at most 3,000 and at most 10 per mailbox, by default | relay setting |
 | Account with no chain link | deleted 7 days after it was created, by default, if it accepted the current terms version | relay setting |
 | Withdrawal name | 200 bytes | `api.MaxWithdrawName` |
-| Withdrawals | 3 per hour per device | relay |
+| Withdrawals | 3 per hour per device, requests refused as `bad_request` included | relay |
 
 A relay copies the per-account settings into an account when it creates it. relay.falar.dev creates accounts with 2 machines, files of up to 10 MiB, 1 GiB of uploaded files per UTC calendar month and 100 MiB of unexpired blobs.
 
@@ -974,6 +974,7 @@ A receiver refuses a body larger than its cap before decoding it; the relay answ
 | Blob upload and download (raw bytes) | `MaxBlobBody` = 25 MiB + 29 | 26,214,429 |
 | `LinkCreate`, `LinkOffer`, `LinkRedeem`, `LinkAccept`, `LinkAnnounce`, `LinkEnd` | `MaxLinkBody` | 8,192 |
 | `LinkSend` | `MaxSendBody` | 615,765 |
+| `Withdraw` | the relay's withdrawal cap | 4,096 |
 | `LinkCreated` | `MaxSmallBody` | 8,192 |
 | `LinkState` | `MaxLinkState` | 32,768 |
 | `LinkList` | `MaxLinkList`, 64 links of `MaxLinkState` | 2,097,152 |
@@ -1128,7 +1129,7 @@ Each transfer has 10 minutes, and one that moves less than 16 KiB in a 30-second
 
 `GET /v1/account` answers the caller's account ID and its stored email address.
 
-`POST /v1/account/withdraw` is the online withdrawal: the account withdraws from its contract, or ends it, and is deleted. `name` is trimmed and holds at most 200 bytes of letters, combining marks, digits, spaces and `.`, `'` and `-`, so no link or other text can ride a mail falar sends; it is empty when not given. `email` is where the receipt goes, valid as a login address is (section 14.3): required when the account has no stored address, and `bad_request` when it has one, so a device cannot redirect the receipt. In one transaction the relay stores a withdrawal record (the account ID, the time of receipt and, once done, the time of the deletion) and queues the receipt to the stored or given address and a notice to the operator. It then deletes the account with its devices, chain, sessions, queued messages, files and links, which ends every token of the account, and answers `Withdrawn` with its time of receipt. A deletion that fails part way is finished later, and the answer is `Withdrawn` all the same, since the withdrawal was received. A repeated request while the account's deletion is pending answers the stored `Withdrawn` and records and mails nothing again. The receipt's name and address are kept only until the mail server has taken the receipt. A device sends at most 3 withdrawals per hour (`rate_limited`).
+`POST /v1/account/withdraw` is the online withdrawal: the account withdraws from its contract, or ends it, and is deleted. `name` is trimmed and holds at most 200 bytes of letters, combining marks, digits, spaces and `.`, `'` and `-`, so no link or other text can ride a mail falar sends; it is empty when not given. `email` is where the receipt goes, valid as a login address is (section 14.3): required when the account has no stored address, and `bad_request` when it has one, so a device cannot redirect the receipt. In one transaction the relay stores a withdrawal record (the account ID, the time of receipt and, once done, the time of the deletion) and queues the receipt to the stored or given address and a notice to the operator. It then deletes the account with its devices, chain, sessions, queued messages, files and links, which ends every token of the account, and answers `Withdrawn` with its time of receipt. A deletion that fails part way is finished later, and the answer is `Withdrawn` all the same, since the withdrawal was received. A repeated request while the account's deletion is pending answers the stored `Withdrawn` and records and mails nothing again. The receipt's name and address are kept only until the mail server has taken the receipt. A device sends at most 3 withdrawal requests per hour, those refused as `bad_request` included (`rate_limited`).
 
 Clients send a withdrawal only after the user confirmed it on the controlling terminal, and offer no flag or environment variable that answers for the user. The reference client sends it only from `falar withdraw`, through the admin socket (section 15.1), never through an agent's tools, and after the answer leaves the device as after a refused token. It shows `delete_at` and that a login before then cancels the withdrawal. A login that cancels one carries the current terms version like a new contract, so the client asks the limits and terms questions again, and it says when `withdrawal_cancelled` is set.
 
