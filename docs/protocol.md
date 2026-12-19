@@ -965,7 +965,7 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 | `PairingReveal` | `reveal` (Reveal) |
 | `PairingGrant` | `grant` (Grant) |
 | `BlobCreated` | `id` (ID), `expires` (time) |
-| `Account` | `id` (ID), `email` (string, the account's stored address, omitted when it has none), `withdrawal_final` (boolean, omitted when false: the account cancelled a deletion within the last 30 days, so no login can cancel a withdrawal now; section 14.15) |
+| `Account` | `id` (ID), `email` (string, the account's stored address, omitted when it has none), `withdrawal_final` (boolean, omitted when false: the account cancelled a deletion within the last 30 days, so no login can cancel the deletion of a withdrawal now; section 14.15) |
 | `Withdraw` | `name` (string, omitted when empty), `email` (string, the receipt address, omitted when empty; section 14.15) |
 | `Withdrawn` | `account` (ID), `received_at` (time, when the relay received the withdrawal), `receipt_to` (string, the address the receipt goes to), `delete_at` (time, when the relay deletes the account unless a login cancels the deletion first, which `final` rules out), `final` (boolean, omitted when false: no login can cancel this deletion) |
 | link bodies | section 16.6 |

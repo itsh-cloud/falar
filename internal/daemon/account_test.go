@@ -237,7 +237,7 @@ func TestAccountRoutesNotSetUp(t *testing.T) {
 	}
 }
 
-// The admin routes pass on that no login can cancel the withdrawal.
+// The admin routes pass on that no login can cancel the deletion.
 func TestWithdrawRouteFinal(t *testing.T) {
 	tn := newNet(t, "alpha")
 	a := tn.nodes[0]

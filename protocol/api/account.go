@@ -7,8 +7,8 @@ const MaxWithdrawName = 200
 
 // Account answers GET /v1/account. Email is the account's stored address,
 // empty when it has none. WithdrawalFinal reports that the account
-// cancelled a deletion within the last 30 days, so a withdrawal now cannot
-// be cancelled by login.
+// cancelled a deletion within the last 30 days, so no login can cancel the
+// deletion of a withdrawal now.
 type Account struct {
 	ID              string `json:"id"`
 	Email           string `json:"email,omitempty"`
