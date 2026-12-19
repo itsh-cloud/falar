@@ -291,7 +291,8 @@ func TestLoginNewVersionAsksLimits(t *testing.T) {
 // the withdrawal.
 func TestLoginCancelsWithdrawal(t *testing.T) {
 	const cancelled = "The deletion that was scheduled after your withdrawal is cancelled. Your account and its data stay. " +
-		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract.\n" +
+		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract. " +
+		"If you withdraw again within the next 30 days, a login can no longer stop the deletion (§ 7(2) of the terms).\n" +
 		`Run "falar login" on each of your other machines as well.` + "\n"
 	for _, cancel := range []bool{true, false} {
 		r, h, _ := pinnedNoToken(t)

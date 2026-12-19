@@ -89,15 +89,17 @@ func TestWithdrawFinal(t *testing.T) {
 	effects := strings.Replace(withdrawEffectsText,
 		"  Until the deletion you can stop it by logging in again with \"falar login\".\n"+
 			"  That is a new contract: you accept the beta limits and agree to the terms again.\n",
-		"  This withdrawal cannot be cancelled by logging in again: the account cancelled\n"+
-			"  a deletion within the last 30 days.\n", 1)
+		"  This deletion cannot be stopped by logging in again: a login to this account\n"+
+			"  already stopped a deletion less than 30 days ago (§ 7(2) of the terms).\n"+
+			"  After the deletion you can sign up again; the new account starts empty.\n", 1)
 	want := effects +
 		"Confirm withdrawal [y/N] " +
 		"Withdrawal received at 2026-12-20T08:30:00Z (UTC). The receipt goes to ada@example.org.\n" +
 		"falar has stopped working on all your devices.\n" +
 		"Your account and its data will be deleted after 2026-12-23T08:30:00Z (UTC), never earlier.\n" +
-		"This withdrawal cannot be cancelled by logging in again.\n" +
+		"This deletion cannot be stopped by logging in again (§ 7(2) of the terms). Until it runs, the relay accepts no login to this account.\n" +
 		"The relay can postpone the deletion, to 14 days after receipt at most; the receipt names the reasons.\n" +
+		"After the deletion you can sign up again with \"falar login\"; the new account starts without this one's data.\n" +
 		"After that time you can remove falar from this machine: \"falar setup --remove\", then delete the data directory:\n" +
 		"  " + h.dirs.Data + "\n"
 	if got := h.term.output(); effects == withdrawEffectsText || !strings.HasSuffix(got, want) {

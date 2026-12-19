@@ -17,8 +17,7 @@ import (
 
 // The labels follow Art. 11a of Directive 2011/83/EU; the texts are the
 // approved wording and change only with it. The 72 hours and the 14-day
-// cap are fixed by the terms version. The texts for a withdrawal that no
-// login can cancel are provisional until that wording is approved.
+// cap are fixed by the terms version.
 const (
 	withdrawNotLoggedIn = `This device is not logged in. If you have already withdrawn, your withdrawal stands: the receipt mail names the deletion time. Otherwise run "falar withdraw" on a logged-in device, or withdraw by email to hello@falar.dev.`
 	withdrawUnchanged   = "Nothing was sent. Your contract and your account are unchanged."
@@ -33,8 +32,9 @@ const (
 		"  times and the reasons.\n"
 	withdrawCancelable = "  Until the deletion you can stop it by logging in again with \"falar login\".\n" +
 		"  That is a new contract: you accept the beta limits and agree to the terms again.\n"
-	withdrawFinalEffect = "  This withdrawal cannot be cancelled by logging in again: the account cancelled\n" +
-		"  a deletion within the last 30 days.\n"
+	withdrawFinalEffect = "  This deletion cannot be stopped by logging in again: a login to this account\n" +
+		"  already stopped a deletion less than 30 days ago (§ 7(2) of the terms).\n" +
+		"  After the deletion you can sign up again; the new account starts empty.\n"
 	withdrawCosts = "  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
 		"  your contract with immediate effect in the same way.\n"
@@ -135,8 +135,9 @@ func (c *CLI) withdraw(ctx context.Context) error {
 	if w.Final {
 		term.Printf("falar has stopped working on all your devices.\n"+
 			"Your account and its data will be deleted after %s (UTC), never earlier.\n"+
-			"This withdrawal cannot be cancelled by logging in again.\n"+
+			"This deletion cannot be stopped by logging in again (§ 7(2) of the terms). Until it runs, the relay accepts no login to this account.\n"+
 			"The relay can postpone the deletion, to 14 days after receipt at most; the receipt names the reasons.\n"+
+			"After the deletion you can sign up again with \"falar login\"; the new account starts without this one's data.\n"+
 			"After that time you can remove falar from this machine: \"falar setup --remove\", then delete the data directory:\n"+
 			"  %s\n", deleteAt, data)
 		return nil
