@@ -169,6 +169,9 @@ func TestRoundTripEveryType(t *testing.T) {
 		{"LoginResult", LoginResult{Account: hexID, DeviceID: dev, DeviceToken: "fdt_" + strings.Repeat("A", 43), HasChain: true, ChainSeq: 4}, func() any { return new(LoginResult) }},
 		{"LoginResult cancelled", LoginResult{Account: hexID, DeviceID: dev, DeviceToken: "fdt_" + strings.Repeat("A", 43), HasChain: true, ChainSeq: 4, WithdrawalCancelled: true}, func() any { return new(LoginResult) }},
 		{"Withdrawn", Withdrawn{Account: hexID, ReceivedAt: t0, ReceiptTo: "a@example.com", DeleteAt: t0.Add(72 * time.Hour)}, func() any { return new(Withdrawn) }},
+		{"Withdrawn final", Withdrawn{Account: hexID, ReceivedAt: t0, ReceiptTo: "a@example.com", DeleteAt: t0.Add(72 * time.Hour), Final: true}, func() any { return new(Withdrawn) }},
+		{"Account", Account{ID: hexID, Email: "a@example.com"}, func() any { return new(Account) }},
+		{"Account final", Account{ID: hexID, WithdrawalFinal: true}, func() any { return new(Account) }},
 		{"ChainPage", ChainPage{Links: []chain.Link{sampleLink()}, Seq: 4, Head: head, More: true}, func() any { return new(ChainPage) }},
 		{"Append", Append{Link: sampleLink(), Seq: 5}, func() any { return new(Append) }},
 		{"Appended", Appended{Seq: 5, Head: head}, func() any { return new(Appended) }},
@@ -880,4 +883,24 @@ func TestLinkWireBodies(t *testing.T) {
 			t.Error("link event or end reason values")
 		}
 	})
+}
+
+func TestWithdrawalFinalFields(t *testing.T) {
+	for _, c := range []struct {
+		v    any
+		want string
+	}{
+		{Account{ID: "a"}, `{"id":"a"}`},
+		{Account{ID: "a", WithdrawalFinal: true}, `{"id":"a","withdrawal_final":true}`},
+	} {
+		if b, err := json.Marshal(c.v); err != nil || string(b) != c.want {
+			t.Errorf("%+v = %s, want %s", c.v, b, c.want)
+		}
+	}
+	for _, final := range []bool{false, true} {
+		b, err := json.Marshal(Withdrawn{Final: final})
+		if err != nil || strings.Contains(string(b), `"final":true`) != final || strings.Contains(string(b), `"final"`) != final {
+			t.Errorf("Withdrawn final %v = %s", final, b)
+		}
+	}
 }
