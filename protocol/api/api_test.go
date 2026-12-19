@@ -167,6 +167,8 @@ func TestRoundTripEveryType(t *testing.T) {
 		{"EmailStarted", EmailStarted{LoginID: hexID, ExpiresAt: t0}, func() any { return new(EmailStarted) }},
 		{"EmailFinish", EmailFinish{LoginID: hexID, Code: "12345678", Device: hello, Terms: "beta-1"}, func() any { return new(EmailFinish) }},
 		{"LoginResult", LoginResult{Account: hexID, DeviceID: dev, DeviceToken: "fdt_" + strings.Repeat("A", 43), HasChain: true, ChainSeq: 4}, func() any { return new(LoginResult) }},
+		{"LoginResult cancelled", LoginResult{Account: hexID, DeviceID: dev, DeviceToken: "fdt_" + strings.Repeat("A", 43), HasChain: true, ChainSeq: 4, WithdrawalCancelled: true}, func() any { return new(LoginResult) }},
+		{"Withdrawn", Withdrawn{Account: hexID, ReceivedAt: t0, ReceiptTo: "a@example.com", DeleteAt: t0.Add(72 * time.Hour)}, func() any { return new(Withdrawn) }},
 		{"ChainPage", ChainPage{Links: []chain.Link{sampleLink()}, Seq: 4, Head: head, More: true}, func() any { return new(ChainPage) }},
 		{"Append", Append{Link: sampleLink(), Seq: 5}, func() any { return new(Append) }},
 		{"Appended", Appended{Seq: 5, Head: head}, func() any { return new(Appended) }},
