@@ -290,7 +290,9 @@ func TestLoginNewVersionAsksLimits(t *testing.T) {
 // again, since the relay answers terms_required, and says when it cancelled
 // the withdrawal.
 func TestLoginCancelsWithdrawal(t *testing.T) {
-	const cancelled = "This login cancelled the withdrawal of the account; it is not deleted.\n"
+	const cancelled = "The deletion that was scheduled after your withdrawal is cancelled. Your account and its data stay. " +
+		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract.\n" +
+		`Run "falar login" on each of your other machines as well.` + "\n"
 	for _, cancel := range []bool{true, false} {
 		r, h, _ := pinnedNoToken(t)
 		srv := serveTerms(t, nil)
@@ -304,7 +306,8 @@ func TestLoginCancelsWithdrawal(t *testing.T) {
 		r.mu.Unlock()
 		h.term.answer("y", "y")
 		code, out := h.run(strings.NewReader("\n"), "login")
-		if code != 0 || cancel != strings.Contains(out, cancelled) {
+		agreed := "You agreed to the beta terms, version beta-1: " + r.cfg.TermsURL + "\n"
+		if code != 0 || cancel != strings.Contains(out, agreed+cancelled+withdrawLine) || !cancel && !strings.Contains(out, agreed+withdrawLine) {
 			t.Fatalf("cancel %v: exit %d:\n%s", cancel, code, out)
 		}
 		if term := h.term.output(); !strings.HasPrefix(term, limitsText+limitsQ+termsBlock(r.cfg)+termsQ) {

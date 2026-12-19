@@ -16,17 +16,20 @@ import (
 )
 
 // The labels follow Art. 11a of Directive 2011/83/EU; the texts are the
-// approved wording and change only with it. The texts on the deletion
-// after the grace period are placeholders until that wording is approved.
+// approved wording and change only with it. The 72 hours are fixed by the
+// terms version.
 const (
-	withdrawNotLoggedIn = `This device is not logged in. Run "falar withdraw" on a logged-in device, or withdraw by email to hello@falar.dev.`
+	withdrawNotLoggedIn = `This device is not logged in. If you have already withdrawn, your withdrawal stands: the receipt mail names the deletion time. Otherwise run "falar withdraw" on a logged-in device, or withdraw by email to hello@falar.dev.`
 	withdrawUnchanged   = "Nothing was sent. Your contract and your account are unchanged."
 	withdrawStatement   = "I withdraw from my contract for the falar beta."
 	withdrawEffects     = "When you confirm:\n" +
 		"  The relay records your statement and mails you a receipt with its date and time.\n" +
-		"  falar stops working on all your devices at once. Your account is deleted with its\n" +
-		"  devices, device chain, sessions, queued messages, files and links 72 hours later,\n" +
-		"  unless you log in again before then, which cancels the withdrawal.\n" +
+		"  Your contract ends when the relay receives your statement, and falar stops\n" +
+		"  working on all your devices at once.\n" +
+		"  Your account and its data (devices, device chain, sessions, queued messages,\n" +
+		"  files and links) are deleted 72 hours after receipt. The receipt names the time.\n" +
+		"  Until then you can stop the deletion by logging in again with \"falar login\".\n" +
+		"  That is a new contract: you accept the beta limits and agree to the terms again.\n" +
 		"  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
 		"  your contract with immediate effect in the same way.\n"
@@ -117,14 +120,19 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		if notLoggedIn(err) || refused(err) {
 			return unsent(err)
 		}
-		term.Printf("%s\n", st.warn("No answer from the relay ("+strings.TrimSuffix(noAnswerReason(ctx, err), ".")+"). If it received your withdrawal, a receipt is on its way to "+
-			escape(receipt)+" and your account will be deleted; otherwise nothing has changed.\n"+
-			"The receipt mail tells you which, or write to hello@falar.dev."))
+		term.Printf("%s\n", st.warn("No answer from the relay ("+strings.TrimSuffix(noAnswerReason(ctx, err), ".")+"), so it is open whether your withdrawal arrived.\n"+
+			"If it arrived, a receipt with the time of receipt and the deletion time goes to "+escape(receipt)+", and this device is no longer logged in.\n"+
+			"If no receipt arrives and this device still works, nothing has changed. If in doubt, write to hello@falar.dev."))
 		return errShown
 	}
-	term.Printf("%s\n", st.ok("Withdrawal received at "+w.ReceivedAt.UTC().Format(time.RFC3339)+" (UTC). A receipt is on its way to "+escape(w.ReceiptTo)+"."))
-	term.Printf("Your account will be deleted at %s (UTC). To cancel the withdrawal before then, run \"falar login\".\n"+
-		"Once it is deleted, remove falar from this machine with \"falar setup --remove\" and delete falar's data directory: %s\n",
+	term.Printf("%s\n", st.ok("Withdrawal received at "+w.ReceivedAt.UTC().Format(time.RFC3339)+" (UTC). The receipt goes to "+escape(w.ReceiptTo)+"."))
+	term.Printf("falar has stopped working on all your devices.\n"+
+		"Your account and its data will be deleted after %s (UTC).\n"+
+		"To stop the deletion, log in again before then: falar login\n"+
+		"  (a new contract: you accept the beta limits and agree to the terms again)\n"+
+		"Until then, keep falar's data directory if you might log in again; it holds this device's keys:\n"+
+		"  %s\n"+
+		"After that time you can remove falar from this machine: \"falar setup --remove\", then delete the data directory.\n",
 		w.DeleteAt.UTC().Format(time.RFC3339), escape(c.Dirs.Data))
 	return nil
 }

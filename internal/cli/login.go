@@ -465,9 +465,6 @@ func (l *loginRun) authenticate(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	l.creds, l.rc = creds, rc
-	if res.WithdrawalCancelled {
-		l.c.printf("%s\n", l.c.outStyles().ok("This login cancelled the withdrawal of the account; it is not deleted."))
-	}
 	return res.HasChain, nil
 }
 
@@ -496,6 +493,9 @@ func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, askFirst 
 	if !askFirst || cfg.TermsVersion == "" {
 		res, err := login("")
 		if !isCode(err, api.CodeTermsRequired) || cfg.TermsVersion == "" {
+			if err == nil {
+				l.deletionCancelled(res)
+			}
 			return res, err
 		}
 	}
@@ -507,8 +507,21 @@ func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, askFirst 
 		return api.LoginResult{}, err
 	}
 	l.c.printf("%s\n", l.c.outStyles().ok(fmt.Sprintf("You agreed to the beta terms, version %s: %s", escape(cfg.TermsVersion), escape(cfg.TermsURL))))
+	l.deletionCancelled(res)
 	l.c.printf("You can withdraw from this contract within 14 days: run \"falar withdraw\". Details: § 11 of the terms.\n")
 	return res, nil
+}
+
+// deletionCancelled says so when the login cancelled the deletion a
+// withdrawal scheduled. The relay cleared every token of the account, so
+// each other machine logs in again too.
+func (l *loginRun) deletionCancelled(res api.LoginResult) {
+	if !res.WithdrawalCancelled {
+		return
+	}
+	l.c.printf("%s\n%s\n", l.c.outStyles().ok("The deletion that was scheduled after your withdrawal is cancelled. Your account and its data stay. "+
+		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract."),
+		`Run "falar login" on each of your other machines as well.`)
 }
 
 // acceptTerms asks on the terminal whether the user agrees to the terms of
