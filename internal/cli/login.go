@@ -520,7 +520,8 @@ func (l *loginRun) deletionCancelled(res api.LoginResult) {
 		return
 	}
 	l.c.printf("%s\n%s\n", l.c.outStyles().ok("The deletion that was scheduled after your withdrawal is cancelled. Your account and its data stay. "+
-		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract."),
+		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract. "+
+		"If you withdraw again within the next 30 days, a login can no longer stop the deletion (§ 7(2) of the terms)."),
 		`Run "falar login" on each of your other machines as well.`)
 }
 
