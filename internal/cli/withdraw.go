@@ -94,7 +94,7 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		return err
 	}
 	if daemon.CheckWithdraw(api.Withdraw{Name: req.Name}) != nil {
-		term.Printf("%s\n%s\n", st.bad(fmt.Sprintf("The name is not valid: it may hold only letters, digits, spaces and . ' - and at most %d bytes.", api.MaxWithdrawName)),
+		term.Printf("%s\n%s\n", st.bad(fmt.Sprintf("The name is not valid: it may hold only letters, spaces and . ' -, a . only before a space or at the end, and at most %d bytes.", api.MaxWithdrawName)),
 			st.warn(withdrawUnchanged))
 		return errShown
 	}

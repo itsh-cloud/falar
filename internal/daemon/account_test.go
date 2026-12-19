@@ -104,21 +104,27 @@ func TestWithdrawRouteRefusals(t *testing.T) {
 	tn.relay.mu.Unlock()
 	_, admin := serveNode(t, a, nil)
 	for name, w := range map[string]api.Withdraw{
-		"name too long":       {Name: strings.Repeat("n", api.MaxWithdrawName+1)},
-		"name with a control": {Name: "Ada\x1b[2K"},
-		"name with an rlo":    {Name: "Ada\u202e"},
-		"address with space":  {Email: "a b@example.org"},
-		"address without at":  {Email: "example.org"},
-		"address too long":    {Email: strings.Repeat("a", 250) + "@x.org"},
-		"name with a link":    {Name: "Ada https://evil.example"},
-		"name with a colon":   {Name: "Call: 555"},
-		"name with a slash":   {Name: "Ada/Bob"},
-		"name with a newline": {Name: "Ada\u2028Pay here"},
-		"name with an emoji":  {Name: "Ada \U0001F600"},
-		"name with a dollar":  {Name: "Ada $"},
-		"domain without dot":  {Email: "a@localhost"},
-		"ip literal":          {Email: "a@[127.0.0.1]"},
-		"two ats":             {Email: "a@b@example.org"},
+		"name too long":          {Name: strings.Repeat("n", api.MaxWithdrawName+1)},
+		"name with a control":    {Name: "Ada\x1b[2K"},
+		"name with an rlo":       {Name: "Ada\u202e"},
+		"address with space":     {Email: "a b@example.org"},
+		"address without at":     {Email: "example.org"},
+		"address too long":       {Email: strings.Repeat("a", 250) + "@x.org"},
+		"name with a link":       {Name: "Ada https://evil.example"},
+		"name with a colon":      {Name: "Call: 555"},
+		"name with a slash":      {Name: "Ada/Bob"},
+		"name with a newline":    {Name: "Ada\u2028Pay here"},
+		"name with an emoji":     {Name: "Ada \U0001F600"},
+		"name with a dollar":     {Name: "Ada $"},
+		"name with a digit":      {Name: "Ada 3"},
+		"name with a numeral":    {Name: "Ada \u216b"},
+		"name with a fraction":   {Name: "Ada \u00bd"},
+		"name with arabic digit": {Name: "Ada \u0663"},
+		"name with a domain":     {Name: "evil.example"},
+		"name with a dot inside": {Name: "Ada.Bob Smith"},
+		"domain without dot":     {Email: "a@localhost"},
+		"ip literal":             {Email: "a@[127.0.0.1]"},
+		"two ats":                {Email: "a@b@example.org"},
 	} {
 		code, msg := call(t, admin, http.MethodPost, PathWithdraw, w, nil)
 		if code != http.StatusBadRequest {
@@ -128,7 +134,7 @@ func TestWithdrawRouteRefusals(t *testing.T) {
 			t.Errorf("%s: %q does not name the field", name, msg)
 		}
 	}
-	for _, name := range []string{"Zoë O'Brien-Smith Jr.", "李小龙", "José Martí 3", "Ñandú"} {
+	for _, name := range []string{"Zoë O'Brien-Smith Jr.", "李小龙", "José Martí", "Ñandú", "J. R. R. Tolkien", "Dr. Ada", "."} {
 		if err := CheckWithdraw(api.Withdraw{Name: name, Email: "a.b+c@mail.example.org"}); err != nil {
 			t.Errorf("%q: %v", name, err)
 		}
