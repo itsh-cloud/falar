@@ -98,6 +98,7 @@ type fakeRelay struct {
 	withdrawals  []api.Withdraw // withdrawals received, in order
 	withdrawCode string         // an error code every withdrawal answers
 	withdrawn    *api.Withdrawn // replaces the answer to a withdrawal
+	withdrawDrop bool           // a withdrawal is received, then its connection dropped
 }
 
 type uploadedKey struct {

@@ -35,6 +35,10 @@ func (f *fakeRelay) postWithdraw(w http.ResponseWriter, r *http.Request, _ devic
 	}
 	f.withdrawals = append(f.withdrawals, in)
 	clear(f.tokens)
+	if f.withdrawDrop {
+		// The withdrawal is received, but its answer is lost.
+		panic(http.ErrAbortHandler)
+	}
 	out := api.Withdrawn{Account: f.account, ReceivedAt: time.Now().UTC(), ReceiptTo: f.email}
 	if f.withdrawn != nil {
 		out = *f.withdrawn
@@ -130,8 +134,9 @@ func TestWithdrawRouteRelayFailures(t *testing.T) {
 		"rate limited":    {code: api.CodeRateLimited, status: http.StatusBadGateway, text: api.Error{Code: api.CodeRateLimited}.Text()},
 		"bad request":     {code: api.CodeBadRequest, status: http.StatusBadGateway, text: api.Error{Code: api.CodeBadRequest}.Text()},
 		"token refused":   {dropAuth: true, status: http.StatusUnauthorized, text: StateTokenRevoked},
-		"other account":   {answer: &api.Withdrawn{Account: randomHex(16), ReceivedAt: time.Now(), ReceiptTo: "a@example.org"}, status: http.StatusBadGateway, text: "the relay's answer to the withdrawal is invalid"},
-		"no receipt time": {answer: &api.Withdrawn{ReceiptTo: "a@example.org"}, status: http.StatusBadGateway, text: "the relay's answer to the withdrawal is invalid"},
+		"other account":   {answer: &api.Withdrawn{Account: randomHex(16), ReceivedAt: time.Now(), ReceiptTo: "a@example.org"}, status: http.StatusGatewayTimeout, text: "the relay's answer was invalid"},
+		"no receipt time": {answer: &api.Withdrawn{ReceiptTo: "a@example.org"}, status: http.StatusGatewayTimeout, text: "the relay's answer was invalid"},
+		"internal":        {code: api.CodeInternal, status: http.StatusGatewayTimeout, text: api.Error{Code: api.CodeInternal}.Text()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tn := newNet(t, "alpha")
@@ -164,8 +169,23 @@ func TestWithdrawRouteRelayFailures(t *testing.T) {
 		_, admin := serveNode(t, a, nil)
 		_ = tn.relay.srv.Listener.Close()
 		tn.relay.srv.CloseClientConnections()
-		if code, msg := call(t, admin, http.MethodPost, PathWithdraw, api.Withdraw{}, nil); code != http.StatusBadGateway || msg != "the relay could not be reached" {
+		if code, msg := call(t, admin, http.MethodPost, PathWithdraw, api.Withdraw{}, nil); code != http.StatusGatewayTimeout || msg != "the connection failed" {
 			t.Errorf("answer %d %q", code, msg)
+		}
+	})
+	// A withdrawal the relay received without answering is not a refusal.
+	t.Run("answer lost", func(t *testing.T) {
+		tn := newNet(t, "alpha")
+		a := tn.nodes[0]
+		_, admin := serveNode(t, a, nil)
+		tn.relay.mu.Lock()
+		tn.relay.withdrawDrop = true
+		tn.relay.mu.Unlock()
+		if code, msg := call(t, admin, http.MethodPost, PathWithdraw, api.Withdraw{}, nil); code != http.StatusGatewayTimeout || msg != "the connection failed" {
+			t.Errorf("answer %d %q", code, msg)
+		}
+		if n := tn.relay.withdrawCount(); n != 1 {
+			t.Errorf("%d withdrawals received", n)
 		}
 	})
 }

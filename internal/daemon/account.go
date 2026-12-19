@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"unicode"
@@ -62,21 +63,45 @@ func (d *daemon) accountInfo(ctx context.Context) (api.Account, error) {
 
 // withdraw sends the account's withdrawal. Once the relay received it the
 // account is being deleted, so this device's token is refused from then on
-// and the daemon goes the way of a refused token at once.
+// and the daemon goes the way of a refused token at once. A failure that is
+// not a relay refusal answers 504: the relay may have received the
+// withdrawal, and falar withdraw must not say that nothing changed. That
+// includes internal, which also stands for an error body that does not
+// decode, such as a proxy's.
 func (d *daemon) withdraw(ctx context.Context, w api.Withdraw) (api.Withdrawn, error) {
 	if err := CheckWithdraw(w); err != nil {
 		return api.Withdrawn{}, userErr(http.StatusBadRequest, "%s", err.Error())
 	}
 	got, err := d.relay.Withdraw(ctx, w)
+	if code := relay.ErrorCode(err); err != nil && (code == "" || code == api.CodeInternal) {
+		d.log.Warn("no answer to the withdrawal", "err", cutForLog(err.Error()))
+		return api.Withdrawn{}, userErr(http.StatusGatewayTimeout, "%s", noAnswer(err))
+	}
 	if err != nil {
 		return api.Withdrawn{}, d.accountFailure("the withdrawal failed", err)
 	}
 	if got.Account != d.account || got.ReceivedAt.IsZero() || got.ReceiptTo == "" || CheckWithdraw(api.Withdraw{Email: got.ReceiptTo}) != nil {
-		return api.Withdrawn{}, userErr(http.StatusBadGateway, "the relay's answer to the withdrawal is invalid")
+		return api.Withdrawn{}, userErr(http.StatusGatewayTimeout, "the relay's answer was invalid")
 	}
 	d.log.Info("the account withdrew from its contract", "received_at", got.ReceivedAt)
 	d.markRevoked()
 	return got, nil
+}
+
+// noAnswer names why a request got no relay answer, in client-side text.
+func noAnswer(err error) string {
+	var ne net.Error
+	switch {
+	case relay.ErrorCode(err) == api.CodeInternal:
+		return api.Error{Code: api.CodeInternal}.Text()
+	case errors.Is(err, api.ErrMalformed), errors.Is(err, api.ErrTooLarge):
+		return "the relay's answer was invalid"
+	case errors.Is(err, context.Canceled):
+		return "the request was cancelled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "the request timed out"
+	}
+	return "the connection failed"
 }
 
 // accountFailure maps a failed account request to client-side text: a

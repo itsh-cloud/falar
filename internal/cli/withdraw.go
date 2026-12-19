@@ -109,12 +109,36 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		return errShown
 	}
 	w, err := a.Withdraw(ctx, req)
-	if err != nil {
+	if err != nil && (notLoggedIn(err) || refused(err)) {
 		return unsent(err)
+	}
+	if err != nil {
+		why := "the falar daemon did not answer"
+		var de *daemonclient.Error
+		switch {
+		case errors.As(err, &de):
+			why = escape(de.Text)
+		case ctx.Err() != nil:
+			why = "interrupted"
+		}
+		term.Printf("%s\n", st.warn("No answer from the relay ("+strings.TrimSuffix(why, ".")+"). If it received your withdrawal, a receipt is on its way to "+
+			escape(receipt)+" and your account is being deleted; otherwise nothing has changed.\n"+
+			`Run "falar withdraw" again to find out, or write to hello@falar.dev.`))
+		return errShown
 	}
 	term.Printf("%s\n%s\n", st.ok("Withdrawal received at "+w.ReceivedAt.UTC().Format(time.RFC3339)+" (UTC). A receipt is on its way to "+escape(w.ReceiptTo)+"."),
 		"Your account is being deleted. To remove falar from this machine: falar setup --remove")
+	term.Printf("Then delete falar's data directory: %s\n", escape(c.Dirs.Data))
 	return nil
+}
+
+// refused reports whether the daemon answered that the withdrawal was not
+// sent or the relay refused it: a check before sending (400) or a relay
+// error code (502). Any other failure after the request left this command
+// may hide a withdrawal the relay received.
+func refused(err error) bool {
+	var de *daemonclient.Error
+	return errors.As(err, &de) && (de.Status == http.StatusBadRequest || de.Status == http.StatusBadGateway)
 }
 
 // askWithdraw asks for one line on t, dropping input typed before the
