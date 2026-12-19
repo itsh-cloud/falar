@@ -59,9 +59,12 @@ func withdrawHarness(t *testing.T, email string) *harness {
 const (
 	withdrawEffectsText = "When you confirm:\n" +
 		"  The relay records your statement and mails you a receipt with its date and time.\n" +
-		"  falar stops working on all your devices at once. Your account is deleted with its\n" +
-		"  devices, device chain, sessions, queued messages, files and links 72 hours later,\n" +
-		"  unless you log in again before then, which cancels the withdrawal.\n" +
+		"  Your contract ends when the relay receives your statement, and falar stops\n" +
+		"  working on all your devices at once.\n" +
+		"  Your account and its data (devices, device chain, sessions, queued messages,\n" +
+		"  files and links) are deleted 72 hours after receipt. The receipt names the time.\n" +
+		"  Until then you can stop the deletion by logging in again with \"falar login\".\n" +
+		"  That is a new contract: you accept the beta limits and agree to the terms again.\n" +
 		"  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
 		"  your contract with immediate effect in the same way.\n\n"
@@ -89,9 +92,14 @@ func TestWithdraw(t *testing.T) {
 			"  Receipt:   by email to ada@example.org\n\n" +
 			withdrawEffectsText +
 			"Confirm withdrawal [y/N] " +
-			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). A receipt is on its way to ada@example.org.\n" +
-			"Your account will be deleted at 2026-12-23T08:30:00Z (UTC). To cancel the withdrawal before then, run \"falar login\".\n" +
-			"Once it is deleted, remove falar from this machine with \"falar setup --remove\" and delete falar's data directory: " + h.dirs.Data + "\n"
+			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). The receipt goes to ada@example.org.\n" +
+			"falar has stopped working on all your devices.\n" +
+			"Your account and its data will be deleted after 2026-12-23T08:30:00Z (UTC).\n" +
+			"To stop the deletion, log in again before then: falar login\n" +
+			"  (a new contract: you accept the beta limits and agree to the terms again)\n" +
+			"Until then, keep falar's data directory if you might log in again; it holds this device's keys:\n" +
+			"  " + h.dirs.Data + "\n" +
+			"After that time you can remove falar from this machine: \"falar setup --remove\", then delete the data directory.\n"
 		if got := h.term.output(); got != want {
 			t.Errorf("terminal:\n%s\nwant:\n%s", got, want)
 		}
@@ -116,7 +124,7 @@ func TestWithdraw(t *testing.T) {
 			"  Receipt:   by email to me@example.org\n\n" +
 			withdrawEffectsText +
 			"Confirm withdrawal [y/N] " +
-			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). A receipt is on its way to me@example.org.\n"
+			"Withdrawal received at 2026-12-20T08:30:00Z (UTC). The receipt goes to me@example.org.\n"
 		if got := h.term.output(); !strings.HasPrefix(got, want) {
 			t.Errorf("terminal:\n%s\nwant it to start with:\n%s", got, want)
 		}
@@ -224,7 +232,8 @@ func TestWithdrawNoAutoAnswer(t *testing.T) {
 }
 
 func TestWithdrawNotLoggedIn(t *testing.T) {
-	const line = `This device is not logged in. Run "falar withdraw" on a logged-in device, or withdraw by email to hello@falar.dev.` + "\n"
+	const line = `This device is not logged in. If you have already withdrawn, your withdrawal stands: the receipt mail names the deletion time. ` +
+		`Otherwise run "falar withdraw" on a logged-in device, or withdraw by email to hello@falar.dev.` + "\n"
 	h := newHarness(t, nil)
 	code, out := h.run(nil, "withdraw")
 	if code != 1 || out != "" || h.term.output() != line || h.admin.accountReads != 0 {
@@ -277,9 +286,9 @@ func TestWithdrawRelayRefuses(t *testing.T) {
 // may hide a withdrawal the relay received.
 func TestWithdrawNoAnswer(t *testing.T) {
 	noAnswer := func(why, to string) string {
-		return "No answer from the relay (" + why + "). If it received your withdrawal, a receipt is on its way to " + to +
-			" and your account will be deleted; otherwise nothing has changed.\n" +
-			"The receipt mail tells you which, or write to hello@falar.dev.\n"
+		return "No answer from the relay (" + why + "), so it is open whether your withdrawal arrived.\n" +
+			"If it arrived, a receipt with the time of receipt and the deletion time goes to " + to + ", and this device is no longer logged in.\n" +
+			"If no receipt arrives and this device still works, nothing has changed. If in doubt, write to hello@falar.dev.\n"
 	}
 	for name, c := range map[string]struct {
 		err  error
