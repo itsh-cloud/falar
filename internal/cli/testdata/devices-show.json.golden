@@ -1,0 +1,15 @@
+{
+  "id": "cjc36curgmeaaaaaaaaaaaaaaa",
+  "kind": "device",
+  "name": "desk",
+  "this_device": false,
+  "can_approve": true,
+  "added_at": "2026-12-06T12:58:47Z",
+  "added_seq": 2,
+  "key_since_at": "2026-12-13T13:02:36Z",
+  "rotations": 1,
+  "last_heard_at": "2026-12-13T13:02:39Z",
+  "last_heard_seq": 3,
+  "last_ack_at": "2026-12-12T23:20:06Z",
+  "missing_revokes": []
+}

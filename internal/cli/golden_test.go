@@ -44,7 +44,10 @@ var (
 	laptopID   = devicekey.ID{0x59, 0x3a, 0x1c, 0x7e, 0x22, 0x10, 0x05}
 	deskID     = devicekey.ID{0x12, 0x45, 0xbf, 0x0a, 0x91, 0x33, 0x08}
 	phoneID    = devicekey.ID{0x02, 0x02}
+	oldID      = devicekey.ID{0x77, 0x31, 0x0c}
 	recoveryID = devicekey.ID{0xe7, 0x9c, 0x44, 0x01, 0x6d}
+	waitingA   = devicekey.ID{0x87, 0xe3, 0x1e, 0xf7}
+	waitingB   = devicekey.ID{0xb4, 0x4c, 0x0d, 0x02}
 )
 
 func before(d time.Duration) *time.Time {
@@ -84,5 +87,36 @@ func fixtureLinks() []daemon.LinkInfo {
 			FilesIn: true, Ended: "the other side ended it"},
 		{ID: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Label: "initech", Session: "laptop/api", Role: daemon.LinkRoleInviter, State: daemon.LinkInvited,
 			ExpiresAt: time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC)},
+	}
+}
+
+// fixtureDevices are this device, one heard from, one never heard from,
+// one that missed a removal, and the recovery key.
+func fixtureDevices() []daemon.DeviceInfo {
+	at := func(s string) time.Time {
+		t, err := time.Parse(time.DateTime, s)
+		if err != nil {
+			panic(err)
+		}
+		return t
+	}
+	return []daemon.DeviceInfo{
+		{ID: laptopID, Name: "laptop", Kind: "device", AddedAt: at("2026-12-05 20:47:32"), Self: true,
+			KeySince: at("2026-12-19 23:26:50"), Rotations: 2},
+		{ID: recoveryID, Name: "recovery", Kind: "recovery", AddedSeq: 1, AddedAt: at("2026-12-05 20:47:32")},
+		{ID: deskID, Name: "desk", Kind: "device", AddedSeq: 2, AddedAt: at("2026-12-06 12:58:47"), KeySince: at("2026-12-13 13:02:36"),
+			Rotations: 1, SeenAt: at("2026-12-13 13:02:39"), Seq: 3, AckAt: at("2026-12-12 23:20:06")},
+		{ID: oldID, Name: "old desk", Kind: "device", AddedSeq: 4, AddedAt: at("2026-11-23 10:00:00"), KeySince: at("2026-11-23 10:00:00"),
+			SeenAt: at("2026-11-23 11:00:00"), Seq: 7, MissingRevokes: []uint64{9}},
+		{ID: phoneID, Name: "phone", Kind: "device", Restricted: true, AddedSeq: 8, AddedAt: testNow.Add(-3 * time.Hour),
+			KeySince: testNow.Add(-3 * time.Hour)},
+	}
+}
+
+func fixturePairings() []api.PairingSummary {
+	return []api.PairingSummary{
+		{ID: "p1", JoinerDevice: waitingA, State: api.PairingCommitted, CreatedAt: testNow.Add(-2 * time.Minute)},
+		{ID: "p2", JoinerDevice: waitingB, State: api.PairingCommitted, CreatedAt: testNow.Add(-10 * time.Second)},
+		{ID: "p3", JoinerDevice: devicekey.ID{9}, State: api.PairingAborted, CreatedAt: testNow},
 	}
 }

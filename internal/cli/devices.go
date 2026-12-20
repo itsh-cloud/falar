@@ -10,7 +10,7 @@ import (
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/protocol/api"
-	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/chain"
 )
 
 func (c *CLI) admin() (adminAPI, error) {
@@ -35,7 +35,62 @@ func openPairings(ctx context.Context, a adminAPI) ([]api.PairingSummary, error)
 	return out, nil
 }
 
-func (c *CLI) listDevices(ctx context.Context) error {
+// deviceName names a device in prose: its name and short ID, or the short
+// ID alone for a device not in the list.
+func deviceName(d daemon.DeviceInfo) string {
+	id := short(d.ID.String(), shortLen)
+	if d.Name == "" {
+		return id
+	}
+	return escape(d.Name) + " (" + id + ")"
+}
+
+type deviceJSON struct {
+	ID             string   `json:"id"`
+	Kind           string   `json:"kind"`
+	Name           string   `json:"name"`
+	ThisDevice     bool     `json:"this_device"`
+	CanApprove     bool     `json:"can_approve"`
+	AddedAt        jsonTime `json:"added_at"`
+	AddedSeq       uint64   `json:"added_seq"`
+	KeySinceAt     jsonTime `json:"key_since_at"`
+	Rotations      int      `json:"rotations"`
+	LastHeardAt    jsonTime `json:"last_heard_at"`
+	LastHeardSeq   *uint64  `json:"last_heard_seq"`
+	LastAckAt      jsonTime `json:"last_ack_at"`
+	MissingRevokes []uint64 `json:"missing_revokes"`
+}
+
+type recoveryJSON struct {
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`
+	AddedAt  jsonTime `json:"added_at"`
+	AddedSeq uint64   `json:"added_seq"`
+}
+
+type waitingJSON struct {
+	DeviceID string   `json:"device_id"`
+	SinceAt  jsonTime `json:"since_at"`
+}
+
+func deviceToJSON(d daemon.DeviceInfo) deviceJSON {
+	out := deviceJSON{ID: d.ID.String(), Kind: d.Kind, Name: d.Name, ThisDevice: d.Self, CanApprove: !d.Restricted,
+		AddedAt: jsonTime(d.AddedAt), AddedSeq: d.AddedSeq, KeySinceAt: jsonTime(d.KeySince), Rotations: d.Rotations,
+		LastHeardAt: jsonTime(d.SeenAt), LastAckAt: jsonTime(d.AckAt), MissingRevokes: []uint64{}}
+	if !d.SeenAt.IsZero() {
+		seq := d.Seq
+		out.LastHeardSeq = &seq
+	}
+	out.MissingRevokes = append(out.MissingRevokes, d.MissingRevokes...)
+	return out
+}
+
+func isRecovery(d daemon.DeviceInfo) bool { return d.Kind == string(chain.KindRecovery) }
+
+// listDevices lists the account's devices in chain order, then the
+// devices waiting for approval. When the relay cannot list those, the
+// devices still show and a warning goes to standard error.
+func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 	a, err := c.admin()
 	if err != nil {
 		return err
@@ -44,37 +99,78 @@ func (c *CLI) listDevices(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	st := c.outStyles()
-	c.printf("%s\n", st.head("Devices:"))
-	for _, d := range devs {
-		note := ""
-		if d.Self {
-			note = " (this device)"
+	pend, perr := openPairings(ctx, a)
+	if perr != nil {
+		_, _ = fmt.Fprintln(c.Err, c.errStyles().warn("falar: the devices waiting for approval could not be listed: "+escape(perr.Error())))
+	}
+	if asJSON {
+		out := struct {
+			Devices     []deviceJSON  `json:"devices"`
+			RecoveryKey *recoveryJSON `json:"recovery_key"`
+			Waiting     []waitingJSON `json:"waiting"`
+		}{Devices: []deviceJSON{}}
+		for _, d := range devs {
+			if isRecovery(d) {
+				out.RecoveryKey = &recoveryJSON{ID: d.ID.String(), Kind: d.Kind, AddedAt: jsonTime(d.AddedAt), AddedSeq: d.AddedSeq}
+				continue
+			}
+			out.Devices = append(out.Devices, deviceToJSON(d))
 		}
-		c.printf("  %s  %q  %s, added %s%s\n", st.hi(d.ID.String()), escape(d.Name), escape(d.Kind), d.AddedAt.Format(time.DateTime), note)
-		if d.KeySince.IsZero() {
+		if perr == nil {
+			out.Waiting = []waitingJSON{}
+			for _, p := range pend {
+				out.Waiting = append(out.Waiting, waitingJSON{DeviceID: p.JoinerDevice.String(), SinceAt: jsonTime(p.CreatedAt)})
+			}
+		}
+		return c.writeJSON(out)
+	}
+	st := c.outStyles()
+	var ids []string
+	for _, d := range devs {
+		ids = append(ids, d.ID.String())
+	}
+	n := idLen(ids...)
+	tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "ADDED"}, column{head: "LAST HEARD"}, column{head: "NOTE"})
+	var recovery, missed []string
+	for _, d := range devs {
+		if isRecovery(d) {
+			recovery = append(recovery, fmt.Sprintf("Recovery key %s, set %s.", short(d.ID.String(), n), c.when(d.AddedAt)))
 			continue
 		}
-		c.printf("      %s\n", st.dim(fmt.Sprintf("key since %s, %d rotations", d.KeySince.Format(time.DateTime), d.Rotations)))
+		heard, note := txt("-"), txt("")
 		switch {
 		case d.Self:
+			note = txt("this device")
 		case d.SeenAt.IsZero():
-			c.printf("      %s\n", st.style(roleWarn, "not heard from yet"))
-		case d.AckAt.IsZero():
-			c.printf("      %s\n", st.dim(fmt.Sprintf("last heard from %s at chain position %d", d.SeenAt.Format(time.DateTime), d.Seq)))
+			heard = styledTxt(roleWarn, "never")
 		default:
-			c.printf("      %s\n", st.dim(fmt.Sprintf("last heard from %s at chain position %d, last acknowledgement %s",
-				d.SeenAt.Format(time.DateTime), d.Seq, d.AckAt.Format(time.DateTime))))
+			heard = txt(c.when(d.SeenAt))
 		}
-		for _, seq := range d.MissingRevokes {
-			c.printf("      %s\n", st.style(roleBad, fmt.Sprintf("has not shown the revoke at chain position %d, over an hour after it", seq)))
+		if len(d.MissingRevokes) > 0 {
+			note = styledTxt(roleBad, "missed a removal")
+			missed = append(missed, fmt.Sprintf("%s has not shown a device removal made over an hour ago: it may be offline, "+
+				"or the relay may be holding the removal back. falar devices show %s has the details.", escape(d.Name), escape(shellArg(d.Name))))
 		}
+		tb.add(styledTxt(roleHi, short(d.ID.String(), n)), txt(d.Name), txt(c.when(d.AddedAt)), heard, note)
 	}
-	pend, err := openPairings(ctx, a)
-	if err != nil {
-		return err
+	if len(devs) > len(recovery) {
+		c.printf("%s", tb.render(st))
+	} else {
+		c.printf("No devices.\n")
 	}
-	c.printPending(pend)
+	if len(recovery)+len(missed) > 0 {
+		c.printf("\n")
+	}
+	for _, r := range recovery {
+		c.printf("%s\n", r)
+	}
+	for _, m := range missed {
+		c.printf("%s\n", st.style(roleBad, m))
+	}
+	if len(pend) > 0 {
+		c.printf("\n")
+		c.printPending(pend)
+	}
 	return nil
 }
 
@@ -85,13 +181,99 @@ func (c *CLI) printPending(pend []api.PairingSummary) {
 		return
 	}
 	st := c.outStyles()
-	c.printf("%s\n", st.head("Devices waiting for approval:"))
-	for _, p := range pend {
-		c.printf("  %s  since %s\n", st.hi(p.JoinerDevice.String()), p.CreatedAt.Format(time.DateTime))
+	ids := make([]string, len(pend))
+	for i, p := range pend {
+		ids[i] = p.JoinerDevice.String()
 	}
+	n := idLen(ids...)
+	tb := newTable(column{head: "ID"}, column{head: "WAITING SINCE"})
+	for i, p := range pend {
+		tb.add(styledTxt(roleHi, short(ids[i], n)), txt(c.when(p.CreatedAt)))
+	}
+	c.printf("%s\n%s\n", st.head("Waiting for approval"), tb.render(st))
 	if len(pend) > 1 {
 		c.printf("%s\n", st.warn("Several devices are waiting. Approve only the device you are setting up, by its ID."))
+	} else {
+		c.printf("Approve it with falar devices approve %s.\n", short(ids[0], n))
 	}
+}
+
+// showDevice shows one device with what the list leaves out.
+func (c *CLI) showDevice(ctx context.Context, arg string, asJSON bool) error {
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	devs, err := a.Devices(ctx)
+	if err != nil {
+		return err
+	}
+	d, err := resolveDevice(arg, devs, false)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		if isRecovery(d) {
+			return c.writeJSON(recoveryJSON{ID: d.ID.String(), Kind: d.Kind, AddedAt: jsonTime(d.AddedAt), AddedSeq: d.AddedSeq})
+		}
+		return c.writeJSON(deviceToJSON(d))
+	}
+	var b block
+	added := txt(fmt.Sprintf("%s, at device list version %d", c.when(d.AddedAt), d.AddedSeq))
+	if isRecovery(d) {
+		b.add("Recovery key", styledTxt(roleHi, d.ID.String()))
+		b.add("Added", added)
+		c.printf("%s", b.render(c.outStyles()))
+		return nil
+	}
+	name := d.Name
+	if d.Self {
+		name += " (this device)"
+	}
+	b.add("Device", styledTxt(roleHi, name))
+	b.add("ID", txt(d.ID.String()))
+	b.add("Added", added)
+	if !d.KeySince.IsZero() {
+		b.add("Key since", txt(c.when(d.KeySince)+", "+plural(d.Rotations, "rotation", "rotations")))
+	}
+	if !d.Self {
+		switch {
+		case d.SeenAt.IsZero():
+			b.add("Last heard", styledTxt(roleWarn, "never"))
+		default:
+			heard := fmt.Sprintf("%s, at device list version %d", c.when(d.SeenAt), d.Seq)
+			if seq, ok := c.chainSeq(ctx); ok {
+				heard += fmt.Sprintf("; this device is at version %d", seq)
+			}
+			b.add("Last heard", txt(heard))
+		}
+		if !d.AckAt.IsZero() {
+			b.add("Acknowledged", txt(c.when(d.AckAt)))
+		}
+	}
+	b.add("Can approve", txt(yesNo(!d.Restricted)))
+	for i, seq := range d.MissingRevokes {
+		label := ""
+		if i == 0 {
+			label = "Missed removal"
+		}
+		b.add(label, styledTxt(roleBad, fmt.Sprintf("device list version %d, made over an hour ago", seq)))
+	}
+	c.printf("%s", b.render(c.outStyles()))
+	return nil
+}
+
+// chainSeq is this device's device list version, if the daemon tells it.
+func (c *CLI) chainSeq(ctx context.Context) (uint64, bool) {
+	d, err := c.daemonClient()
+	if err != nil {
+		return 0, false
+	}
+	st, err := d.Status(ctx)
+	if err != nil || st.State != daemon.StateRunning {
+		return 0, false
+	}
+	return st.ChainSeq, true
 }
 
 // approve approves the pairing of device id, showing the code before the
@@ -105,27 +287,18 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	var pick *api.PairingSummary
+	var pick api.PairingSummary
 	switch {
 	case id == "" && len(pend) == 0:
 		return errors.New("no device is waiting for approval")
 	case id == "" && len(pend) > 1:
 		c.printPending(pend)
-		return usagef("several devices are waiting; name the one to approve")
+		return usagef("several devices are waiting; name the one to approve: falar devices approve ID")
 	case id == "":
-		pick = &pend[0]
+		pick = pend[0]
 	default:
-		dev, err := devicekey.ParseID(id)
-		if err != nil {
-			return usagef("invalid device ID")
-		}
-		for i := range pend {
-			if pend[i].JoinerDevice == dev {
-				pick = &pend[i]
-			}
-		}
-		if pick == nil {
-			return fmt.Errorf("device %s is not waiting for approval", dev)
+		if pick, err = resolvePending(id, pend); err != nil {
+			return err
 		}
 	}
 	ap, err := a.Approve(ctx, pick.ID)
@@ -137,9 +310,9 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 		return errors.New("the device that answered is not the device that asked to join; the pairing was aborted")
 	}
 	st := c.outStyles()
-	c.printf("Code: %s\n", st.hi(escape(ap.SAS)))
-	c.printf("Device name: \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
-	c.printf("Device ID: %s\n", st.hi(ap.JoinerID.String()))
+	c.printf("Code         %s\n", st.hi(escape(ap.SAS)))
+	c.printf("Device name  \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
+	c.printf("Device ID    %s\n", st.hi(short(ap.JoinerID.String(), shortLen)))
 	c.printf("%s [y/N] ", st.ask("Has the new device accepted the code?"))
 	answer, err := c.readLine(ctx)
 	if err != nil || !strings.EqualFold(answer, "y") {
@@ -153,89 +326,160 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	c.printf("%s\n", st.ok(fmt.Sprintf("Device %s was added.", done.DeviceID)))
+	c.printf("%s\n", st.ok(fmt.Sprintf("Device %s (%s) was added.", quote(ap.JoinerName), short(done.DeviceID.String(), shortLen))))
 	return nil
 }
 
-func (c *CLI) revoke(ctx context.Context, id string) error {
-	dev, err := devicekey.ParseID(id)
+// revoke asks on the terminal before it revokes a device, so an agent
+// cannot revoke one and a no reaches nothing.
+func (c *CLI) revoke(ctx context.Context, arg string) error {
+	term, err := c.terminal()
 	if err != nil {
-		return usagef("invalid device ID")
+		return err
 	}
+	defer func() { _ = term.Close() }()
 	a, err := c.admin()
 	if err != nil {
 		return err
 	}
-	r, err := a.Revoke(ctx, dev)
+	devs, err := a.Devices(ctx)
 	if err != nil {
 		return err
 	}
-	c.printf("%s\n", c.outStyles().ok(fmt.Sprintf("Device %s was revoked (chain position %d).", dev, r.Seq)))
+	d, err := resolveDevice(arg, devs, false)
+	if err != nil {
+		return err
+	}
+	st := termStyles(term)
+	named := fmt.Sprintf("%s (%s)", quote(d.Name), short(d.ID.String(), shortLen))
+	term.Printf("Device %s\n", named)
+	if d.Self {
+		term.Printf("%s\n", st.warn("This is the device you are on: falar stops working here once it is revoked."))
+	}
+	ok, err := confirmOn(ctx, term, "Revoke this device?")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errNothingChanged
+	}
+	if _, err := a.Revoke(ctx, d.ID); err != nil {
+		return err
+	}
+	term.Printf("%s\n", st.ok("Device "+named+" was revoked."))
 	return nil
 }
 
-// selfID returns this device's ID from the device list.
-func selfID(ctx context.Context, a adminAPI) (devicekey.ID, error) {
-	devs, err := a.Devices(ctx)
-	if err != nil {
-		return devicekey.ID{}, err
-	}
+// thisDevice returns this device from the list.
+func thisDevice(devs []daemon.DeviceInfo) (daemon.DeviceInfo, error) {
 	for _, d := range devs {
 		if d.Self {
-			return d.ID, nil
+			return d, nil
 		}
 	}
-	return devicekey.ID{}, errors.New("this device is not in the device list")
+	return daemon.DeviceInfo{}, errors.New("this device is not in the device list")
+}
+
+type rotationJSON struct {
+	Seq        uint64   `json:"seq"`
+	At         jsonTime `json:"at"`
+	LinkHash   string   `json:"link_hash"`
+	KeyHash    string   `json:"key_hash"`
+	InChain    bool     `json:"in_chain"`
+	SignedHere *bool    `json:"signed_here"`
+}
+
+// hashGroups writes the first 32 hex digits of a hash in groups of 8.
+func hashGroups(hex string) string {
+	var g []string
+	for i := 0; i+8 <= min(len(hex), 32); i += 8 {
+		g = append(g, hex[i:i+8])
+	}
+	return strings.Join(g, " ")
 }
 
 // rotations lists a device's rotate links, to be compared with the same
-// listing on another device by chain position and link hash.
-func (c *CLI) rotations(ctx context.Context, id string) error {
-	dev, err := devicekey.ParseID(id)
-	if err != nil {
-		return usagef("invalid device ID")
-	}
+// listing on another device by device list version and link hash.
+func (c *CLI) rotations(ctx context.Context, arg string, asJSON bool) error {
 	a, err := c.admin()
 	if err != nil {
 		return err
 	}
-	self, err := selfID(ctx, a)
+	devs, err := a.Devices(ctx)
 	if err != nil {
 		return err
 	}
-	rots, err := a.Rotations(ctx, dev)
+	self, err := thisDevice(devs)
 	if err != nil {
 		return err
+	}
+	d, err := resolveDevice(arg, devs, true)
+	if err != nil {
+		return err
+	}
+	rots, err := a.Rotations(ctx, d.ID)
+	if err != nil {
+		return err
+	}
+	isSelf := d.ID == self.ID
+	if asJSON {
+		out := struct {
+			DeviceID   string         `json:"device_id"`
+			ThisDevice bool           `json:"this_device"`
+			Rotations  []rotationJSON `json:"rotations"`
+		}{DeviceID: d.ID.String(), ThisDevice: isSelf, Rotations: []rotationJSON{}}
+		for _, r := range rots {
+			link, _ := r.LinkHash.MarshalText()
+			key, _ := r.EncHash.MarshalText()
+			rj := rotationJSON{Seq: r.Seq, At: jsonTime(r.Time), LinkHash: string(link), KeyHash: string(key), InChain: !r.NotAccepted}
+			if isSelf {
+				signed := r.SignedHere
+				rj.SignedHere = &signed
+			}
+			out.Rotations = append(out.Rotations, rj)
+		}
+		return c.writeJSON(out)
 	}
 	if len(rots) == 0 {
-		c.printf("Device %s has no rotate links.\n", dev)
+		c.printf("%s has no key rotations.\n", deviceName(d))
 		return nil
 	}
 	st := c.outStyles()
-	c.printf("%s\n", st.head(fmt.Sprintf("Rotate links of device %s:", dev)))
+	head := deviceName(d)
+	if isSelf {
+		head += ", this device"
+	}
+	var b block
+	b.add("Device", txt(head))
+	tb := newTable(column{head: "VERSION", right: true}, column{head: "TIME"}, column{head: "LINK HASH"}, column{head: "NOTE"})
 	for _, r := range rots {
 		link, _ := r.LinkHash.MarshalText()
-		key, _ := r.EncHash.MarshalText()
-		note := ""
+		note := txt("")
 		switch {
 		case r.NotAccepted:
-			note = "  " + st.style(roleWarn, "signed here, not in the chain")
-		case dev == self && !r.SignedHere:
-			note = "  " + st.style(roleBad, "NOT signed by this device")
+			note = styledTxt(roleWarn, "signed here, not in the device list")
+		case isSelf && !r.SignedHere:
+			note = styledTxt(roleBad, "NOT signed by this device")
 		}
-		c.printf("  seq %d  %s  link %s  key %s%s\n", r.Seq, r.Time.Format(time.DateTime), link, key, note)
+		tb.add(txt(strconv.FormatUint(r.Seq, 10)), txt(c.when(r.Time)), txt(hashGroups(string(link))), note)
 	}
+	c.printf("%s\n%s\n", b.render(st), tb.render(st))
+	c.printf("%s\n", st.dim("Link hashes show their first 32 hex digits; --json gives them in full."))
+	c.printf("Compare each version and link hash with falar devices rotations %s run on another device.\n", short(d.ID.String(), shortLen))
 	return nil
+}
+
+type activityDayJSON struct {
+	Day          string `json:"day"`
+	SignedTo     int    `json:"signed_to"`
+	AcceptedFrom int    `json:"accepted_from"`
+	Incomplete   bool   `json:"incomplete"`
 }
 
 // activity prints the envelopes this device signed to and accepted from a
 // device, per day, or with --entries the block that compare reads.
 func (c *CLI) activity(ctx context.Context, p parsed) error {
-	dev, err := devicekey.ParseID(p.pos[0])
-	if err != nil {
-		return usagef("invalid device ID")
-	}
-	req := daemon.ActivityReq{Device: dev, Entries: p.has("--entries")}
+	req := daemon.ActivityReq{Entries: p.has("--entries")}
 	if days, ok := p.flags["--days"]; ok {
 		n, err := strconv.Atoi(days)
 		switch {
@@ -246,10 +490,23 @@ func (c *CLI) activity(ctx context.Context, p parsed) error {
 		}
 		req.Days = n
 	}
+	asJSON := p.has("--json")
+	if asJSON && req.Entries {
+		return usagef("--json does not go with --entries")
+	}
 	a, err := c.admin()
 	if err != nil {
 		return err
 	}
+	devs, err := a.Devices(ctx)
+	if err != nil {
+		return err
+	}
+	d, err := resolveDevice(p.pos[0], devs, true)
+	if err != nil {
+		return err
+	}
+	req.Device = d.ID
 	rep, err := a.Activity(ctx, req)
 	if err != nil {
 		return err
@@ -257,28 +514,47 @@ func (c *CLI) activity(ctx context.Context, p parsed) error {
 	if req.Entries {
 		return daemon.WriteActivityBlock(c.Out, rep)
 	}
-	st := c.outStyles()
-	c.printf("%s\n", st.head(fmt.Sprintf("Envelopes with device %s per UTC day; this device's records are complete from %s:", dev, rep.SentSince.Format(time.DateTime))))
-	if len(rep.Days) == 0 {
-		c.printf("  %s\n", st.dim("none"))
-	}
-	for _, d := range rep.Days {
-		note := ""
-		if d.Incomplete {
-			note = "  " + st.style(roleWarn, "incomplete")
+	if asJSON {
+		out := struct {
+			DeviceID       string            `json:"device_id"`
+			CompleteFromAt jsonTime          `json:"complete_from_at"`
+			AsOfAt         jsonTime          `json:"as_of_at"`
+			Days           []activityDayJSON `json:"days"`
+		}{DeviceID: d.ID.String(), CompleteFromAt: jsonTime(rep.SentSince), AsOfAt: jsonTime(rep.AsOf), Days: []activityDayJSON{}}
+		for _, day := range rep.Days {
+			out.Days = append(out.Days, activityDayJSON{Day: day.Day.UTC().Format(time.DateOnly), SignedTo: day.SignedTo,
+				AcceptedFrom: day.AcceptedFrom, Incomplete: day.Incomplete})
 		}
-		c.printf("  %s  signed to it %d  accepted from it %d%s\n", d.Day.Format(time.DateOnly), d.SignedTo, d.AcceptedFrom, note)
+		return c.writeJSON(out)
+	}
+	if len(rep.Days) == 0 {
+		c.printf("No envelopes with %s are recorded.\n", deviceName(d))
+		return nil
+	}
+	st := c.outStyles()
+	var b block
+	b.add("Device", txt(deviceName(d)))
+	b.add("Records complete", txt("from "+c.stamp(rep.SentSince)))
+	tb := newTable(column{head: "DAY (UTC)"}, column{head: "SIGNED TO IT", right: true}, column{head: "ACCEPTED FROM IT", right: true},
+		column{head: "NOTE"})
+	incomplete := false
+	for _, day := range rep.Days {
+		note := txt("")
+		if day.Incomplete {
+			note, incomplete = styledTxt(roleWarn, "incomplete"), true
+		}
+		tb.add(txt(day.Day.UTC().Format(time.DateOnly)), txt(strconv.Itoa(day.SignedTo)), txt(strconv.Itoa(day.AcceptedFrom)), note)
+	}
+	c.printf("%s\n%s", b.render(st), tb.render(st))
+	if incomplete {
+		c.printf("\n%s\n", st.dim(`"incomplete" marks days on or before the start of this device's records.`))
 	}
 	return nil
 }
 
-// compareActivity compares the block device id printed for this device,
+// compareActivity compares the block device arg printed for this device,
 // read from standard input, with this device's records.
-func (c *CLI) compareActivity(ctx context.Context, id string) error {
-	dev, err := devicekey.ParseID(id)
-	if err != nil {
-		return usagef("invalid device ID")
-	}
+func (c *CLI) compareActivity(ctx context.Context, arg string) error {
 	block, err := daemon.ReadActivityBlock(c.In)
 	if err != nil {
 		return fmt.Errorf("the input was refused, no verdict: %w", err)
@@ -287,6 +563,15 @@ func (c *CLI) compareActivity(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	devs, err := a.Devices(ctx)
+	if err != nil {
+		return err
+	}
+	d, err := resolveDevice(arg, devs, true)
+	if err != nil {
+		return err
+	}
+	dev := d.ID
 	mine, err := a.Activity(ctx, daemon.ActivityReq{Device: dev, Entries: true, From: block.From})
 	if err != nil {
 		return err
@@ -294,7 +579,7 @@ func (c *CLI) compareActivity(ctx context.Context, id string) error {
 	cmp, err := daemon.CompareActivity(mine, dev, block)
 	if errors.Is(err, daemon.ErrBlockDevices) {
 		return fmt.Errorf("the input was refused, no verdict: the block was printed by device %s for device %s, not by device %s for this device",
-			block.Device, block.Peer, dev)
+			short(block.Device.String(), shortLen), short(block.Peer.String(), shortLen), deviceName(d))
 	}
 	if err != nil {
 		return err
@@ -302,19 +587,20 @@ func (c *CLI) compareActivity(ctx context.Context, id string) error {
 	if cmp.Empty() {
 		return errors.New("nothing could be compared, no verdict: no time lies both in the block's range and in the range both devices' records cover")
 	}
-	c.printf("Compared the envelopes sent from %s to %s with the block device %s printed at %s.\n",
-		cmp.From.Format(time.DateTime), cmp.To.Format(time.DateTime), dev, block.AsOf.Format(time.DateTime))
+	name := deviceName(d)
+	c.printf("Compared the envelopes sent from %s to %s with the block %s printed at %s.\n",
+		c.stamp(cmp.From), c.stamp(cmp.To), name, c.stamp(block.AsOf))
 	st := c.outStyles()
 	c.printf("%s\n", st.warn(daemon.CopyBlockNote))
-	c.printf("%d envelopes match.\n", cmp.Matched)
+	c.printf("%s.\n", plural(cmp.Matched, "envelope matches", "envelopes match"))
 	c.printEntries(cmp.OwnKeyMisused, roleBad, fmt.Sprintf("Device %s's block lists envelopes as accepted from this device that this device never signed (or signed differently); "+
-		"if the block came unaltered from device %s, this device's key signed envelopes this device did not send.", dev, dev))
+		"if the block came unaltered from device %s, this device's key signed envelopes this device did not send.", name, name))
 	c.printEntries(cmp.PeerKeyMisused, roleBad, fmt.Sprintf("This device accepted envelopes from device %s that its block does not list as signed, or lists with other content: "+
-		"the key of device %s is in other hands.", dev, dev))
+		"the key of device %s is in other hands.", name, name))
 	c.printEntries(cmp.NotAcceptedThere, roleWarn, fmt.Sprintf("Envelopes this device signed that device %s has not accepted: dropped, or not delivered yet. "+
-		"This says nothing about either key.", dev))
+		"This says nothing about either key.", name))
 	c.printEntries(cmp.NotAcceptedHere, roleWarn, fmt.Sprintf("Envelopes device %s signed that this device has not accepted: dropped, or not delivered yet. "+
-		"This says nothing about either key.", dev))
+		"This says nothing about either key.", name))
 	c.printEntries(cmp.Unjudged, roleHead, "Entries outside the compared range, with no verdict:")
 	if len(cmp.OwnKeyMisused)+len(cmp.PeerKeyMisused) > 0 {
 		return errors.New("the comparison shows a key signing envelopes its device did not send")
