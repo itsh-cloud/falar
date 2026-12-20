@@ -1223,7 +1223,7 @@ func TestActivityCompare(t *testing.T) {
 			}
 		}
 		if _, err := ReadActivityBlock(strings.NewReader(strings.Replace(full, "end\n", secret+"\nend\n", 1))); err == nil ||
-			!strings.Contains(err.Error(), "1 lines") {
+			!strings.Contains(err.Error(), "1 line of the block") {
 			t.Fatalf("bad line: %v", err)
 		}
 		b, err := ReadActivityBlock(strings.NewReader(full))
