@@ -57,8 +57,15 @@ func init() {
 			run: func(c *CLI, ctx context.Context, p parsed) error {
 				return c.sessions(ctx, p.has("--all"), p.has("--json"))
 			}},
-		{path: "link list", name: "link [list]", group: groupSessions, summary: "List this device's links to other accounts",
-			run: func(c *CLI, ctx context.Context, _ parsed) error { return c.listLinks(ctx) }},
+		{path: "link list", name: "link [list] [--all]", group: groupSessions, summary: "List this device's links to other accounts",
+			usage: []string{"link [list] [--all] [--json]"},
+			flags: []flagSpec{{"--all", "", "Also list ended links"}, jsonFlag},
+			run: func(c *CLI, ctx context.Context, p parsed) error {
+				return c.listLinks(ctx, p.has("--all"), p.has("--json"))
+			}},
+		{path: "link show", name: "link show LINK", group: groupSessions, summary: "Show one link, with its fingerprint",
+			usage: []string{"link show LINK [--json]"}, flags: []flagSpec{jsonFlag}, minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.showLink(ctx, p.pos[0], p.has("--json")) }},
 		{path: "link invite", name: "link invite SESSION", group: groupSessions, summary: "Create a one-time invite to link a session",
 			details: "Create a one-time invite to link SESSION, a live session on this device, with a session of\n" +
 				"another account. The label and the confirmation are asked on the terminal.",

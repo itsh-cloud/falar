@@ -1,0 +1,50 @@
+{
+  "links": [
+    {
+      "id": "7c1e5a90d3b24f6e8a0b1c2d3e4f5061",
+      "label": "bridge",
+      "state": "active",
+      "role": "inviter",
+      "session": "laptop/api",
+      "held_by": "08ef09e766867516fb06839466484667",
+      "fingerprint": "83P48-QT3F0-5WSS4-W4K1X",
+      "files_in": true,
+      "files_out": true,
+      "wake_enabled": true,
+      "unread": 0,
+      "expires_at": null,
+      "ended_reason": null
+    },
+    {
+      "id": "0123456789abcdef0123456789abcdef",
+      "label": "acme",
+      "state": "redeemed",
+      "role": "inviter",
+      "session": "laptop/web",
+      "held_by": null,
+      "fingerprint": "ABCDE-FGHJK-MNPQR-STVWX",
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": true,
+      "unread": 3,
+      "expires_at": "2026-12-22T10:00:00Z",
+      "ended_reason": null
+    },
+    {
+      "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "label": "initech",
+      "state": "invited",
+      "role": "inviter",
+      "session": "laptop/api",
+      "held_by": null,
+      "fingerprint": null,
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": "2026-12-21T09:30:00Z",
+      "ended_reason": null
+    }
+  ],
+  "hidden_ended": 1
+}

@@ -72,3 +72,17 @@ func fixturePeers() []daemon.Peer {
 			Status: api.StatusOffline, Self: true, LastSeenAt: before(50 * time.Hour)},
 	}
 }
+
+// fixtureLinks are links in each state, one of them ended.
+func fixtureLinks() []daemon.LinkInfo {
+	return []daemon.LinkInfo{
+		{ID: "7c1e5a90d3b24f6e8a0b1c2d3e4f5061", Label: "bridge", Session: "laptop/api", Holder: "08ef09e766867516fb06839466484667",
+			Role: daemon.LinkRoleInviter, State: daemon.LinkActive, Fingerprint: "83P48-QT3F0-5WSS4-W4K1X", FilesIn: true, FilesOut: true, Wake: true},
+		{ID: "0123456789abcdef0123456789abcdef", Label: "acme", Session: "laptop/web", Role: daemon.LinkRoleInviter, State: daemon.LinkRedeemed,
+			Fingerprint: "ABCDE-FGHJK-MNPQR-STVWX", Wake: true, Unread: 3, ExpiresAt: time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)},
+		{ID: "ffffffffffffffffffffffffffffffff", Label: "globex", Session: "laptop/tools", Role: daemon.LinkRoleRedeemer, State: daemon.LinkEnded,
+			FilesIn: true, Ended: "the other side ended it"},
+		{ID: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Label: "initech", Session: "laptop/api", Role: daemon.LinkRoleInviter, State: daemon.LinkInvited,
+			ExpiresAt: time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC)},
+	}
+}

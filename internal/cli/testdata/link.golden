@@ -1,0 +1,7 @@
+ID        LABEL    STATE     SESSION     FILES IN  FILES OUT  WAKE  EXPIRES
+7c1e5a90  bridge   active    laptop/api  yes       yes        on
+01234567  acme     redeemed  laptop/web  no        no         on    2026-12-22 10:00
+eeeeeeee  initech  invited   laptop/api  no        no         off   2026-12-21 09:30
+
+acme waits for you: falar link accept acme
+1 ended link hidden; falar link list --all shows it

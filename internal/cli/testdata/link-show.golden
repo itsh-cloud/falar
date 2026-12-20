@@ -1,0 +1,11 @@
+Label        acme
+ID           0123456789abcdef0123456789abcdef
+State        redeemed
+Role         this side sent the invite
+Session      laptop/web; no live session of that name runs in its directory
+Fingerprint  ABCDE-FGHJK-MNPQR-STVWX
+Files in     no: the other side may send text only
+Files out    no: the other side accepts text only
+Wake         on: its messages wake the session when idle
+Unread       3 messages
+Expires      2026-12-22 10:00
