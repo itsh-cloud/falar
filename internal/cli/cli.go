@@ -39,23 +39,6 @@ func buildVersion(stamped string, bi *debug.BuildInfo, ok bool) string {
 	return stamped
 }
 
-const usage = `usage:
-  falar login [--email ADDR] [--name NAME] [--relay URL] [--rejoin] [--recover [--keep-devices]]
-  falar devices [list | approve [DEVICE-ID] | revoke DEVICE-ID]
-  falar devices rotations DEVICE-ID
-  falar devices activity DEVICE-ID [--entries [--days N]]
-  falar devices activity compare DEVICE-ID < BLOCK
-  falar link [list | invite SESSION | redeem SESSION | accept LINK | scope LINK [--files on|off] [--wake on|off] | revoke LINK]
-  falar sessions
-  falar status
-  falar daemon
-  falar mcp
-  falar setup [--remove]
-  falar withdraw    Withdraw from contract here
-  falar hook EVENT --harness HARNESS
-  falar version
-`
-
 // adminAPI is the part of the daemon's admin socket the CLI uses.
 type adminAPI interface {
 	Devices(context.Context) ([]daemon.DeviceInfo, error)
@@ -125,8 +108,12 @@ type CLI struct {
 // errShown ends a command with exit code 1 whose outcome it already showed.
 var errShown = errors.New("shown")
 
-// usageError ends the command with exit code 2.
-type usageError struct{ text string }
+// usageError ends the command with exit code 2. cmd is the command whose
+// synopsis it shows; with neither text nor cmd it shows the overview.
+type usageError struct {
+	text string
+	cmd  *command
+}
 
 func (e *usageError) Error() string { return e.text }
 
@@ -204,10 +191,16 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 	case errors.Is(err, errShown):
 		return 1
 	case errors.As(err, &ue):
-		if ue.text != "" {
-			_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+ue.text))
+		switch {
+		case ue.text == "" && ue.cmd == nil:
+			_, _ = fmt.Fprint(c.Err, usageText())
+		case ue.cmd != nil:
+			_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+escape(ue.text)))
+			_, _ = fmt.Fprintf(c.Err, "%sRun \"falar help %s\" for details.\n", ue.cmd.usageLines(), ue.cmd.path)
+		default:
+			_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+escape(ue.text)))
+			_, _ = fmt.Fprintln(c.Err, `Run "falar help" to list the commands.`)
 		}
-		_, _ = fmt.Fprint(c.Err, usage)
 		return 2
 	}
 	var le *listError
@@ -220,44 +213,6 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 	}
 	_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+escape(err.Error())))
 	return 1
-}
-
-func (c *CLI) dispatch(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return usagef("")
-	}
-	switch args[0] {
-	case "login":
-		return c.login(ctx, args[1:])
-	case "devices":
-		return c.devices(ctx, args[1:])
-	case "link":
-		return c.link(ctx, args[1:])
-	case "hook":
-		c.hook(ctx, args[1:])
-		return nil
-	case "setup":
-		return c.setupCmd(ctx, args[1:])
-	}
-	noArgs := map[string]func(context.Context) error{
-		"sessions": c.sessions,
-		"status":   c.status,
-		"daemon":   func(ctx context.Context) error { return daemon.Run(ctx, c.Dirs) },
-		"mcp":      func(ctx context.Context) error { return mcpserver.Run(ctx, c.Dirs) },
-		"withdraw": c.withdraw,
-		"version": func(context.Context) error {
-			_, _ = fmt.Fprintln(c.Out, "falar", c.outStyles().hi(Version))
-			return nil
-		},
-	}
-	run, ok := noArgs[args[0]]
-	if !ok {
-		return usagef("unknown command %q", args[0])
-	}
-	if len(args) > 1 {
-		return usagef("%s takes no arguments", args[0])
-	}
-	return run(ctx)
 }
 
 // readLine reads one line of input without its line ending. io.EOF means

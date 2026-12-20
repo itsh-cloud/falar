@@ -1,0 +1,6 @@
+Usage: falar link scope LINK [--files on|off] [--wake on|off]
+
+Change what this side of a link accepts. Give at least one flag; the other setting stays.
+
+  --files on|off  Accept files over the link
+  --wake on|off   Let messages over the link wake an idle session

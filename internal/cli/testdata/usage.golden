@@ -1,0 +1,36 @@
+falar connects your AI agent sessions, on this machine and across machines.
+
+Usage: falar COMMAND [ARGS]
+
+Sessions and links
+  sessions                         List the account's agent sessions
+  link [list]                      List this device's links to other accounts
+  link invite SESSION              Create a one-time invite to link a session
+  link redeem SESSION              Link a session with an invite you received
+  link accept LINK                 Accept a redeemed link after comparing fingerprints
+  link scope LINK FLAGS            Change what this side accepts: --files on|off, --wake on|off
+  link revoke LINK                 End a link for both sides
+
+Devices
+  devices [list]                   List the account's devices and those waiting to join
+  devices approve [ID]             Approve a joining device by its 6-digit code
+  devices revoke DEVICE            Remove a device from the account
+  devices rotations DEVICE         List a device's key rotations, to compare across devices
+  devices activity DEVICE          Count the envelopes exchanged with a device, per day
+  devices activity compare DEVICE  Compare a block DEVICE printed (on stdin) with this device
+
+Account and this machine
+  login                            Log in, then create the account or join it
+  setup [--remove]                 Install or remove the Claude Code and Codex plugins
+  status                           Show the connection, alarms, warnings and local sessions
+  withdraw                         Withdraw from contract here
+  version                          Print the version
+
+Run by the plugins and other commands
+  daemon                           Run the per-machine daemon; other commands start it
+  mcp                              Serve the MCP tools on stdio
+  hook EVENT --harness HARNESS     Handle one harness hook
+
+DEVICE, LINK and SESSION take a name or label, a full ID, or a unique ID prefix
+of 4 or more characters.
+Run "falar help COMMAND" for a command's flags.

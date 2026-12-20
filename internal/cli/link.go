@@ -14,30 +14,9 @@ import (
 // errNotLinked answers a no at a link prompt.
 var errNotLinked = errors.New("nothing was changed")
 
-// link runs falar link. Every step but the list is confirmed on the
-// controlling terminal, and the terminal is opened before anything else
-// runs, so a caller without one reaches neither socket.
-func (c *CLI) link(ctx context.Context, args []string) error {
-	sub := "list"
-	if len(args) > 0 {
-		sub, args = args[0], args[1:]
-	}
-	switch {
-	case sub == "list" && len(args) == 0:
-		return c.listLinks(ctx)
-	case sub == "invite" && len(args) == 1:
-		return c.linkInvite(ctx, args[0])
-	case sub == "redeem" && len(args) == 1:
-		return c.linkRedeem(ctx, args[0])
-	case sub == "accept" && len(args) == 1:
-		return c.linkAccept(ctx, args[0])
-	case sub == "scope" && len(args) >= 1:
-		return c.linkScope(ctx, args[0], args[1:])
-	case sub == "revoke" && len(args) == 1:
-		return c.linkRevoke(ctx, args[0])
-	}
-	return usagef("link takes list, invite SESSION, redeem SESSION, accept LINK, scope LINK [--files on|off] [--wake on|off] or revoke LINK")
-}
+// The link steps but the list are confirmed on the controlling terminal,
+// and the terminal is opened before anything else runs, so a caller
+// without one reaches neither socket.
 
 func (c *CLI) listLinks(ctx context.Context) error {
 	d, err := c.daemonClient()
@@ -280,21 +259,18 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 }
 
 // linkScope changes the settings its flags name and keeps the others.
-func (c *CLI) linkScope(ctx context.Context, arg string, flags []string) error {
-	const scopeUsage = "scope takes LINK [--files on|off] [--wake on|off], with at least one of them"
+func (c *CLI) linkScope(ctx context.Context, p parsed) error {
 	set := map[string]bool{}
-	for ; len(flags) > 0; flags = flags[2:] {
-		if len(flags) < 2 || (flags[0] != "--files" && flags[0] != "--wake") || (flags[1] != "on" && flags[1] != "off") {
-			return usagef(scopeUsage)
+	for f, v := range p.flags {
+		if v != "on" && v != "off" {
+			return usagef("%s takes on or off", f)
 		}
-		if _, dup := set[flags[0]]; dup {
-			return usagef(scopeUsage)
-		}
-		set[flags[0]] = flags[1] == "on"
+		set[f] = v == "on"
 	}
 	if len(set) == 0 {
-		return usagef(scopeUsage)
+		return usagef("link scope takes at least one of --files on|off and --wake on|off")
 	}
+	arg := p.pos[0]
 	term, err := c.terminal()
 	if err != nil {
 		return err

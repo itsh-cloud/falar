@@ -1,0 +1,12 @@
+Usage: falar login [--email ADDR] [--name NAME] [--relay URL]
+       falar login --rejoin
+       falar login [--rejoin] --recover [--keep-devices]
+
+Log in, then create the account or join it from a device already in it.
+
+  --email ADDR    Log in with a code mailed to ADDR instead of GitHub
+  --name NAME     This device's name (default: the host name)
+  --relay URL     The relay (default: FALAR_RELAY, then config.json, then https://relay.falar.dev)
+  --rejoin        Pair this device again as a new device of its account
+  --recover       Add this device with the account's recovery string
+  --keep-devices  With --recover, keep the account's other devices

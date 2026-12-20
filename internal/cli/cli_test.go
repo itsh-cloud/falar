@@ -1306,7 +1306,7 @@ func TestNameCombiningMarksCapped(t *testing.T) {
 
 func TestUsageExit2(t *testing.T) {
 	h := newHarness(t, nil)
-	for _, args := range [][]string{nil, {"bogus"}, {"login", "--bogus"}, {"login", "extra"}, {"devices", "approve", "a", "b"}, {"devices", "frob"}, {"status", "x"}} {
+	for _, args := range [][]string{nil, {"bogus"}, {"login", "--bogus"}, {"login", "extra"}, {"devices", "approve", "a", "b"}, {"devices", "frob"}, {"status", "x"}, {"help", "bogus"}} {
 		if code, out := h.run(nil, args...); code != 2 {
 			t.Errorf("%q: exit %d:\n%s", args, code, out)
 		}
