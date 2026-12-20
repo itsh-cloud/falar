@@ -31,7 +31,7 @@ func TestStyledOutputEscapesHostileText(t *testing.T) {
 	h := newHarness(t, nil)
 	h.env["CLICOLOR_FORCE"] = "1"
 	at := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
-	h.admin.devices = []daemon.DeviceInfo{{ID: devicekey.ID{1}, Name: hostile, Kind: hostile, AddedAt: at, KeySince: at}}
+	h.admin.devices = []daemon.DeviceInfo{{ID: devicekey.ID{1}, Name: hostile, Kind: hostile, AddedAt: at, KeySince: at, Self: true}}
 	h.admin.pairings = []api.PairingSummary{{ID: "p1", JoinerDevice: devicekey.ID{2}, State: api.PairingCommitted, CreatedAt: at}}
 	h.admin.approving = daemon.Approving{SAS: hostile, JoinerName: hostile, JoinerID: devicekey.ID{2}}
 	h.daemon = &fakeDaemon{
@@ -44,7 +44,12 @@ func TestStyledOutputEscapesHostileText(t *testing.T) {
 			{ID: hostile, Label: hostile, State: daemon.LinkActive, Session: hostile},
 		},
 	}
-	for _, args := range [][]string{{"devices"}, {"devices", "approve"}, {"sessions"}, {"status"}, {"link", "list"}} {
+	h.admin.rotations = []daemon.RotationInfo{{Seq: 3, Time: at}}
+	h.admin.activity = daemon.ActivityReport{SentSince: at, Days: []daemon.ActivityDay{{Day: at, SignedTo: 1, Incomplete: true}}}
+	h.daemon.st.Sessions = append(h.daemon.st.Sessions, daemon.LocalSessionInfo{ID: hostile, Name: hostile, Harness: hostile, Wake: daemon.WakePaused})
+	dev := devicekey.ID{1}.String()
+	for _, args := range [][]string{{"devices"}, {"devices", "approve"}, {"sessions"}, {"status"}, {"link", "list"}, {"link", "show", hostile},
+		{"devices", "show", dev}, {"devices", "rotations", dev}, {"devices", "activity", dev}} {
 		_, out := h.run(strings.NewReader("n\n"), args...)
 		checkNoRawControls(t, strings.Join(args, " "), out)
 		if !strings.Contains(out, want) || !strings.Contains(out, "\x1b[") {
@@ -95,14 +100,22 @@ func TestStyledTableAligned(t *testing.T) {
 				{ID: "l1", Label: "x", State: daemon.LinkActive, Session: "a", Fingerprint: "f"},
 				{ID: "l2", Label: "y", State: daemon.LinkInvited, Session: "b", ExpiresAt: at},
 			},
+			st: fixtureStatus(),
 		}
+		h.daemon.st.Warnings = append(h.daemon.st.Warnings, daemon.Warning{Detail: "日本語 warning", Count: 2, LastAt: at})
+		h.daemon.st.Stops = daemon.Stops{Fork: true}
+		h.admin.pairings = fixturePairings()
+		h.admin.rotations = []daemon.RotationInfo{{Seq: 3, Time: at}, {Seq: 12, Time: at, NotAccepted: true}}
+		h.admin.activity = daemon.ActivityReport{SentSince: at, Days: []daemon.ActivityDay{{Day: at, SignedTo: 1, Incomplete: true}}}
 	}
-	for _, args := range [][]string{{"devices"}, {"sessions"}, {"link", "list"}} {
+	dev := devicekey.ID{1}.String()
+	for _, args := range [][]string{{"devices"}, {"sessions"}, {"link", "list"}, {"link", "show", "x"}, {"status"},
+		{"devices", "show", "desk"}, {"devices", "rotations", dev}, {"devices", "activity", "desk"}} {
 		p, s, _, _ := styledRun(t, func() *harness { return newHarness(t, nil) }, fill, "", args...)
 		if !strings.Contains(s, "\x1b[") {
 			t.Fatalf("%s is not styled:\n%s", args, s)
 		}
-		pl, sl := strings.Split(p, "\n"), strings.Split(sgr.ReplaceAllString(s, ""), "\n")
+		pl, sl := strings.Split(p, "\n"), strings.Split(unstyled(s), "\n")
 		if len(pl) != len(sl) {
 			t.Fatalf("%s: %d lines, plain %d", args, len(sl), len(pl))
 		}

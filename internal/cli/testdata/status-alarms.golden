@@ -1,0 +1,16 @@
+State        running
+Version      dev
+Device       laptop (le5by7rc)
+Account      4330bb14
+Relay        connected (ws)
+Device list  version 4
+Unread       none
+Links        1 open
+Sessions     none on this device
+
+Alarms: messages are paused
+  - A fork of the device chain is proven: the relay misbehaved or a device key was misused. Pair this device again as a new device with falar login --rejoin.
+  - A chain link signed with this device's key is not in its own record, so its key may be in someone else's hands. Pair this device again as a new device with falar login --rejoin, which revokes its old ID. Its link keys sit in the same key store, so also end its links with falar link revoke.
+  - The relay's chain does not match: the relay serves link 12 with another hash.
+  - Device aibaaaaa: its advertised head cannot be verified.
+  - Device cjc36cur: its head is not in the chain.

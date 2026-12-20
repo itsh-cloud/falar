@@ -1,0 +1,79 @@
+{
+  "state": "running",
+  "state_text": "running",
+  "cli_version": "dev",
+  "daemon_version": "dev",
+  "device": {
+    "id": "le5by7rccacqaaaaaaaaaaaaaa",
+    "name": "laptop"
+  },
+  "account_id": "4330bb14c2a94e1f8d6b0a7e5c3f2d19",
+  "relay": {
+    "connected": true,
+    "transport": "ws"
+  },
+  "chain_seq": 4,
+  "unread": 0,
+  "open_links": 1,
+  "alarms": [
+    {
+      "kind": "claim",
+      "device_id": "aibaaaaaaaaaaaaaaaaaaaaaaa",
+      "text": "Device aibaaaaa: its advertised head cannot be verified."
+    }
+  ],
+  "warnings": [
+    {
+      "kind": "peer",
+      "subject": "desk",
+      "count": 3,
+      "first_at": "2026-12-20T17:40:00Z",
+      "last_at": "2026-12-20T20:40:00Z",
+      "text": "device desk sent an envelope that could not be read"
+    },
+    {
+      "kind": "relay",
+      "subject": "relay",
+      "count": 1,
+      "first_at": "2026-12-18T09:12:00Z",
+      "last_at": "2026-12-18T09:12:00Z",
+      "text": "2 invalid session records from the relay were ignored"
+    }
+  ],
+  "more_warnings": 6,
+  "recovery_replacement_unsettled": false,
+  "sessions": [
+    {
+      "id": "08ef09e766867516fb06839466484667",
+      "name": "laptop/api",
+      "harness": "claude-code",
+      "status": "active",
+      "hooks_seen_at": "2026-12-20T22:39:00Z",
+      "wake_mode": "inbox"
+    },
+    {
+      "id": "11bf56bd0f1e2d3c4b5a69788796a5b4",
+      "name": "laptop/web",
+      "harness": "codex",
+      "status": "idle",
+      "hooks_seen_at": "2026-12-20T19:40:00Z",
+      "wake_mode": "codex_queue"
+    },
+    {
+      "id": "ac397e40c1d2e3f405162738495a6b7c",
+      "name": "laptop/web",
+      "harness": "claude-code",
+      "status": "idle",
+      "hooks_seen_at": "2026-12-20T21:40:00Z",
+      "wake_mode": "bypass"
+    },
+    {
+      "id": "dacf84ce0b6e4f6a8c2d1e9f7a3b5c40",
+      "name": "laptop/tools",
+      "harness": "claude-code",
+      "status": "idle",
+      "hooks_seen_at": "2026-12-20T22:39:50Z",
+      "wake_mode": "paused"
+    }
+  ]
+}
