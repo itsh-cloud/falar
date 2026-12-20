@@ -557,7 +557,7 @@ func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (L
 		return LinkInfo{}, userErr(http.StatusConflict, "link %q is not waiting for an acceptance", l.Label)
 	}
 	if r.Fingerprint != l.Fingerprint {
-		return LinkInfo{}, userErr(http.StatusConflict, "the fingerprint differs from this link's; run falar link list and compare again")
+		return LinkInfo{}, userErr(http.StatusConflict, "the fingerprint differs from this link's; run falar link show LINK and compare again")
 	}
 	if l.Pending != nil && (r.Files != l.FilesIn || r.Wake != l.Wake) {
 		return LinkInfo{}, userErr(http.StatusConflict, "an acceptance of link %q with another scope is still being sent; see falar link list", l.Label)

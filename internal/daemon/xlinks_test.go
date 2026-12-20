@@ -634,7 +634,7 @@ func TestAcceptBindsFingerprint(t *testing.T) {
 	p := newLinkPair(t, nil)
 	id := p.redeemed(false, false)
 	_, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: "AAAAA-AAAAA-AAAAA-AAAAA"})
-	if userText(err) != "the fingerprint differs from this link's; run falar link list and compare again" {
+	if userText(err) != "the fingerprint differs from this link's; run falar link show LINK and compare again" {
 		t.Fatalf("another fingerprint: %v", err)
 	}
 	if l := storedLink(t, p.na, id); l.Pending != nil || p.xl.postCount(api.LinkStepAccept) != 0 {

@@ -300,9 +300,9 @@ func (d *daemon) checkOwed(peer devicekey.ID, p store.Peer, c store.Clocks) {
 		}
 	case n > 0 && c.Reachable-p.OwedSince >= ackMissingAfter:
 		d.raise(warnAckMissing, peer.String(), "", fmt.Sprintf(
-			"device %s has not acknowledged %d envelopes from this device although it has sent envelopes since: "+
+			"device %s has not acknowledged %s from this device although it has sent envelopes since: "+
 				"a relay dropping this device's envelopes or the acknowledgements of device %s can hide this device's key being used toward it. %s",
-			peer, n, peer, d.activityCheck(peer)))
+			peer, plural(n, "envelope", "envelopes"), peer, d.activityCheck(peer)))
 	}
 }
 

@@ -154,7 +154,7 @@ func ReadActivityBlock(r io.Reader) (ActivityBlock, error) {
 	}
 	switch {
 	case bad > 0:
-		return ActivityBlock{}, blockErr("%d lines of the block cannot be read", bad)
+		return ActivityBlock{}, blockErr("%s of the block cannot be read", plural(bad, "line", "lines"))
 	case !ended:
 		return ActivityBlock{}, blockErr("the block has no end line; it may be cut off")
 	case gotSigned != signed || gotAccepted != accepted:

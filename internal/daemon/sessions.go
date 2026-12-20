@@ -716,7 +716,7 @@ func (d *daemon) peers(ctx context.Context) ([]Peer, error) {
 		return nil, err
 	}
 	if n := d.relay.Dropped(); n > 0 {
-		d.warn(warnSessionsInval, "relay", fmt.Sprintf("%d invalid session records from the relay were ignored", n))
+		d.warn(warnSessionsInval, "relay", fmt.Sprintf("%s from the relay %s ignored", plural(n, "invalid session record", "invalid session records"), wasWere(n)))
 	}
 	st := d.chain.State()
 	devices := st.Devices()

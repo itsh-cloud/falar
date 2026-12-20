@@ -1378,7 +1378,7 @@ func TestActivityCommands(t *testing.T) {
 	block = strings.Replace(block, "peer "+peer.String(), "peer "+self.String(), 1)
 	bad := strings.Replace(block, "end\n", "signed \x1b[2J hidden\nend\n", 1)
 	code, out = h.run(strings.NewReader(bad), "devices", "activity", "compare", peer.String())
-	if code != 1 || !strings.Contains(out, "1 lines of the block cannot be read") || strings.Contains(out, "hidden") {
+	if code != 1 || !strings.Contains(out, "1 line of the block cannot be read") || strings.Contains(out, "hidden") {
 		t.Fatalf("compare of a bad block: exit %d:\n%q", code, out)
 	}
 	h.admin.activity.Entries = nil

@@ -249,11 +249,11 @@ func (d *daemon) activityCheck(peer devicekey.ID) string {
 func (d *daemon) warnGap(lane string, n uint64, from devicekey.ID) {
 	if lane == store.LaneControl {
 		d.warn(warnControlGap, from.String(), fmt.Sprintf(
-			"%d control envelopes from device %s are missing: possibly suppressed acknowledgements, or acknowledgements that expired while this device was offline. %s",
-			n, from, d.activityCheck(from)))
+			"%s from device %s %s missing: possibly suppressed acknowledgements, or acknowledgements that expired while this device was offline. %s",
+			plural(n, "control envelope", "control envelopes"), from, isAre(n), d.activityCheck(from)))
 		return
 	}
-	d.warn(warnCounterGap, from.String(), fmt.Sprintf("%d messages from device %s may be missing", n, from))
+	d.warn(warnCounterGap, from.String(), fmt.Sprintf("%s from device %s may be missing", plural(n, "message", "messages"), from))
 }
 
 // post sends e, the signed envelope id, to the relay. An attempt that
