@@ -1,0 +1,169 @@
+# falar command line output
+
+This page describes what the `falar` commands print: the layout of human output, how commands name sessions, links and devices, and the JSON that lists and detail views print with `--json`. `falar help` lists the commands, and `falar help COMMAND` shows a command's flags.
+
+## Human output
+
+- A list is a table with a header row. Columns are 2 spaces apart and padded by display width, so wide characters keep them aligned. A column with nothing in any row is left out. Cells are never cut short.
+- A single thing, such as `falar status` or `falar link show`, is a block of aligned label and value lines.
+- Notes that apply to a whole list are printed once, under it, never on every row.
+- Text that comes from the relay or from another device is escaped before it is printed: control and format characters, invalid UTF-8, and combining marks beyond two on one character are written as `\u{...}`.
+- Output is styled (bold headers and IDs, colored states, markers such as `✓`, `!` and `✗`) only on a stream that is a terminal with at least 16 colors. `NO_COLOR` turns styling off; `CLICOLOR_FORCE` turns it on for a stream that is not a terminal. Without styling the text is the same, without the markers.
+
+### Times
+
+- Tables and blocks write a past time less than a day old relative to now (`just now`, `12 min ago`, `3 h ago`) and any other time in local time to the minute (`2026-12-04 10:00`). A time in the future, such as an expiry, is always written in full.
+- `falar devices activity` counts per UTC day, and its column says so.
+- The block that `falar devices activity DEVICE --entries` prints, and the entries `compare` lists, keep RFC 3339 times, since they are compared across devices.
+
+### IDs
+
+- Human output shows the first 8 characters of an ID: lowercase hex for sessions, links and accounts, lowercase base32 for devices. Where 8 characters do not tell the IDs of one listing apart, the listing shows more.
+- `falar devices show` and `falar link show` give the full ID.
+- A device's place in the device chain is its device list version, the seq of the chain link that made the change.
+
+## Naming sessions, links and devices
+
+`DEVICE`, `LINK` and `SESSION` take, in this order:
+
+1. a full ID;
+2. a name: a device's name, the label of a link that has not ended, or a session's name;
+3. a prefix of the ID, 4 or more characters long, that no other one shares. IDs are matched as given, in lowercase.
+
+A device waiting for approval (`falar devices approve ID`) is named only by its ID or a prefix of it, since its name is not authenticated yet. `falar devices rotations` and `falar devices activity` also take the full ID of a device no longer in the list.
+
+When a name belongs to several, a prefix fits several IDs, or a name fits one and the prefix another, the command lists them and exits 1:
+
+```
+falar: "c4b2" matches 2 devices:
+  c4b2pq7a  desk
+  c4b2x3mz  desk-old
+Give more of the ID.
+```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success, including `falar status` with alarms |
+| 1 | an error, or a confirmation that was answered no |
+| 2 | a usage error: the message, the command's synopsis and where to find its help go to standard error |
+| 130 | interrupted |
+
+## JSON
+
+These commands take `--json`: `falar sessions`, `falar link list`, `falar link show`, `falar devices list`, `falar devices show`, `falar devices rotations`, `falar devices activity` (not with `--entries`) and `falar status`.
+
+- Standard output holds one JSON object and nothing else, never styled. Warnings, such as a waiting-device list the relay could not give, go to standard error.
+- Keys are lowercase snake case. Every key listed below is always present; one whose value is unknown or does not apply is `null`.
+- IDs are given in full. Times are RFC 3339 in UTC, in keys that end in `_at`.
+- Control and format characters inside strings are written as `\u` escapes, so the document is safe to print on a terminal.
+- Later releases may add keys, so a script should ignore keys it does not know. While falar is in beta, a key can still be renamed or removed.
+
+### `falar sessions [--all] --json`
+
+| Key | Value |
+|---|---|
+| `sessions` | the sessions the human list shows, in its order, as objects below |
+| `hidden_offline` | how many offline sessions were left out; 0 with `--all` |
+
+Each session:
+
+| Key | Value |
+|---|---|
+| `id` | the session ID |
+| `name` | its name |
+| `machine` | its device's name in the device chain |
+| `device_id` | its device's ID |
+| `this_device` | whether it runs on this device |
+| `harness` | `claude-code`, `codex` or another harness name |
+| `status` | `active`, `idle` or `offline` |
+| `last_seen_at` | when the relay last heard from it; `null` from a daemon of an earlier release |
+
+### `falar link list [--all] --json` and `falar link show LINK --json`
+
+The list is `{"links": [...], "hidden_ended": N}`, with ended links left out and counted unless `--all` is given. `link show` prints one link object:
+
+| Key | Value |
+|---|---|
+| `id` | the link ID |
+| `label` | this side's label |
+| `state` | `invited`, `redeeming`, `redeemed`, `active` or `ended` |
+| `role` | `inviter` or `redeemer` |
+| `session` | the name of the linked session on this device |
+| `held_by` | the ID of the live session that holds it, or `null` |
+| `fingerprint` | the fingerprint to compare, or `null` when this side has none to show |
+| `files_in` | whether this side accepts files |
+| `files_out` | whether the other side accepts files |
+| `wake_enabled` | whether its messages wake the session when idle |
+| `unread` | its messages still unread |
+| `expires_at` | when a link that is not active yet expires, or `null` |
+| `ended_reason` | why it ended, or `null` |
+
+### `falar devices list --json`
+
+| Key | Value |
+|---|---|
+| `devices` | the account's devices in chain order, as objects below |
+| `recovery_key` | `id`, `kind` (`recovery`), `added_at` and `added_seq` of the recovery key, or `null` |
+| `waiting` | the devices waiting for approval, each with `device_id` and `since_at`; `null` when the relay could not list them |
+
+Each device, which `falar devices show DEVICE --json` also prints (for the recovery key it prints the `recovery_key` object):
+
+| Key | Value |
+|---|---|
+| `id` | the device ID |
+| `kind` | `device` |
+| `name` | its name |
+| `this_device` | whether it is this device |
+| `can_approve` | whether it may approve new devices; a device an enrollment key added may not |
+| `added_at`, `added_seq` | when it was added, and at which device list version |
+| `key_since_at` | when its current key was set |
+| `rotations` | how many times its key was rotated |
+| `last_heard_at`, `last_heard_seq` | the newest envelope from it, and the device list version it showed; `null` for this device and for one never heard from |
+| `last_ack_at` | the newest acknowledgement from it, or `null` |
+| `missing_revokes` | the device list versions of device removals it has not shown, an hour after they were made |
+
+### `falar devices rotations DEVICE --json`
+
+`{"device_id": ..., "this_device": ..., "rotations": [...]}`, each rotation with:
+
+| Key | Value |
+|---|---|
+| `seq` | the device list version of the rotate link |
+| `at` | its time |
+| `link_hash`, `key_hash` | the full hashes of the link and of the new encryption key, in hex |
+| `in_chain` | whether the device chain holds it |
+| `signed_here` | for this device, whether this device signed it; `null` for other devices |
+
+The human listing shows the first 32 hex digits of each link hash.
+
+### `falar devices activity DEVICE --json`
+
+| Key | Value |
+|---|---|
+| `device_id` | the device |
+| `complete_from_at` | from when this device's records are complete |
+| `as_of_at` | when the records were read |
+| `days` | per UTC day: `day` (`YYYY-MM-DD`), `signed_to`, `accepted_from`, and `incomplete` for a day on or before `complete_from_at` |
+
+### `falar status --json`
+
+| Key | Value |
+|---|---|
+| `state` | `running`, `not_set_up`, `token_refused` or `unknown` |
+| `state_text` | the daemon's own description of its state |
+| `cli_version`, `daemon_version` | the versions of this command and of the running daemon; `daemon_version` is `null` for a daemon too old to say |
+| `device` | `id` and `name` of this device |
+| `account_id` | the account ID |
+| `relay` | `connected`, and `transport` (`ws`, `sse` or `poll`) or `null` |
+| `chain_seq` | this device's device list version |
+| `unread` | unread messages of the local sessions |
+| `open_links` | links that have not ended |
+| `alarms` | each with `kind` (`genesis`, `fork`, `self`, `relay` or `claim`), `device_id` (for `claim`, else `null`) and `text`; any alarm pauses messages |
+| `warnings` | each with `kind`, `subject`, `count`, `first_at`, `last_at` and `text` |
+| `more_warnings` | stored warnings left out of `warnings` |
+| `recovery_replacement_unsettled` | whether a new recovery string is not installed yet |
+| `sessions` | each live session of this device with `id`, `name`, `harness`, `status`, `hooks_seen_at` (`null` when never) and `wake_mode`: `inbox`, `codex_queue`, `paused`, `bypass` or `none` |
+
+On a device that is not set up, `device`, `account_id`, `relay`, `chain_seq`, `unread` and `open_links` are `null`.

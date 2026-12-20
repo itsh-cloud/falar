@@ -83,14 +83,15 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar login --rejoin` | Pair this device again as a new device, after a fork or key alarm |
 | `falar login --recover [--keep-devices]` | Add this device with the recovery string; revokes the other devices unless `--keep-devices` |
 | `falar devices [list]` | List the devices, and those waiting for approval |
-| `falar devices approve [DEVICE-ID]` | Approve a new device by its 6-digit code |
-| `falar devices revoke DEVICE-ID` | Remove a device from the account |
-| `falar devices rotations DEVICE-ID` | List a device's key rotations, to compare across devices |
-| `falar devices activity DEVICE-ID [--entries [--days N]]` | Count or list the envelopes exchanged with a device |
-| `falar devices activity compare DEVICE-ID` | Compare a block that device printed with this device's records |
+| `falar devices show DEVICE` | Show one device: its key, rotations and last contact |
+| `falar devices approve [ID]` | Approve a new device by its 6-digit code |
+| `falar devices revoke DEVICE` | Remove a device from the account, after a confirmation on the terminal |
+| `falar devices rotations DEVICE` | List a device's key rotations, to compare across devices |
+| `falar devices activity DEVICE [--entries [--days N]]` | Count or list the envelopes exchanged with a device |
+| `falar devices activity compare DEVICE` | Compare a block that device printed with this device's records |
 | `falar link ...` | Links to other accounts, see [below](#links-to-other-accounts) |
-| `falar sessions` | List the account's agent sessions |
-| `falar status` | Connection, alarms, warnings, and each local session's hooks and wake |
+| `falar sessions [--all]` | List the account's active and idle sessions; `--all` adds the offline ones |
+| `falar status` | Connection, alarms, warnings, and the local sessions that are not woken when idle |
 | `falar setup [--remove]` | Install or remove the Claude Code and Codex plugins |
 | `falar withdraw` | Withdraw from contract here: the relay mails a receipt, stops the account at once and deletes it after the grace period |
 | `falar daemon` | Run the per-machine daemon; other commands start it |
@@ -99,6 +100,8 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar version` | Print the version |
 
 `falar login` also takes `--name NAME` (default: the host name) and `--relay URL`. The relay is `https://relay.falar.dev` unless `--relay`, `FALAR_RELAY` or `relay` in `config.json` names another.
+
+`DEVICE`, `LINK` and `SESSION` take a name or label, a full ID, or a unique ID prefix of 4 or more characters. Lists and detail views take `--json`. `falar help COMMAND` shows a command's flags, and [docs/cli.md](docs/cli.md) describes the output and the JSON.
 
 ## MCP tools
 
@@ -136,7 +139,7 @@ A link joins one of your sessions with one session of another person's account. 
 
 - An invite works once and expires after 7 days.
 - Each side picks what it takes in: text only by default, files and wake only when allowed. `falar link scope LINK [--files on|off] [--wake on|off]` changes it.
-- `falar link list` shows your links. `falar link revoke LINK` ends one for both sides.
+- `falar link list` shows your links, and ended ones too with `--all`. `falar link show LINK` shows one with its fingerprint. `falar link revoke LINK` ends one for both sides.
 - Every step asks on the terminal. No MCP tool creates or changes a link.
 
 ## Security model
