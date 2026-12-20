@@ -633,7 +633,7 @@ While another active `device` entry exists, a device warns `isolated` (an alarm)
 
 The uptime clock for it is kept on durable storage and runs only while a condition holds, for as long as the client process runs, including while the relay refuses its token. The warning names each silent peer with its last `seen_at` and position, and the last time this device was connected to the relay. A relay cutting a device off and a takeover of its key look the same from that device alone, so the warning gives two checks that decide between them:
 
-- `falar devices rotations <this device>` on another device, compared here by (seq, link hash);
+- `falar devices rotations <this device>` on another device, compared here by (seq, link hash). Its listing calls the seq the device list version and shows the first 32 hex digits of each link hash; `--json` gives the full hash;
 - `falar devices activity compare <that device>` here, fed with the output of `falar devices activity <this device> --entries` on the other device.
 
 It clears when the condition ends.
@@ -1191,6 +1191,7 @@ The routes of `daemon.sock` for harnesses:
 | `POST /hooks/event` | `HookEvent` (section 15.3) | `HookAnswer`: `context`, `block` and `reason`, each omitted when empty |
 | `POST /sessions/wake` | `WakeWait`: `session` | `WakeAnswer`: `wake` and `unread`. It waits up to 50 seconds and answers `wake: false` when it timed out. |
 | `GET /status` | | the daemon's state, including its `version` and, in `sessions`, each live session of this device with its `id`, `name`, `harness`, `status`, `hook_seen` (when a hook from it was last seen, omitted when never) and `wake` |
+| `GET /peers` | | the sessions of the account's active devices, each with `id`, `name`, `machine`, `device_id`, `harness`, `status` and `self`; with the query `last_seen=1` also `last_seen_at`, which a `falar mcp` of an earlier release would refuse |
 
 `wake` is how the session is woken: `inbox` (through its `falar mcp`, section 15.5), `codex_queue` (through `codex queue`), `paused` (its wake budget is used up), `bypass` (its permission mode is bypass or unknown), or `none`.
 
