@@ -237,7 +237,7 @@ func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 			return err
 		}
 		if ok && refused.Mark == store.TokenMark(creds.DeviceToken) {
-			l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("The relay refused this device's token at %s; logging in again to replace it.", refused.At.Format(time.RFC3339))))
+			l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("The relay no longer accepts this device's token (refused since %s); logging in again.", l.c.stamp(refused.At))))
 			return l.loginAgain(ctx)
 		}
 		rc, err := relay.New(creds.Relay, creds.DeviceToken, l.c.HTTP)
@@ -251,7 +251,7 @@ func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 			return err
 		}
 	}
-	l.c.printf("%s\n", l.c.outStyles().warn("The relay does not accept this device's token; logging in again."))
+	l.c.printf("%s\n", l.c.outStyles().warn("The relay no longer accepts this device's token; logging in again."))
 	return l.loginAgain(ctx)
 }
 
@@ -771,13 +771,14 @@ func (l *loginRun) join(ctx context.Context) error {
 	}
 	id := l.dev.signer.ID()
 	st := l.c.outStyles()
-	l.c.printf("This device: %s\nOn a device already in this account, run: %s\n", st.hi(id.String()), st.hi("falar devices approve "+id.String()))
+	l.c.printf("This device: %s (%s)\nOn a device already in this account, run: %s\n", st.hi(escape(l.dev.name)), st.hi(short(id.String(), shortLen)),
+		st.hi("falar devices approve "+short(id.String(), shortLen)))
 	if err := l.pair(ctx, jn, created); err != nil {
 		if aerr := l.rc.Abort(context.WithoutCancel(ctx), created.ID); aerr != nil && !isAnswer(aerr) {
 			_, _ = fmt.Fprintln(l.c.Err, l.c.errStyles().bad("falar: the pairing could not be aborted on the relay: "+escape(aerr.Error())))
 		}
 		if l.old != nil && (errors.Is(err, errPairingAborted) || errors.Is(err, errPairingExpired)) {
-			return fmt.Errorf("%w; if the account is at its machine limit, revoke this device's old ID %s from another device, then run falar login again", err, l.old.OldID)
+			return fmt.Errorf("%w; if the account is at its machine limit, revoke this device's old ID %s from another device, then run falar login again", err, short(l.old.OldID.String(), shortLen))
 		}
 		return fmt.Errorf("%w; start again with falar login", err)
 	}

@@ -514,7 +514,8 @@ func TestSetupShellWarning(t *testing.T) {
 		h.env["SHELL"] = tc.shell
 		h.rec.out[tc.shell+" -lc true"] = tc.output
 		code, out := h.run(nil, "setup")
-		if code != 0 || strings.Contains(out, "Warning:") != tc.warn {
+		warned := strings.Contains(out, "falar's hook commands are written for bash") || strings.Contains(out, "Codex may not read falar's hook answers")
+		if code != 0 || warned != tc.warn || strings.Contains(out, "Warning:") {
 			t.Fatalf("%s printing %q: exit %d:\n%s", tc.shell, tc.output, code, out)
 		}
 	}

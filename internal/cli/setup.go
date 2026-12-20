@@ -463,12 +463,12 @@ func checkShell(ctx context.Context, o setupOpts, run runFunc) {
 		return
 	}
 	if !posixShells[filepath.Base(o.Shell)] {
-		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Warning: Codex runs hooks with your login shell, %s. falar's hook commands are written for bash, zsh, dash and sh.", escape(o.Shell))))
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Codex runs hooks with your login shell, %s. falar's hook commands are written for bash, zsh, dash and sh.", escape(o.Shell))))
 	}
 	ctx, cancel := context.WithTimeout(ctx, harnessTimeout)
 	defer cancel()
 	if out, err := run(ctx, o.Shell, "-lc", "true"); err != nil || len(out) > 0 {
-		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Warning: %s -lc true printed output or failed, so Codex may not read falar's hook answers. Keep the login profile quiet when it is not interactive.", escape(o.Shell))))
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("%s -lc true printed output or failed, so Codex may not read falar's hook answers. Keep the login profile quiet when it is not interactive.", escape(o.Shell))))
 	}
 }
 

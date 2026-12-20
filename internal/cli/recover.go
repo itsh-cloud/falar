@@ -118,7 +118,7 @@ func (l *loginRun) recover(ctx context.Context, keep bool) error {
 			return err
 		}
 		l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("This device's ID %s is in the device list from an add this recovery did not make. "+
-			"It continues under the new ID %s, and the recovery revokes the old one.", r.from, l.dev.signer.ID())))
+			"It continues under the new ID %s, and the recovery revokes the old one.", short(r.from.String(), shortLen), short(l.dev.signer.ID().String(), shortLen))))
 		if err := l.session(ctx); err != nil {
 			return err
 		}
@@ -342,25 +342,27 @@ func (r *recovery) confirm(ctx context.Context, term terminal, plan []chain.Link
 	self := r.l.dev.signer.ID()
 	st := termStyles(term)
 	if r.keys != nil {
-		term.Printf("This device continues under the new ID %s.\n", st.hi(self.String()))
+		term.Printf("This device continues under the new ID %s.\n", st.hi(short(self.String(), shortLen)))
 	}
 	for _, id := range r.prev {
 		if _, active := r.st.Device(id); active {
-			term.Printf("This device's earlier ID %s is revoked.\n", st.hi(id.String()))
+			term.Printf("This device's earlier ID %s is revoked.\n", st.hi(short(id.String(), shortLen)))
 		}
 	}
 	if r.keep {
 		term.Printf("%s\n", st.head("The account's other devices stay in it:"))
+		tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "ADDED"})
 		for _, e := range otherDevices(r.st, self) {
 			if slices.Contains(r.prev, e.ID) {
 				continue
 			}
-			term.Printf("  %s  %q, added %s\n", st.hi(e.ID.String()), escape(e.Name), e.AddedAt.Local().Format(time.DateTime))
+			tb.add(styledTxt(roleHi, short(e.ID.String(), shortLen)), txt(e.Name), txt(r.l.c.when(e.AddedAt)))
 		}
+		term.Printf("%s", tb.render(st))
 		term.Printf("%s\n", st.warn("The relay's device list cannot be checked for being current: a device revoked since may be in it and stay. "+
 			"Keep the devices only when you know each of them."))
 	} else {
-		term.Printf("%s\n", st.warn(fmt.Sprintf("Recovery revokes every other device of the account and every enrollment key (%d changes), then adds this device.", len(plan)-1)))
+		term.Printf("%s\n", st.warn(fmt.Sprintf("Recovery revokes every other device of the account and every enrollment key (%s), then adds this device.", plural(len(plan)-1, "change", "changes"))))
 	}
 	ok, err := confirmOn(ctx, term, "Continue?")
 	if err != nil {
