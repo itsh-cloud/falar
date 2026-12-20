@@ -157,6 +157,9 @@ type harness struct {
 	rec        *recorder
 	onShutdown func()
 	spin       bool // standard output shows spinners, as on a styled terminal
+	// now and loc are the CLI's clock and time zone.
+	now time.Time
+	loc *time.Location
 }
 
 // proc is a process of a test's process table.
@@ -258,7 +261,7 @@ func newHarness(t *testing.T, r *cliRelay) *harness {
 			t.Fatal(err)
 		}
 	}
-	h := &harness{t: t, relay: r, dirs: d, env: map[string]string{}, admin: &fakeAdmin{}, term: &fakeTerm{}}
+	h := &harness{t: t, relay: r, dirs: d, env: map[string]string{}, admin: &fakeAdmin{}, term: &fakeTerm{}, now: testNow, loc: time.UTC}
 	if r != nil {
 		h.env["FALAR_RELAY"] = r.srv.URL
 		h.env["FALAR_GITHUB_URL"] = r.github.URL
@@ -334,7 +337,9 @@ func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Wri
 			}
 			return p.ppid, p.name, nil
 		},
-		Getppid: func() int { return h.ppid },
+		Getppid:  func() int { return h.ppid },
+		Now:      func() time.Time { return h.now },
+		Location: h.loc,
 	}
 	if h.hook != nil {
 		c.HookDaemon = h.hook.dial
