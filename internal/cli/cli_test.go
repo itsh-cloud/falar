@@ -128,7 +128,10 @@ type fakeDaemon struct {
 }
 
 func (f *fakeDaemon) Status(context.Context) (daemon.Status, error) { f.calls++; return f.st, f.err }
-func (f *fakeDaemon) Peers(context.Context) ([]daemon.Peer, error)  { f.calls++; return f.peers, nil }
+func (f *fakeDaemon) PeersLastSeen(context.Context) ([]daemon.Peer, error) {
+	f.calls++
+	return f.peers, nil
+}
 func (f *fakeDaemon) Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error) {
 	f.calls++
 	return f.links, nil

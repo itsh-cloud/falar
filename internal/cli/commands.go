@@ -34,6 +34,8 @@ type command struct {
 	run func(c *CLI, ctx context.Context, p parsed) error
 }
 
+var jsonFlag = flagSpec{"--json", "", "Print JSON instead of text"}
+
 const (
 	groupSessions = "Sessions and links"
 	groupDevices  = "Devices"
@@ -49,8 +51,12 @@ var commands []*command
 
 func init() {
 	commands = []*command{
-		{path: "sessions", group: groupSessions, summary: "List the account's agent sessions",
-			run: func(c *CLI, ctx context.Context, _ parsed) error { return c.sessions(ctx) }},
+		{path: "sessions", name: "sessions [--all]", group: groupSessions, summary: "List the account's agent sessions",
+			usage: []string{"sessions [--all] [--json]"},
+			flags: []flagSpec{{"--all", "", "Also list offline sessions"}, jsonFlag},
+			run: func(c *CLI, ctx context.Context, p parsed) error {
+				return c.sessions(ctx, p.has("--all"), p.has("--json"))
+			}},
 		{path: "link list", name: "link [list]", group: groupSessions, summary: "List this device's links to other accounts",
 			run: func(c *CLI, ctx context.Context, _ parsed) error { return c.listLinks(ctx) }},
 		{path: "link invite", name: "link invite SESSION", group: groupSessions, summary: "Create a one-time invite to link a session",
@@ -263,7 +269,7 @@ func usageText() string {
 		b.WriteString(overview(func(cmd *command) bool { return cmd.group == g }))
 	}
 	b.WriteString("\nDEVICE, LINK and SESSION take a name or label, a full ID, or a unique ID prefix\n" +
-		"of 4 or more characters.\n" +
+		"of 4 or more characters. Lists and detail views take --json.\n" +
 		"Run \"falar help COMMAND\" for a command's flags.\n")
 	return b.String()
 }

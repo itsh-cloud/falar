@@ -156,15 +156,19 @@ type LocalSession struct {
 }
 
 // Peer is a session of the account. Machine is the device's name in the
-// verified chain; Name is what the session's daemon reported.
+// verified chain; Name is what the session's daemon reported. LastSeenAt
+// is the relay's last contact; /peers sends it only when asked with
+// last_seen=1, since a falar mcp of an earlier release refuses fields it
+// does not know.
 type Peer struct {
-	ID       string       `json:"id"`
-	Name     string       `json:"name"`
-	Machine  string       `json:"machine"`
-	DeviceID devicekey.ID `json:"device_id"`
-	Harness  string       `json:"harness"`
-	Status   string       `json:"status"`
-	Self     bool         `json:"self"`
+	ID         string       `json:"id"`
+	Name       string       `json:"name"`
+	Machine    string       `json:"machine"`
+	DeviceID   devicekey.ID `json:"device_id"`
+	Harness    string       `json:"harness"`
+	Status     string       `json:"status"`
+	Self       bool         `json:"self"`
+	LastSeenAt *time.Time   `json:"last_seen_at,omitempty"`
 }
 
 // SendReq is daemon POST /send. To is a session ID or a session name;
@@ -625,9 +629,18 @@ func (sv *server) handler(admin bool) http.Handler {
 	mux.HandleFunc("POST /sessions/register", route(sv, (*daemon).register))
 	mux.HandleFunc("POST "+PathHookEvent, route(sv, (*daemon).hookEvent))
 	mux.HandleFunc("POST "+PathSessionsWake, route(sv, (*daemon).wakeWait))
-	mux.HandleFunc("GET /peers", route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]Peer, error) {
-		return d.activePeers(ctx)
-	}))
+	mux.HandleFunc("GET /peers", func(w http.ResponseWriter, r *http.Request) {
+		seen := r.URL.Query().Get("last_seen") == "1"
+		route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]Peer, error) {
+			list, err := d.activePeers(ctx)
+			if !seen {
+				for i := range list {
+					list[i].LastSeenAt = nil
+				}
+			}
+			return list, err
+		})(w, r)
+	})
 	mux.HandleFunc("POST /send", route(sv, (*daemon).send))
 	mux.HandleFunc("POST /read", route(sv, (*daemon).read))
 	mux.HandleFunc("POST /wait", route(sv, (*daemon).wait))

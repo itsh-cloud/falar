@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,30 @@ func TestLocalAPIRoundTrip(t *testing.T) {
 	}
 	if code, _ := call(t, sockA, http.MethodPost, "/read", map[string]any{"session": sa.ID, "extra": 1}, nil); code != http.StatusBadRequest {
 		t.Fatalf("unknown field accepted: %d", code)
+	}
+}
+
+// TestPeersLastSeenOptIn: /peers carries last_seen_at only when asked,
+// so its answer stays what a falar mcp of an earlier release decodes.
+func TestPeersLastSeenOptIn(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	sockA, _ := serveNode(t, a, nil)
+	b.register("/w")
+	var raw []map[string]any
+	call(t, sockA, http.MethodGet, "/peers", nil, &raw)
+	if len(raw) != 1 {
+		t.Fatalf("peers %+v", raw)
+	}
+	for k := range raw[0] {
+		if !slices.Contains([]string{"id", "name", "machine", "device_id", "harness", "status", "self"}, k) {
+			t.Fatalf("/peers sends %q unasked", k)
+		}
+	}
+	var peers []Peer
+	call(t, sockA, http.MethodGet, "/peers?last_seen=1", nil, &peers)
+	if len(peers) != 1 || peers[0].LastSeenAt == nil || peers[0].LastSeenAt.IsZero() {
+		t.Fatalf("peers %+v", peers)
 	}
 }
 

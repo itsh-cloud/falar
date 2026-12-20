@@ -62,7 +62,7 @@ type adminAPI interface {
 // daemonAPI is the part of the daemon socket the CLI uses.
 type daemonAPI interface {
 	Status(context.Context) (daemon.Status, error)
-	Peers(context.Context) ([]daemon.Peer, error)
+	PeersLastSeen(context.Context) ([]daemon.Peer, error)
 	Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error)
 }
 

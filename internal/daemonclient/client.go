@@ -233,6 +233,12 @@ func (c *Client) Peers(ctx context.Context) ([]daemon.Peer, error) {
 	return call[[]daemon.Peer](ctx, c, http.MethodGet, "/peers", nil)
 }
 
+// PeersLastSeen is Peers with each session's last contact; a daemon of
+// an earlier release leaves it out.
+func (c *Client) PeersLastSeen(ctx context.Context) ([]daemon.Peer, error) {
+	return call[[]daemon.Peer](ctx, c, http.MethodGet, "/peers?last_seen=1", nil)
+}
+
 func (c *Client) Send(ctx context.Context, r daemon.SendReq) (daemon.SendRes, error) {
 	return call[daemon.SendRes](ctx, c, http.MethodPost, "/send", r)
 }
