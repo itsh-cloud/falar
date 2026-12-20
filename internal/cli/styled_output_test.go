@@ -165,12 +165,12 @@ func TestStyledDevices(t *testing.T) {
 		t.Fatalf("styled output reads:\n%s\nplain:\n%s", got, plain)
 	}
 	checkHas(t, "devices", styled,
-		"\x1b[1mDevices:\x1b[m",
-		"\x1b[1m"+devicekey.ID{1}.String()+"\x1b[m",
-		"\x1b[2mkey since",
-		"\x1b[33mnot heard from yet\x1b[m",
-		"\x1b[31mhas not shown the revoke",
-		"\x1b[1mDevices waiting for approval:\x1b[m",
+		"\x1b[1mID\x1b[m",
+		"\x1b[1m"+short(devicekey.ID{1}.String(), shortLen)+"\x1b[m",
+		"\x1b[33mnever\x1b[m",
+		"\x1b[31mmissed a removal\x1b[m",
+		"\x1b[31mdesk has not shown a device removal",
+		"\x1b[1mWaiting for approval\x1b[m",
 		"\x1b[33m! Several devices are waiting.")
 }
 

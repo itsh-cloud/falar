@@ -1,0 +1,8 @@
+Device            desk (cjc36cur)
+Records complete  from 2026-11-22 10:00
+
+DAY (UTC)   SIGNED TO IT  ACCEPTED FROM IT  NOTE
+2026-11-22             1                 0  incomplete
+2026-11-23             3                12
+
+"incomplete" marks days on or before the start of this device's records.

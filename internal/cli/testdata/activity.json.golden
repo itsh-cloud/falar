@@ -1,0 +1,19 @@
+{
+  "device_id": "cjc36curgmeaaaaaaaaaaaaaaa",
+  "complete_from_at": "2026-11-22T10:00:00Z",
+  "as_of_at": "2026-12-20T22:40:00Z",
+  "days": [
+    {
+      "day": "2026-11-22",
+      "signed_to": 1,
+      "accepted_from": 0,
+      "incomplete": true
+    },
+    {
+      "day": "2026-11-23",
+      "signed_to": 3,
+      "accepted_from": 12,
+      "incomplete": false
+    }
+  ]
+}

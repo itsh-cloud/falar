@@ -1,13 +1,24 @@
 Devices
   devices [list]                   List the account's devices and those waiting to join
+  devices show DEVICE              Show one device: key, rotations, last contact
   devices approve [ID]             Approve a joining device by its 6-digit code
   devices revoke DEVICE            Remove a device from the account
   devices rotations DEVICE         List a device's key rotations, to compare across devices
   devices activity DEVICE          Count the envelopes exchanged with a device, per day
   devices activity compare DEVICE  Compare a block DEVICE printed (on stdin) with this device
 
-Usage: falar devices activity DEVICE
+Usage: falar devices [list] [--json]
+  --json  Print JSON instead of text
+
+Usage: falar devices show DEVICE [--json]
+  --json  Print JSON instead of text
+
+Usage: falar devices rotations DEVICE [--json]
+  --json  Print JSON instead of text
+
+Usage: falar devices activity DEVICE [--json]
        falar devices activity DEVICE --entries [--days N]
+  --json     Print JSON instead of text
   --entries  Print the envelopes as the block devices activity compare reads
   --days N   With --entries, cover the last N days, 1 to 30 (default 30)
 

@@ -62,6 +62,9 @@ type fakeAdmin struct {
 	aborted   []string
 	devices   []daemon.DeviceInfo
 	abortErr  error
+	revoked   []devicekey.ID
+	// pairingsErr fails the pairing list.
+	pairingsErr error
 
 	rotations    []daemon.RotationInfo
 	activity     daemon.ActivityReport
@@ -86,7 +89,7 @@ type fakeAdmin struct {
 
 func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }
 func (f *fakeAdmin) Pairings(context.Context) ([]api.PairingSummary, error) {
-	return f.pairings, nil
+	return f.pairings, f.pairingsErr
 }
 func (f *fakeAdmin) Approve(_ context.Context, id string) (daemon.Approving, error) {
 	f.mu.Lock()
@@ -106,7 +109,10 @@ func (f *fakeAdmin) Abort(_ context.Context, id string) error {
 	f.aborted = append(f.aborted, id)
 	return f.abortErr
 }
-func (f *fakeAdmin) Revoke(context.Context, devicekey.ID) (daemon.Revoked, error) {
+func (f *fakeAdmin) Revoke(_ context.Context, id devicekey.ID) (daemon.Revoked, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revoked = append(f.revoked, id)
 	return daemon.Revoked{Seq: 4}, nil
 }
 func (f *fakeAdmin) Rotations(context.Context, devicekey.ID) ([]daemon.RotationInfo, error) {
@@ -927,9 +933,12 @@ func TestApproveRequiresIDWhenSeveralPending(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	for _, p := range h.admin.pairings {
-		if !strings.Contains(out, p.JoinerDevice.String()) {
+		if !strings.Contains(out, "\n"+short(p.JoinerDevice.String(), shortLen)+"  ") {
 			t.Fatalf("the pending devices are not listed:\n%s", out)
 		}
+	}
+	if !strings.Contains(out, "falar: several devices are waiting; name the one to approve: falar devices approve ID\n") {
+		t.Fatalf("no hint:\n%s", out)
 	}
 	second := h.admin.pairings[1]
 	code, out = h.run(strings.NewReader("y\n"), "devices", "approve", second.JoinerDevice.String())
@@ -1276,9 +1285,13 @@ func TestApproveDisplayOrder(t *testing.T) {
 		t.Fatalf("no line %q:\n%s", prefix, out)
 		return -1
 	}
-	code6, name, id, ask := idx("Code: 482913"), idx("Device name: \"\u2068delta\u2069\""), idx("Device ID: "+h.admin.approving.JoinerID.String()), idx("Has the new device accepted the code? [y/N]")
-	if lines[code6] != "Code: 482913" || code6 >= name || name >= id || id >= ask {
+	code6, name, id, ask := idx("Code         482913"), idx("Device name  \"\u2068delta\u2069\""),
+		idx("Device ID    "+short(h.admin.approving.JoinerID.String(), shortLen)), idx("Has the new device accepted the code? [y/N]")
+	if lines[code6] != "Code         482913" || code6 >= name || name >= id || id >= ask {
 		t.Fatalf("order code %d, name %d, id %d, question %d:\n%s", code6, name, id, ask, out)
+	}
+	if !strings.HasSuffix(out, "Device \"delta\" ("+short(h.admin.approving.JoinerID.String(), shortLen)+") was added.\n") {
+		t.Fatalf("result:\n%s", out)
 	}
 }
 
@@ -1328,32 +1341,6 @@ func newSigner(t *testing.T) *devicekey.Signer {
 	return devicekey.NewSigner(seed)
 }
 
-func TestDevicesListShowsPositions(t *testing.T) {
-	h := newHarness(t, nil)
-	at := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
-	self, peer := devicekey.ID{1}, devicekey.ID{2}
-	h.admin.devices = []daemon.DeviceInfo{
-		{ID: self, Name: "laptop", Kind: "device", Self: true, AddedAt: at, KeySince: at, Rotations: 2},
-		{ID: peer, Name: "desk\x1b[2Jtop\u202e", Kind: "device", AddedAt: at, KeySince: at, Rotations: 1,
-			SeenAt: at.Add(time.Hour), Seq: 7, AckAt: at.Add(2 * time.Hour), MissingRevokes: []uint64{9}},
-		{ID: devicekey.ID{3}, Name: "phone", Kind: "device", AddedAt: at, KeySince: at},
-	}
-	code, out := h.run(nil, "devices")
-	if code != 0 || strings.ContainsAny(out, "\x1b\u202e") {
-		t.Fatalf("exit %d, output %q", code, out)
-	}
-	for _, want := range []string{
-		"key since 2026-11-23 10:00:00, 2 rotations",
-		"last heard from 2026-11-23 11:00:00 at chain position 7, last acknowledgement 2026-11-23 12:00:00",
-		"has not shown the revoke at chain position 9",
-		"not heard from yet",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("output lacks %q:\n%s", want, out)
-		}
-	}
-}
-
 func TestActivityCommands(t *testing.T) {
 	h := newHarness(t, nil)
 	at := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
@@ -1361,15 +1348,15 @@ func TestActivityCommands(t *testing.T) {
 	h.admin.devices = []daemon.DeviceInfo{{ID: self, Self: true, Kind: "device"}, {ID: peer, Kind: "device"}}
 	h.admin.rotations = []daemon.RotationInfo{{Seq: 3, Time: at, LinkHash: chain.Hash{7}}, {Seq: 5, Time: at, NotAccepted: true, SignedHere: true}}
 	code, out := h.run(nil, "devices", "rotations", self.String())
-	if code != 0 || !strings.Contains(out, "seq 3") || !strings.Contains(out, "NOT signed by this device") ||
-		!strings.Contains(out, "signed here, not in the chain") {
+	if code != 0 || !strings.Contains(out, "\n      3  2026-11-23 10:00  07000000 00000000 00000000 00000000  NOT signed by this device\n") ||
+		!strings.Contains(out, "signed here, not in the device list") {
 		t.Fatalf("rotations: exit %d:\n%s", code, out)
 	}
 
 	h.admin.activity = daemon.ActivityReport{Device: self, Peer: peer, SentSince: at.Add(-48 * time.Hour), AsOf: at, From: at.Add(-24 * time.Hour),
 		Days: []daemon.ActivityDay{{Day: at.Truncate(24 * time.Hour), SignedTo: 3, AcceptedFrom: 2}}}
 	code, out = h.run(nil, "devices", "activity", peer.String())
-	if code != 0 || !strings.Contains(out, "2026-11-23  signed to it 3  accepted from it 2") {
+	if code != 0 || !regexp.MustCompile(`\n2026-11-23 +3 +2\n`).MatchString(out) {
 		t.Fatalf("activity: exit %d:\n%s", code, out)
 	}
 	if code, out := h.run(nil, "devices", "activity", peer.String(), "--entries", "--days", "31"); code != 2 {
@@ -1416,8 +1403,9 @@ func TestActivityCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out = h.run(strings.NewReader(buf.String()), "devices", "activity", "compare", peer.String())
-	verdict := "Device " + peer.String() + "'s block lists envelopes as accepted from this device that this device never signed (or signed differently); " +
-		"if the block came unaltered from device " + peer.String() + ", this device's key signed envelopes this device did not send."
+	peerShort := short(peer.String(), shortLen)
+	verdict := "Device " + peerShort + "'s block lists envelopes as accepted from this device that this device never signed (or signed differently); " +
+		"if the block came unaltered from device " + peerShort + ", this device's key signed envelopes this device did not send."
 	if code != 1 || !strings.Contains(out, verdict) || !strings.Contains(out, copyNote) {
 		t.Fatalf("compare with an envelope this device never signed: exit %d:\n%s", code, out)
 	}

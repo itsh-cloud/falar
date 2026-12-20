@@ -14,6 +14,7 @@ Sessions and links
 
 Devices
   devices [list]                   List the account's devices and those waiting to join
+  devices show DEVICE              Show one device: key, rotations, last contact
   devices approve [ID]             Approve a joining device by its 6-digit code
   devices revoke DEVICE            Remove a device from the account
   devices rotations DEVICE         List a device's key rotations, to compare across devices

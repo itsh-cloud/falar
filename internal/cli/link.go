@@ -9,8 +9,8 @@ import (
 	"falar.dev/falar/internal/daemon"
 )
 
-// errNotLinked answers a no at a link prompt.
-var errNotLinked = errors.New("nothing was changed")
+// errNothingChanged answers a no at a confirmation.
+var errNothingChanged = errors.New("nothing was changed")
 
 // The link steps but the list are confirmed on the controlling terminal,
 // and the terminal is opened before anything else runs, so a caller
@@ -265,7 +265,7 @@ func (c *CLI) confirmedAdmin(ctx context.Context, t terminal, question string) (
 		return nil, err
 	}
 	if !ok {
-		return nil, errNotLinked
+		return nil, errNothingChanged
 	}
 	return c.admin()
 }
