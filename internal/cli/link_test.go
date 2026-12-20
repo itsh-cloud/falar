@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -94,9 +95,9 @@ func TestLinkInvite(t *testing.T) {
 	}
 	want := "Label for this link, shown to your agents: " +
 		"Create a one-time invite for session dev/proj in /w/clients/proj? [y/N] " +
-		"Invite for link \"acme\", valid until " + linkExpires.Local().Format(time.DateTime) + ". Send it to the other person; it works once:\n" +
+		"Invite for link \"acme\", valid until 2026-12-04 10:00. Send it to the other person; it works once:\n" +
 		"\nFALAR-INVITE-STRING\n\n" +
-		"Run falar link accept \"acme\" once they have redeemed it.\n"
+		"Run falar link accept acme once they have redeemed it.\n"
 	if got := h.term.output(); got != want {
 		t.Fatalf("terminal:\n%q\nwant\n%q", got, want)
 	}
@@ -118,7 +119,7 @@ func TestLinkInvite(t *testing.T) {
 
 func TestLinkRedeem(t *testing.T) {
 	h := linkHarness(t)
-	h.admin.linkInfo = daemon.LinkInfo{ID: linkID, Label: "globex", Fingerprint: linkFP}
+	h.admin.linkInfo = daemon.LinkInfo{ID: linkID, Label: "globex", Fingerprint: linkFP, State: daemon.LinkRedeemed, Wake: true}
 	h.term.answer(" FALAR-INVITE-STRING ", "globex", "y", "y", "y")
 	code, out := h.run(nil, "link", "redeem", "dev/proj")
 	if code != 0 || out != "" {
@@ -132,7 +133,7 @@ func TestLinkRedeem(t *testing.T) {
 		"Fingerprint: " + linkFP + "\n" +
 		"The link is active once the other side accepts it. To be sure nobody else used the invite, compare this fingerprint " +
 		"with theirs over a second channel, such as a call, not the one the invite came through.\n" +
-		linkLine(h.admin.linkInfo) + "\n"
+		"Link \"globex\" (01234567) is redeemed; files in no, wake on.\n"
 	if got := h.term.output(); got != want {
 		t.Fatalf("terminal:\n%q\nwant\n%q", got, want)
 	}
@@ -242,8 +243,8 @@ func TestLinkScopeRevoke(t *testing.T) {
 		t.Fatalf("requests %+v", h.admin.linkReqs)
 	}
 
-	// A LINK of 32 lowercase hex characters is an ID, anything else a label,
-	// so a label that looks like another link's ID does not name that link.
+	// IDs match as given, so a label that is another link's ID in upper
+	// case names its own link only.
 	h = linkHarness(t)
 	h.daemon.links = append(h.daemon.links, daemon.LinkInfo{ID: "ffffffffffffffffffffffffffffffff", Label: strings.ToUpper(linkID)})
 	h.term.answer("y")
@@ -278,36 +279,86 @@ func TestLinkRevokeDropsUnread(t *testing.T) {
 	if code, out := h.run(nil, "link", "revoke", "acme"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	if got := h.term.output(); !strings.HasPrefix(got, "This link has 3 unread message(s), which ending it deletes.\nEnd link \"acme\"? ") {
+	if got := h.term.output(); !strings.HasPrefix(got, "This link has 3 unread messages; ending it deletes them.\nEnd link \"acme\"? ") ||
+		!strings.HasSuffix(got, "Link \"acme\" (01234567) ended.\n") {
 		t.Fatalf("terminal:\n%s", got)
 	}
 }
 
 func TestLinkList(t *testing.T) {
-	h := linkHarness(t)
-	h.daemon.links = append(h.daemon.links,
-		daemon.LinkInfo{ID: "ffffffffffffffffffffffffffffffff", Label: "glo\x1bbex", Session: "dev/a\u202eb", Role: daemon.LinkRoleRedeemer,
-			State: daemon.LinkEnded, Wake: true, FilesIn: true, FilesOut: true, Ended: "the other side ended it"},
-		daemon.LinkInfo{ID: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Label: "initech", Session: "dev/proj", Role: daemon.LinkRoleInviter,
-			State: daemon.LinkInvited, ExpiresAt: linkExpires})
-	code, out := h.run(nil, "link")
-	if code != 0 {
-		t.Fatalf("exit %d:\n%s", code, out)
+	h := newHarness(t, nil)
+	h.daemon = &fakeDaemon{links: fixtureLinks()}
+	for name, args := range map[string][]string{
+		"link": {"link"}, "link-all": {"link", "list", "--all"}, "link-show": {"link", "show", "acme"},
+		"link-show-ended": {"link", "show", "ffff"}, "link-show-active": {"link", "show", "bridge"},
+	} {
+		code, out, errOut := h.runSplit(nil, args...)
+		if code != 0 || errOut != "" {
+			t.Fatalf("%s: exit %d, %s", name, code, errOut)
+		}
+		checkGolden(t, name, out)
 	}
-	exp := linkExpires.Local().Format(time.DateTime)
-	want := linkID + "  \"acme\"  redeemed  session dev/proj  in: text, wake off  out: text  " + linkFP + "  held by s1  expires " + exp + "\n" +
-		"ffffffffffffffffffffffffffffffff  \"glo\\\\u{1b}bex\"  ended  session dev/a\\u{202e}b  in: text and files, wake on  out: text and files  -  " +
-		"no live session holds the name  ended: the other side ended it\n" +
-		"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee  \"initech\"  invited  session dev/proj  in: text, wake off  out: text  -  " +
-		"no live session holds the name  expires " + exp + "\n"
-	if out != want {
-		t.Fatalf("output:\n%s\nwant\n%s", out, want)
+	if _, again, _ := h.runSplit(nil, "link", "list"); again != mustRead(t, "testdata/link.golden") {
+		t.Fatalf("link list:\n%s", again)
 	}
-	if code, again := h.run(nil, "link", "list"); code != 0 || again != out {
-		t.Fatalf("link list: exit %d:\n%s", code, again)
+
+	h.env["CLICOLOR_FORCE"] = "1"
+	code, out, errOut := h.runSplit(nil, "link", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("json: exit %d, %s", code, errOut)
+	}
+	checkJSON(t, out)
+	checkGolden(t, "link.json", out)
+	code, out, _ = h.runSplit(nil, "link", "show", "initech", "--json")
+	if code != 0 || !strings.Contains(out, `"fingerprint": null`) || !strings.Contains(out, `"expires_at": "2026-12-21T09:30:00Z"`) {
+		t.Fatalf("show json: exit %d:\n%s", code, out)
+	}
+	checkJSON(t, out)
+
+	delete(h.env, "CLICOLOR_FORCE")
+	h.daemon.links = h.daemon.links[2:3]
+	if _, out, _ := h.runSplit(nil, "link"); out != "No links that have not ended.\n1 ended link hidden; falar link list --all shows it\n" {
+		t.Fatalf("only ended links:\n%s", out)
 	}
 	h.daemon.links = nil
 	if code, out := h.run(nil, "link"); code != 0 || out != "No links.\n" {
 		t.Fatalf("no links: exit %d:\n%s", code, out)
+	}
+}
+
+func mustRead(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestLinkByPrefix: a link step takes a unique ID prefix, and refuses a
+// label that is also another link's ID prefix.
+func TestLinkByPrefix(t *testing.T) {
+	h := linkHarness(t)
+	h.daemon.links[0].State = daemon.LinkActive
+	h.term.answer("y")
+	if code, out := h.run(nil, "link", "revoke", "0123"); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if got := h.admin.linkReqs; len(got) != 1 || got[0].(linkStep).link != linkID {
+		t.Fatalf("requests %+v", got)
+	}
+
+	h = linkHarness(t)
+	h.daemon.links = append(h.daemon.links, daemon.LinkInfo{ID: "abcd0000000000000000000000000000", Label: "0123", State: daemon.LinkActive})
+	code, out := h.run(nil, "link", "revoke", "0123")
+	if code != 1 || len(h.admin.linkReqs) != 0 ||
+		!strings.Contains(out, `"0123" is the label of link abcd0000 and an ID prefix of link 01234567; give the full ID`) {
+		t.Fatalf("label and prefix: exit %d, requests %+v:\n%s", code, h.admin.linkReqs, out)
+	}
+	h = linkHarness(t)
+	h.daemon.links = append(h.daemon.links, daemon.LinkInfo{ID: "0123456799999999999999999999999f", Label: "other"})
+	code, out = h.run(nil, "link", "revoke", "01234567")
+	if code != 1 || !strings.Contains(out, "\"01234567\" matches 2 links:\n  012345678  acme\n  012345679  other\nGive more of the ID.\n") {
+		t.Fatalf("ambiguous prefix: exit %d:\n%s", code, out)
 	}
 }

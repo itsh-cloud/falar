@@ -1,0 +1,10 @@
+Label      globex
+ID         ffffffffffffffffffffffffffffffff
+State      ended
+Role       this side redeemed the invite
+Session    laptop/tools
+Files in   yes: the other side may send files here
+Files out  no: the other side accepts text only
+Wake       off: its messages wait until the session runs
+Unread     none
+Ended      the other side ended it

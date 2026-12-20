@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"falar.dev/falar/internal/daemon"
-	"falar.dev/falar/protocol/xlink"
 )
 
 // errNotLinked answers a no at a link prompt.
@@ -18,54 +16,198 @@ var errNotLinked = errors.New("nothing was changed")
 // and the terminal is opened before anything else runs, so a caller
 // without one reaches neither socket.
 
-func (c *CLI) listLinks(ctx context.Context) error {
-	d, err := c.daemonClient()
-	if err != nil {
-		return err
-	}
-	list, err := d.Links(ctx, daemon.LinksReq{})
-	if err != nil {
-		return err
-	}
-	if len(list) == 0 {
-		c.printf("No links.\n")
+type linkJSON struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	State       string   `json:"state"`
+	Role        string   `json:"role"`
+	Session     string   `json:"session"`
+	HeldBy      *string  `json:"held_by"`
+	Fingerprint *string  `json:"fingerprint"`
+	FilesIn     bool     `json:"files_in"`
+	FilesOut    bool     `json:"files_out"`
+	WakeEnabled bool     `json:"wake_enabled"`
+	Unread      int      `json:"unread"`
+	ExpiresAt   jsonTime `json:"expires_at"`
+	EndedReason *string  `json:"ended_reason"`
+}
+
+// orNull is s, or null when it is empty.
+func orNull(s string) *string {
+	if s == "" {
 		return nil
 	}
+	return &s
+}
+
+func linkToJSON(l daemon.LinkInfo) linkJSON {
+	return linkJSON{ID: l.ID, Label: l.Label, State: l.State, Role: l.Role, Session: l.Session, HeldBy: orNull(l.Holder),
+		Fingerprint: orNull(l.Fingerprint), FilesIn: l.FilesIn, FilesOut: l.FilesOut, WakeEnabled: l.Wake, Unread: l.Unread,
+		ExpiresAt: jsonTime(l.ExpiresAt), EndedReason: orNull(l.Ended)}
+}
+
+func (c *CLI) links(ctx context.Context) ([]daemon.LinkInfo, error) {
+	d, err := c.daemonClient()
+	if err != nil {
+		return nil, err
+	}
+	return d.Links(ctx, daemon.LinksReq{})
+}
+
+// listLinks lists the links of this device; ended ones only with all.
+func (c *CLI) listLinks(ctx context.Context, all, asJSON bool) error {
+	list, err := c.links(ctx)
+	if err != nil {
+		return err
+	}
+	var shown []daemon.LinkInfo
+	hidden := 0
 	for _, l := range list {
-		c.printf("%s\n", styledLinkLine(c.outStyles(), l))
+		if l.State == daemon.LinkEnded && !all {
+			hidden++
+			continue
+		}
+		shown = append(shown, l)
+	}
+	if asJSON {
+		out := struct {
+			Links       []linkJSON `json:"links"`
+			HiddenEnded int        `json:"hidden_ended"`
+		}{Links: []linkJSON{}, HiddenEnded: hidden}
+		for _, l := range shown {
+			out.Links = append(out.Links, linkToJSON(l))
+		}
+		return c.writeJSON(out)
+	}
+	st := c.outStyles()
+	switch {
+	case len(list) == 0:
+		c.printf("No links.\n")
+		return nil
+	case len(shown) == 0:
+		c.printf("No links that have not ended.\n")
+	default:
+		ids := make([]string, len(shown))
+		for i, l := range shown {
+			ids[i] = l.ID
+		}
+		n := idLen(ids...)
+		tb := newTable(column{head: "ID"}, column{head: "LABEL"}, column{head: "STATE"}, column{head: "SESSION"},
+			column{head: "FILES IN"}, column{head: "FILES OUT"}, column{head: "WAKE"}, column{head: "EXPIRES"})
+		var waiting []string
+		for _, l := range shown {
+			expires := ""
+			if !l.ExpiresAt.IsZero() && l.State != daemon.LinkEnded {
+				expires = c.stamp(l.ExpiresAt)
+			}
+			tb.add(styledTxt(roleHi, short(l.ID, n)), txt(l.Label), stateCell(linkStates, l.State), txt(l.Session),
+				txt(yesNo(l.FilesIn)), txt(yesNo(l.FilesOut)), txt(onOff(l.Wake)), txt(expires))
+			if l.Role == daemon.LinkRoleInviter && l.State == daemon.LinkRedeemed {
+				waiting = append(waiting, fmt.Sprintf("%s waits for you: falar link accept %s", escape(l.Label), escape(linkArg(l, list))))
+			}
+		}
+		c.printf("%s", tb.render(st))
+		if len(waiting) > 0 || hidden > 0 {
+			c.printf("\n")
+		}
+		for _, w := range waiting {
+			c.printf("%s\n", st.warn(w))
+		}
+	}
+	if hidden > 0 {
+		c.printf("%s\n", st.dim(plural(hidden, "ended link", "ended links")+" hidden; falar link list --all shows "+pronoun(hidden)))
 	}
 	return nil
 }
 
-// linkLine describes a link on one line.
-func linkLine(l daemon.LinkInfo) string { return styledLinkLine(styles{}, l) }
-
-// styledLinkLine is linkLine with the link's state in its role.
-func styledLinkLine(st styles, l daemon.LinkInfo) string {
-	fp := "-"
-	if l.Fingerprint != "" {
-		fp = escape(l.Fingerprint)
+// linkArg is how a command names l: by its label when that names it
+// alone, else by its ID.
+func linkArg(l daemon.LinkInfo, list []daemon.LinkInfo) string {
+	if got, err := resolveLink(l.Label, list); err == nil && got.ID == l.ID {
+		return shellArg(l.Label)
 	}
-	holder := "no live session holds the name"
-	if l.Holder != "" {
-		holder = "held by " + escape(l.Holder)
-	}
-	line := fmt.Sprintf("%s  %q  %s  session %s  in: %s, wake %s  out: %s  %s  %s", escape(l.ID), escape(l.Label), st.state(linkStates, escape(l.State)),
-		escape(l.Session), scopeText(l.FilesIn), onOff(l.Wake), scopeText(l.FilesOut), fp, holder)
-	switch {
-	case l.Ended != "":
-		line += "  ended: " + escape(l.Ended)
-	case !l.ExpiresAt.IsZero():
-		line += "  expires " + l.ExpiresAt.Local().Format(time.DateTime)
-	}
-	return line
+	return l.ID
 }
 
-func scopeText(files bool) string {
-	if files {
-		return "text and files"
+// showLink shows one link with everything the list leaves out.
+func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
+	list, err := c.links(ctx)
+	if err != nil {
+		return err
 	}
-	return "text"
+	l, err := resolveLink(arg, list)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return c.writeJSON(linkToJSON(l))
+	}
+	var b block
+	b.add("Label", styledTxt(roleHi, l.Label))
+	b.add("ID", txt(l.ID))
+	b.add("State", stateCell(linkStates, l.State))
+	switch l.Role {
+	case daemon.LinkRoleInviter:
+		b.add("Role", txt("this side sent the invite"))
+	case daemon.LinkRoleRedeemer:
+		b.add("Role", txt("this side redeemed the invite"))
+	default:
+		b.add("Role", txt(l.Role))
+	}
+	switch {
+	case l.Holder != "":
+		b.add("Session", txt(l.Session+", held by live session "+short(l.Holder, shortLen)))
+	case l.State != daemon.LinkEnded:
+		b.add("Session", txt(l.Session+"; no live session of that name runs in its directory"))
+	default:
+		b.add("Session", txt(l.Session))
+	}
+	if l.Fingerprint != "" {
+		b.add("Fingerprint", txt(l.Fingerprint))
+	} else if l.State != daemon.LinkEnded {
+		b.add("Fingerprint", txt("none yet; it is set when the invite is redeemed"))
+	}
+	if l.FilesIn {
+		b.add("Files in", txt("yes: the other side may send files here"))
+	} else {
+		b.add("Files in", txt("no: the other side may send text only"))
+	}
+	if l.FilesOut {
+		b.add("Files out", txt("yes: the other side accepts files"))
+	} else {
+		b.add("Files out", txt("no: the other side accepts text only"))
+	}
+	if l.Wake {
+		b.add("Wake", txt("on: its messages wake the session when idle"))
+	} else {
+		b.add("Wake", txt("off: its messages wait until the session runs"))
+	}
+	unread := "none"
+	if l.Unread > 0 {
+		unread = plural(l.Unread, "message", "messages")
+	}
+	b.add("Unread", txt(unread))
+	switch {
+	case l.Ended != "":
+		b.add("Ended", styledTxt(roleDim, l.Ended))
+	case !l.ExpiresAt.IsZero():
+		b.add("Expires", txt(c.stamp(l.ExpiresAt)))
+	}
+	c.printf("%s", b.render(c.outStyles()))
+	return nil
+}
+
+// linkResult says what a link step left.
+func linkResult(l daemon.LinkInfo) string {
+	return fmt.Sprintf("Link %s (%s) is %s; files in %s, wake %s.", quote(l.Label), escape(short(l.ID, shortLen)), escape(l.State),
+		yesNo(l.FilesIn), onOff(l.Wake))
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }
 
 func onOff(on bool) string {
@@ -87,12 +229,7 @@ func (c *CLI) linkSession(ctx context.Context, arg string) (daemon.LinkSession, 
 	if err != nil {
 		return daemon.LinkSession{}, err
 	}
-	for _, s := range live {
-		if s.ID == arg || s.Name == arg {
-			return s, nil
-		}
-	}
-	return daemon.LinkSession{}, fmt.Errorf("no live session %s on this device", arg)
+	return resolveSession(arg, live)
 }
 
 // sessionIn names s with its directory for a confirmation.
@@ -104,25 +241,13 @@ func sessionIn(s daemon.LinkSession) string {
 	return escape(s.Name) + " in " + escape(dir)
 }
 
-// findLink returns the link arg names: an ID when it is 32 lowercase hex
-// characters, else the label of a link that has not ended.
+// findLink returns the link arg names.
 func (c *CLI) findLink(ctx context.Context, arg string) (daemon.LinkInfo, error) {
-	d, err := c.daemonClient()
+	list, err := c.links(ctx)
 	if err != nil {
 		return daemon.LinkInfo{}, err
 	}
-	list, err := d.Links(ctx, daemon.LinksReq{})
-	if err != nil {
-		return daemon.LinkInfo{}, err
-	}
-	_, err = xlink.ParseID(arg)
-	byID := err == nil
-	for _, l := range list {
-		if (byID && l.ID == arg) || (!byID && l.Label == arg && l.State != daemon.LinkEnded) {
-			return l, nil
-		}
-	}
-	return daemon.LinkInfo{}, fmt.Errorf("no link %q on this device", arg)
+	return resolveLink(arg, list)
 }
 
 // askOn asks for one line on t.
@@ -179,9 +304,9 @@ func (c *CLI) linkInvite(ctx context.Context, session string) error {
 		return err
 	}
 	st := termStyles(term)
-	term.Printf("Invite for link %q, valid until %s. Send it to the other person; it works once:\n\n%s\n\n",
-		escape(label), inv.ExpiresAt.Local().Format(time.DateTime), st.hi(escape(inv.Invite)))
-	term.Printf("Run %s once they have redeemed it.\n", st.hi(fmt.Sprintf("falar link accept %q", escape(label))))
+	term.Printf("Invite for link %s, valid until %s. Send it to the other person; it works once:\n\n%s\n\n",
+		quote(label), c.stamp(inv.ExpiresAt), st.hi(escape(inv.Invite)))
+	term.Printf("Run %s once they have redeemed it.\n", st.hi("falar link accept "+escape(shellArg(label))))
 	return nil
 }
 
@@ -219,7 +344,7 @@ func (c *CLI) linkRedeem(ctx context.Context, session string) error {
 	term.Printf("Fingerprint: %s\n", st.hi(escape(l.Fingerprint)))
 	term.Printf("%s\n", st.warn("The link is active once the other side accepts it. To be sure nobody else used the invite, "+
 		"compare this fingerprint with theirs over a second channel, such as a call, not the one the invite came through."))
-	term.Printf("%s\n", styledLinkLine(st, l))
+	term.Printf("%s\n", st.ok(linkResult(l)))
 	return nil
 }
 
@@ -236,10 +361,10 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 		return err
 	}
 	if l.Role != daemon.LinkRoleInviter || l.State != daemon.LinkRedeemed || l.Fingerprint == "" {
-		return fmt.Errorf("link %q is not waiting to be accepted", l.Label)
+		return fmt.Errorf("link %s is not waiting to be accepted", quote(l.Label))
 	}
 	st := termStyles(term)
-	term.Printf("Link %q, session %s\nFingerprint: %s\n", escape(l.Label), escape(l.Session), st.hi(escape(l.Fingerprint)))
+	term.Printf("Link %s, session %s\nFingerprint: %s\n", quote(l.Label), escape(l.Session), st.hi(escape(l.Fingerprint)))
 	term.Printf("%s\n", st.warn("Compare this fingerprint with the one the other side's terminal showed, over a second channel such as a call. "+
 		"If it differs, or they were told the invite was already used, do not accept: someone else redeemed it."))
 	req := daemon.LinkAcceptReq{Fingerprint: l.Fingerprint}
@@ -254,7 +379,7 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("%s\n", styledLinkLine(st, res))
+	term.Printf("%s\n", st.ok(linkResult(res)))
 	return nil
 }
 
@@ -290,7 +415,7 @@ func (c *CLI) linkScope(ctx context.Context, p parsed) error {
 		sc.Wake = on
 		changes = append(changes, "wake "+onOff(on))
 	}
-	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("Change link %q: %s?", escape(l.Label), strings.Join(changes, ", ")))
+	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("Change link %s: %s?", quote(l.Label), strings.Join(changes, ", ")))
 	if err != nil {
 		return err
 	}
@@ -298,7 +423,7 @@ func (c *CLI) linkScope(ctx context.Context, p parsed) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("%s\n", styledLinkLine(termStyles(term), res))
+	term.Printf("%s\n", termStyles(term).ok(linkResult(res)))
 	return nil
 }
 
@@ -314,16 +439,16 @@ func (c *CLI) linkRevoke(ctx context.Context, arg string) error {
 	}
 	st := termStyles(term)
 	if l.Unread > 0 {
-		term.Printf("%s\n", st.warn(fmt.Sprintf("This link has %d unread message(s), which ending it deletes.", l.Unread)))
+		term.Printf("%s\n", st.warn(fmt.Sprintf("This link has %s; ending it deletes %s.", plural(l.Unread, "unread message", "unread messages"),
+			pronoun(l.Unread))))
 	}
-	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("End link %q? The other side will see that it ended.", escape(l.Label)))
+	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("End link %s? The other side will see that it ended.", quote(l.Label)))
 	if err != nil {
 		return err
 	}
-	res, err := a.LinkRevoke(ctx, l.ID)
-	if err != nil {
+	if _, err := a.LinkRevoke(ctx, l.ID); err != nil {
 		return err
 	}
-	term.Printf("%s\n", styledLinkLine(st, res))
+	term.Printf("%s\n", st.ok(fmt.Sprintf("Link %s (%s) ended.", quote(l.Label), short(l.ID, shortLen))))
 	return nil
 }

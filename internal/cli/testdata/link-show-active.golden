@@ -1,0 +1,10 @@
+Label        bridge
+ID           7c1e5a90d3b24f6e8a0b1c2d3e4f5061
+State        active
+Role         this side sent the invite
+Session      laptop/api, held by live session 08ef09e7
+Fingerprint  83P48-QT3F0-5WSS4-W4K1X
+Files in     yes: the other side may send files here
+Files out    yes: the other side accepts files
+Wake         on: its messages wake the session when idle
+Unread       none
