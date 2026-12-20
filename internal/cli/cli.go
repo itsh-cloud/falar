@@ -111,6 +111,10 @@ type CLI struct {
 	// CommandOutput returns its standard output and error apart.
 	RunCommand    runFunc
 	CommandOutput outputFunc
+	// Now and Location are the clock and time zone of human output;
+	// nil means the system's.
+	Now      func() time.Time
+	Location *time.Location
 
 	in           *bufio.Reader
 	outSt, errSt *styles
