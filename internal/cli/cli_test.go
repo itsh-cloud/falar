@@ -274,6 +274,21 @@ func (h *harness) run(stdin io.Reader, args ...string) (int, string) {
 func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (int, string) {
 	h.t.Helper()
 	out := &syncBuf{onWrite: h.onOutput}
+	code := h.runIO(ctx, stdin, out, out, args...)
+	return code, out.String()
+}
+
+// runSplit runs a command and returns its standard output and standard
+// error apart.
+func (h *harness) runSplit(stdin io.Reader, args ...string) (code int, stdout, stderr string) {
+	h.t.Helper()
+	out, errOut := &syncBuf{onWrite: h.onOutput}, &syncBuf{}
+	code = h.runIO(context.Background(), stdin, out, errOut, args...)
+	return code, out.String(), errOut.String()
+}
+
+func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Writer, args ...string) int {
+	h.t.Helper()
 	if stdin == nil {
 		stdin = strings.NewReader("")
 	}
@@ -285,7 +300,7 @@ func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (
 		hc = &http.Client{}
 	}
 	c := &CLI{
-		In: stdin, Out: out, Err: out, Dirs: h.dirs,
+		In: stdin, Out: out, Err: errOut, Dirs: h.dirs,
 		Getenv:      func(k string) string { return h.env[k] },
 		HTTP:        hc,
 		Hostname:    func() (string, error) { return "host", nil },
@@ -331,8 +346,7 @@ func (h *harness) runCtx(ctx context.Context, stdin io.Reader, args ...string) (
 	if h.spin {
 		c.outSpin = &h.spin
 	}
-	code := c.Run(ctx, args)
-	return code, out.String()
+	return c.Run(ctx, args)
 }
 
 func (h *harness) store() *store.Store {
