@@ -20,6 +20,7 @@ import (
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/keystore"
 	"falar.dev/falar/internal/paths"
 	"falar.dev/falar/protocol/api"
@@ -734,7 +735,8 @@ func TestLoginGenesisLostRaceJoins(t *testing.T) {
 	h := newHarness(t, r)
 	in := io.MultiReader(strings.NewReader("\n"), joinerInput(r, other, func(sas string) (string, string) { return sas + "\n", sas }))
 	code, out := h.run(in, "login", "--name", "laptop")
-	if code != 0 || !h.pinned() || !strings.Contains(out, "This device: ") {
+	if code != 0 || !h.pinned() || !regexp.MustCompile(`(?m)^This device: laptop \(([a-z2-7]{8})\)\n`+
+		`On a device already in this account, run: falar devices approve ([a-z2-7]{8})$`).MatchString(out) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	s := h.store()
@@ -1050,7 +1052,7 @@ func TestLoginReplacesTokenRefusedOnce(t *testing.T) {
 		starts := h.starts
 		code, out := h.run(nil, "login")
 		if code != 0 || r.loginCount() != 2 || h.starts != starts+1 ||
-			!strings.Contains(out, "The relay refused this device's token at 2026-11-20T09:00:00Z; logging in again to replace it.") {
+			!strings.Contains(out, "The relay no longer accepts this device's token (refused since 2026-11-20 09:00); logging in again.") {
 			t.Fatalf("exit %d, %d logins, %d daemon starts:\n%s", code, r.loginCount(), h.starts-starts, out)
 		}
 		creds, err := paths.LoadCredentials(h.dirs)
@@ -1419,5 +1421,17 @@ func TestActivityCommands(t *testing.T) {
 	code, out = h.run(strings.NewReader(block), "devices", "activity", "compare", devicekey.ID{3}.String())
 	if code != 1 || !strings.Contains(out, "no verdict") {
 		t.Fatalf("compare with another device: exit %d:\n%s", code, out)
+	}
+}
+
+func TestNoDaemonNamesLog(t *testing.T) {
+	h := newHarness(t, nil)
+	c := &CLI{Out: io.Discard, Dirs: h.dirs, Getenv: func(string) string { return "" },
+		Daemon: func() (daemonAPI, error) { return nil, daemonclient.ErrNoDaemon }}
+	var errOut strings.Builder
+	c.Err = &errOut
+	if code := c.Run(context.Background(), []string{"sessions"}); code != 1 ||
+		errOut.String() != "falar: "+daemonclient.ErrNoDaemon.Error()+": "+h.dirs.DaemonLog()+"\n" {
+		t.Fatalf("exit %d: %q", code, errOut.String())
 	}
 }

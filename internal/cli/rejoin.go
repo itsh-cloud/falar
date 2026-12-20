@@ -55,7 +55,7 @@ func (c *CLI) takeDaemonLock(ctx context.Context) (*os.File, error) {
 	for unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		if !time.Now().Before(deadline) {
 			_ = f.Close()
-			return nil, fmt.Errorf("the falar daemon still runs after %s; stop it, then run the command again", lockWait)
+			return nil, fmt.Errorf("the falar daemon still runs after %s; stop it, then run the command again", plural(int(lockWait/time.Second), "second", "seconds"))
 		}
 		if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {
 			_ = f.Close()
@@ -155,9 +155,9 @@ func (l *loginRun) rejoinPinned(ctx context.Context, pin chain.Pin) error {
 	}
 	sty := termStyles(term)
 	term.Printf("%s\nIts old ID %s is revoked once the new device has joined.\n",
-		sty.warn("This device leaves its current identity and pairs again as a new device in the same account."), sty.hi(old.OldID.String()))
+		sty.warn("This device leaves its current identity and pairs again as a new device in the same account."), sty.hi(short(old.OldID.String(), shortLen)))
 	for _, id := range old.Revoke {
-		term.Printf("It also revokes %s, which an earlier identity of this device had not revoked yet.\n", sty.hi(id.String()))
+		term.Printf("It also revokes %s, which an earlier identity of this device had not revoked yet.\n", sty.hi(short(id.String(), shortLen)))
 	}
 	ok, err := confirmOn(ctx, term, "Continue?")
 	if err != nil || !ok {
@@ -294,7 +294,7 @@ func (l *loginRun) leaveIdentity(old *daemon.RejoinOld) error {
 
 func (l *loginRun) continuesAs() {
 	l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("This device continues as the new device %s. Restart the agent harness sessions running on it, "+
-		"so they reach the daemon under its new identity.", l.dev.signer.ID())))
+		"so they reach the daemon under its new identity.", short(l.dev.signer.ID().String(), shortLen))))
 }
 
 // oldRecord builds the rejoin record of this device's identity in the
@@ -394,7 +394,7 @@ func (l *loginRun) newIdentity(ctx context.Context) error {
 		return err
 	}
 	l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("The relay does not let this device pair under its ID %s. It continues under the new ID %s "+
-		"and revokes the old one once it has joined.", prev, l.dev.signer.ID())))
+		"and revokes the old one once it has joined.", short(prev.String(), shortLen), short(l.dev.signer.ID().String(), shortLen))))
 	return l.session(ctx)
 }
 

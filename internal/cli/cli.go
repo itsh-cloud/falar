@@ -211,7 +211,11 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		}
 		return 1
 	}
-	_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+escape(err.Error())))
+	msg := err.Error()
+	if errors.Is(err, daemonclient.ErrNoDaemon) {
+		msg += ": " + c.Dirs.DaemonLog()
+	}
+	_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+escape(msg)))
 	return 1
 }
 
