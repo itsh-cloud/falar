@@ -379,7 +379,7 @@ func TestWithdrawEscapesRelayStrings(t *testing.T) {
 
 func TestUsageNamesWithdraw(t *testing.T) {
 	h := newHarness(t, nil)
-	if _, out := h.run(nil); !strings.Contains(out, "\n  falar withdraw    Withdraw from contract here\n") {
+	if _, out := h.run(nil); !strings.Contains(out, "\n  withdraw                         Withdraw from contract here\n") {
 		t.Errorf("usage:\n%s", out)
 	}
 }

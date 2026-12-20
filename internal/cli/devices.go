@@ -13,32 +13,6 @@ import (
 	"falar.dev/falar/protocol/devicekey"
 )
 
-func (c *CLI) devices(ctx context.Context, args []string) error {
-	sub := "list"
-	if len(args) > 0 {
-		sub, args = args[0], args[1:]
-	}
-	switch {
-	case sub == "list" && len(args) == 0:
-		return c.listDevices(ctx)
-	case sub == "approve" && len(args) <= 1:
-		id := ""
-		if len(args) == 1 {
-			id = args[0]
-		}
-		return c.approve(ctx, id)
-	case sub == "revoke" && len(args) == 1:
-		return c.revoke(ctx, args[0])
-	case sub == "rotations" && len(args) == 1:
-		return c.rotations(ctx, args[0])
-	case sub == "activity" && len(args) == 2 && args[0] == "compare":
-		return c.compareActivity(ctx, args[1])
-	case sub == "activity" && len(args) >= 1:
-		return c.activity(ctx, args)
-	}
-	return usagef("devices takes list, approve [DEVICE-ID], revoke DEVICE-ID, rotations DEVICE-ID or activity DEVICE-ID")
-}
-
 func (c *CLI) admin() (adminAPI, error) {
 	if c.Admin == nil {
 		return nil, errors.New("the daemon is not available")
@@ -256,25 +230,21 @@ func (c *CLI) rotations(ctx context.Context, id string) error {
 
 // activity prints the envelopes this device signed to and accepted from a
 // device, per day, or with --entries the block that compare reads.
-func (c *CLI) activity(ctx context.Context, args []string) error {
-	dev, err := devicekey.ParseID(args[0])
+func (c *CLI) activity(ctx context.Context, p parsed) error {
+	dev, err := devicekey.ParseID(p.pos[0])
 	if err != nil {
 		return usagef("invalid device ID")
 	}
-	req := daemon.ActivityReq{Device: dev}
-	rest := args[1:]
-	if len(rest) > 0 && rest[0] == "--entries" {
-		req.Entries, rest = true, rest[1:]
-		if len(rest) == 2 && rest[0] == "--days" {
-			n, err := strconv.Atoi(rest[1])
-			if err != nil || n < 1 || n > 30 {
-				return usagef("--days takes 1 to 30")
-			}
-			req.Days, rest = n, nil
+	req := daemon.ActivityReq{Device: dev, Entries: p.has("--entries")}
+	if days, ok := p.flags["--days"]; ok {
+		n, err := strconv.Atoi(days)
+		switch {
+		case !req.Entries:
+			return usagef("--days goes only with --entries")
+		case err != nil || n < 1 || n > 30:
+			return usagef("--days takes 1 to 30")
 		}
-	}
-	if len(rest) > 0 {
-		return usagef("activity takes DEVICE-ID [--entries [--days N]] or compare DEVICE-ID")
+		req.Days = n
 	}
 	a, err := c.admin()
 	if err != nil {

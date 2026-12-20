@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -54,15 +55,17 @@ type device struct {
 //	unpinned, recovery stored    refused             refused              continue the recovery
 func (c *CLI) login(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
-	fs.SetOutput(c.Err)
+	fs.SetOutput(io.Discard)
 	email := fs.String("email", "", "log in with a code sent to this address instead of GitHub")
 	name := fs.String("name", "", "this device's name (default: the host name)")
 	relayFlag := fs.String("relay", "", "the relay URL")
 	rejoin := fs.Bool("rejoin", false, "pair this device again as a new device of its account")
 	recov := fs.Bool("recover", false, "add this device to its account with the recovery string, read from the terminal")
 	keep := fs.Bool("keep-devices", false, "with --recover, keep the account's other devices")
-	if err := fs.Parse(args); err != nil {
-		return usagef("")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return c.help([]string{"login"})
+	} else if err != nil {
+		return usagef("%s", err.Error())
 	}
 	if fs.NArg() > 0 {
 		return usagef("login takes no arguments")
