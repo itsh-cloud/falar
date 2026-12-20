@@ -1,17 +1,193 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"time"
+	"maps"
+	"slices"
+	"strings"
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
 )
 
-// status shows the daemon's state, alarms and warnings.
-func (c *CLI) status(ctx context.Context) error {
+// alarm is a stop of the daemon as status shows it.
+type alarm struct {
+	kind   string
+	device string
+	text   string
+}
+
+// alarms lists the daemon's stops, claims sorted by device ID.
+func alarms(st daemon.Status) []alarm {
+	s := st.Stops
+	var out []alarm
+	if s.Genesis {
+		out = append(out, alarm{kind: "genesis", text: "The relay serves another chain for this account, as after an account reset. " +
+			"Check falar devices on another device of the account."})
+	}
+	if s.Fork {
+		out = append(out, alarm{kind: "fork", text: "A fork of the device chain is proven: the relay misbehaved or a device key was misused. " +
+			"Pair this device again as a new device with falar login --rejoin."})
+	}
+	if s.Self {
+		text := "A chain link signed with this device's key is not in its own record, so its key may be in someone else's hands. " +
+			"Pair this device again as a new device with falar login --rejoin, which revokes its old ID."
+		if st.Links > 0 {
+			text += " Its link keys sit in the same key store, so also end its links with falar link revoke."
+		}
+		out = append(out, alarm{kind: "self", text: text})
+	}
+	if s.Relay != "" {
+		out = append(out, alarm{kind: "relay", text: sentence("The relay's chain does not match: " + s.Relay)})
+	}
+	for _, id := range slices.SortedFunc(maps.Keys(s.Claims), func(a, b devicekey.ID) int { return cmp.Compare(a.String(), b.String()) }) {
+		out = append(out, alarm{kind: "claim", device: id.String(),
+			text: sentence("Device " + short(id.String(), shortLen) + ": " + s.Claims[id])})
+	}
+	return out
+}
+
+// sentence starts s upper case and ends it with a full stop.
+func sentence(s string) string {
+	s = capital(s)
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
+}
+
+// capital starts s upper case.
+func capital(s string) string {
+	if s != "" && s[0] >= 'a' && s[0] <= 'z' {
+		s = string(s[0]-'a'+'A') + s[1:]
+	}
+	return s
+}
+
+// notWoken says why a session is not woken when idle, or "" when it is.
+func notWoken(s daemon.LocalSessionInfo) string {
+	switch {
+	case s.Wake == daemon.WakeInbox || s.Wake == daemon.WakeCodexQueue:
+		return ""
+	case s.Wake == daemon.WakePaused:
+		return "paused after 5 wakes in a row, until the user prompts"
+	case s.Wake == daemon.WakeBypass:
+		return "bypass mode (config.json: wake_bypass_sessions)"
+	case s.Wake != daemon.WakeNone && s.Wake != "":
+		return s.Wake
+	case s.HookSeen.IsZero() && s.Harness == api.HarnessClaudeCode:
+		return "hooks not seen: run falar setup, then restart the session"
+	case s.HookSeen.IsZero() && s.Harness == api.HarnessCodex:
+		return "hooks not seen: run falar setup, then choose Review hooks in Codex"
+	case s.Harness == api.HarnessClaudeCode:
+		return "falar's MCP server is not connected"
+	case s.Harness == api.HarnessCodex:
+		return "Codex has not reported its session ID yet"
+	}
+	return "its harness runs no falar hooks"
+}
+
+// stateText is the daemon's state as status shows it, with its role.
+func stateText(state string) (string, role, string) {
+	switch state {
+	case daemon.StateRunning:
+		return "running", roleOK, "running"
+	case daemon.StateNotSetUp:
+		return "not set up: run falar login", roleWarn, "not_set_up"
+	case daemon.StateTokenRevoked:
+		return "logged out: the relay no longer accepts this device's token; run falar login in a terminal", roleBad, "token_refused"
+	}
+	return state, roleWarn, "unknown"
+}
+
+type statusJSON struct {
+	State                        string              `json:"state"`
+	StateText                    string              `json:"state_text"`
+	CLIVersion                   string              `json:"cli_version"`
+	DaemonVersion                *string             `json:"daemon_version"`
+	Device                       *deviceRefJSON      `json:"device"`
+	AccountID                    *string             `json:"account_id"`
+	Relay                        *relayJSON          `json:"relay"`
+	ChainSeq                     *uint64             `json:"chain_seq"`
+	Unread                       *int                `json:"unread"`
+	OpenLinks                    *int                `json:"open_links"`
+	Alarms                       []alarmJSON         `json:"alarms"`
+	Warnings                     []warningJSON       `json:"warnings"`
+	MoreWarnings                 int                 `json:"more_warnings"`
+	RecoveryReplacementUnsettled bool                `json:"recovery_replacement_unsettled"`
+	Sessions                     []statusSessionJSON `json:"sessions"`
+}
+
+type deviceRefJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type relayJSON struct {
+	Connected bool    `json:"connected"`
+	Transport *string `json:"transport"`
+}
+
+type alarmJSON struct {
+	Kind     string  `json:"kind"`
+	DeviceID *string `json:"device_id"`
+	Text     string  `json:"text"`
+}
+
+type warningJSON struct {
+	Kind    string   `json:"kind"`
+	Subject string   `json:"subject"`
+	Count   int      `json:"count"`
+	FirstAt jsonTime `json:"first_at"`
+	LastAt  jsonTime `json:"last_at"`
+	Text    string   `json:"text"`
+}
+
+type statusSessionJSON struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Harness     string   `json:"harness"`
+	Status      string   `json:"status"`
+	HooksSeenAt jsonTime `json:"hooks_seen_at"`
+	WakeMode    string   `json:"wake_mode"`
+}
+
+// statusToJSON leaves what a device that is not set up lacks null.
+func statusToJSON(st daemon.Status, unsettled bool) statusJSON {
+	_, _, state := stateText(st.State)
+	out := statusJSON{State: state, StateText: st.State, CLIVersion: Version, DaemonVersion: orNull(st.Version),
+		MoreWarnings: st.MoreWarnings, RecoveryReplacementUnsettled: unsettled,
+		Alarms: []alarmJSON{}, Warnings: []warningJSON{}, Sessions: []statusSessionJSON{}}
+	if st.State != daemon.StateNotSetUp {
+		seq, unread, links := st.ChainSeq, st.Unread, st.Links
+		out.ChainSeq, out.Unread, out.OpenLinks = &seq, &unread, &links
+		out.Relay = &relayJSON{Connected: st.Connected, Transport: orNull(st.Transport)}
+		out.AccountID = orNull(st.Account)
+		if st.DeviceName != "" {
+			out.Device = &deviceRefJSON{ID: st.DeviceID.String(), Name: st.DeviceName}
+		}
+	}
+	for _, a := range alarms(st) {
+		out.Alarms = append(out.Alarms, alarmJSON{Kind: a.kind, DeviceID: orNull(a.device), Text: a.text})
+	}
+	for _, w := range st.Warnings {
+		out.Warnings = append(out.Warnings, warningJSON{Kind: w.Kind, Subject: w.Subject, Count: w.Count,
+			FirstAt: jsonTime(w.FirstAt), LastAt: jsonTime(w.LastAt), Text: w.Detail})
+	}
+	for _, s := range st.Sessions {
+		out.Sessions = append(out.Sessions, statusSessionJSON{ID: s.ID, Name: s.Name, Harness: s.Harness, Status: s.Status,
+			HooksSeenAt: jsonTime(s.HookSeen), WakeMode: s.Wake})
+	}
+	return out
+}
+
+// status shows the daemon's state, alarms, warnings and the local
+// sessions that are not woken when idle.
+func (c *CLI) status(ctx context.Context, asJSON bool) error {
 	d, err := c.daemonClient()
 	if err != nil {
 		return err
@@ -20,107 +196,130 @@ func (c *CLI) status(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	unsettled := c.recoveryUnsettled()
+	if asJSON {
+		return c.writeJSON(statusToJSON(st, unsettled))
+	}
 	sty := c.outStyles()
-	c.printf("State: %s\n", sty.state(daemonStates, escape(st.State)))
-	if st.DeviceName != "" {
-		c.printf("Device: %q (%s)\nAccount: %s\nChain position: %d\n", escape(st.DeviceName), st.DeviceID, escape(st.Account), st.ChainSeq)
-	}
-	if st.Connected {
-		c.printf("Relay: %s over %s\n", sty.style(roleOK, "connected"), escape(st.Transport))
-	} else {
-		c.printf("Relay: %s\n", sty.style(roleWarn, "not connected"))
-	}
-	s := st.Stops
-	self := "a chain link signed with this device's key is not in its own record, so its key may be in someone else's hands; " +
-		"pair this device again as a new device with falar login --rejoin, which revokes its old ID"
-	if st.Links > 0 {
-		self += "; its link keys sit in the same key store, so also end its links with falar link revoke"
-	}
-	for _, line := range []struct {
-		on   bool
-		text string
-	}{
-		{s.Genesis, "the relay serves another chain for this account, as after an account reset; " +
-			"check falar devices on another device of the account"},
-		{s.Fork, "a fork of the device chain is proven: the relay misbehaved or a device key was misused; " +
-			"pair this device again as a new device with falar login --rejoin"},
-		{s.Self, self},
-		{s.Relay != "", "the relay's chain does not match: " + s.Relay},
-	} {
-		if line.on {
-			c.printf("%s\n", sty.bad(fmt.Sprintf("ALARM: %s. Messages are paused.", escape(line.text))))
-		}
-	}
-	for id, reason := range s.Claims {
-		c.printf("%s\n", sty.bad(fmt.Sprintf("ALARM: device %s %s. Messages are paused.", id, escape(reason))))
-	}
-	for _, w := range st.Warnings {
-		c.printf("%s\n", sty.warn(fmt.Sprintf("Warning: %s (%d times, last %s)", escape(w.Detail), w.Count, w.LastAt.Local().Format(time.DateTime))))
-	}
-	if st.MoreWarnings > 0 {
-		c.printf("%s\n", sty.dim(fmt.Sprintf("%d more warnings", st.MoreWarnings)))
-	}
-	if c.recoveryUnsettled() {
-		c.printf("%s\n", sty.warn("Warning: "+replacementUnsettled))
-	}
-	c.printf("Unread messages: %d\n", st.Unread)
+	var b block
+	text, r, _ := stateText(st.State)
+	b.add("State", styledTxt(r, text))
 	switch {
 	case st.Version == "":
-		c.printf("%s\n", sty.warn("an older falar daemon is running; restart it by running falar setup again"))
+		b.add("Version", styledTxt(roleWarn, Version+"; an older daemon is running: run falar setup to restart it"))
 	case st.Version != Version:
-		c.printf("%s\n", sty.warn(fmt.Sprintf("the running falar daemon is version %s; restart it by running falar setup again", escape(st.Version))))
+		b.add("Version", styledTxt(roleWarn, Version+"; the running daemon is "+st.Version+": run falar setup to restart it"))
+	default:
+		b.add("Version", txt(Version))
 	}
-	if len(st.Sessions) > 0 {
-		c.printf("%s\n", sty.head("Sessions on this device:"))
+	if st.State == daemon.StateNotSetUp {
+		c.printf("%s", b.render(sty))
+		return nil
 	}
+	if st.DeviceName != "" {
+		b.add("Device", txt(st.DeviceName+" ("+short(st.DeviceID.String(), shortLen)+")"))
+	}
+	if st.Account != "" {
+		b.add("Account", txt(short(st.Account, shortLen)))
+	}
+	if st.Connected {
+		b.add("Relay", styledTxt(roleOK, "connected ("+st.Transport+")"))
+	} else {
+		b.add("Relay", styledTxt(roleWarn, "not connected"))
+	}
+	b.add("Device list", txt(fmt.Sprintf("version %d", st.ChainSeq)))
+	unread := "none"
+	if st.Unread > 0 {
+		unread = plural(st.Unread, "message", "messages")
+	}
+	b.add("Unread", txt(unread))
+	links := "none"
+	if st.Links > 0 {
+		links = fmt.Sprintf("%d open", st.Links)
+	}
+	b.add("Links", txt(links))
+	b.add("Sessions", txt(sessionSummary(st.Sessions)))
+	c.printf("%s", b.render(sty))
+
+	if as := alarms(st); len(as) > 0 {
+		c.printf("\n%s\n", sty.bad("Alarms: messages are paused"))
+		for _, a := range as {
+			c.printf("%s\n", sty.style(roleBad, "  - "+escape(a.text)))
+		}
+	}
+	if len(st.Warnings) > 0 || st.MoreWarnings > 0 || unsettled {
+		c.printf("\n%s\n", sty.head("Warnings"))
+		for _, w := range st.Warnings {
+			when := "once, " + c.when(w.LastAt)
+			if w.Count != 1 {
+				when = fmt.Sprintf("%d times, last %s", w.Count, c.when(w.LastAt))
+			}
+			c.printf("%s\n", sty.style(roleWarn, "  - "+escape(capital(w.Detail))+" ("+when+")"))
+		}
+		if unsettled {
+			c.printf("%s\n", sty.style(roleWarn, "  - "+sentence(replacementUnsettled)))
+		}
+		if st.MoreWarnings > 0 {
+			verb := "are"
+			if st.MoreWarnings == 1 {
+				verb = "is"
+			}
+			c.printf("%s\n", sty.dim(fmt.Sprintf("  %s %s not shown.", plural(st.MoreWarnings, "older warning", "older warnings"), verb)))
+		}
+	}
+	tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "REASON"})
+	var ids []string
 	for _, s := range st.Sessions {
-		c.printf("%s %q %s, %s, %s, %s\n", sty.hi(escape(s.ID)), escape(s.Name), escape(s.Harness), sty.state(sessionStates, escape(s.Status)), hooksSeen(s), wakeText(s.Wake))
+		ids = append(ids, s.ID)
+	}
+	n := idLen(ids...)
+	inbox, quiet := false, 0
+	for _, s := range st.Sessions {
+		inbox = inbox || (s.Wake == daemon.WakeInbox && s.Harness == api.HarnessClaudeCode)
+		if why := notWoken(s); why != "" {
+			tb.add(styledTxt(roleHi, short(s.ID, n)), txt(s.Name), styledTxt(roleWarn, why))
+			quiet++
+		}
+	}
+	if quiet > 0 {
+		c.printf("\n%s\n%s", sty.head("Not woken when idle"), tb.render(sty))
+	}
+	if inbox {
+		c.printf("\n%s\n", sty.dim("Claude Code may hold or refuse a wake under its crossSessionInbound setting."))
 	}
 	return nil
 }
 
-// hooksSeen says when the session's hooks were last seen, or what makes
-// them run.
-func hooksSeen(s daemon.LocalSessionInfo) string {
-	switch {
-	case !s.HookSeen.IsZero():
-		return "hooks seen " + ago(time.Since(s.HookSeen)) + " ago"
-	case s.Harness == api.HarnessCodex:
-		return "hooks: not seen (run falar setup, then choose Review hooks in Codex)"
-	case s.Harness == api.HarnessClaudeCode:
-		return "hooks: not seen (run falar setup)"
+// sessionSummary counts the local sessions by status and those not
+// woken when idle.
+func sessionSummary(ss []daemon.LocalSessionInfo) string {
+	if len(ss) == 0 {
+		return "none on this device"
 	}
-	return "hooks: none"
-}
-
-// ago writes d in its largest whole unit.
-func ago(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", max(int(d/time.Second), 0))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d/time.Minute))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh", int(d/time.Hour))
+	counts := map[string]int{}
+	quiet := 0
+	for _, s := range ss {
+		counts[s.Status]++
+		if notWoken(s) != "" {
+			quiet++
+		}
 	}
-	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
-}
-
-// wakeText says how the daemon wakes the session.
-func wakeText(w string) string {
-	switch w {
-	case daemon.WakeInbox:
-		return "wake: inbox notice (Claude Code may hold or refuse it per its crossSessionInbound setting)"
-	case daemon.WakeCodexQueue:
-		return "wake: codex queue"
-	case daemon.WakePaused:
-		return "wake: paused after 5 wakes in a row; it resumes when the user next prompts"
-	case daemon.WakeBypass:
-		return "wake: off for sessions in bypass mode (wake_bypass_sessions in config.json)"
-	case daemon.WakeNone, "":
-		return "wake: none"
+	statuses := slices.SortedFunc(maps.Keys(counts), func(a, b string) int {
+		return cmp.Or(cmp.Compare(statusRank(a), statusRank(b)), cmp.Compare(a, b))
+	})
+	parts := make([]string, len(statuses))
+	for i, s := range statuses {
+		parts[i] = fmt.Sprintf("%d %s", counts[s], s)
 	}
-	return "wake: " + escape(w)
+	text := fmt.Sprintf("%d on this device: %s", len(ss), strings.Join(parts, ", "))
+	switch quiet {
+	case 0:
+	case 1:
+		text += "; 1 is not woken when idle"
+	default:
+		text += fmt.Sprintf("; %d are not woken when idle", quiet)
+	}
+	return text
 }
 
 // recoveryUnsettled reports whether a replacement of the recovery key is

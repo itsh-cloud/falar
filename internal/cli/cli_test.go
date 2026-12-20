@@ -898,7 +898,7 @@ func TestCLIEscapesRelayStrings(t *testing.T) {
 		t.Fatalf("exit %d, output %q", code, out)
 	}
 	h.daemon.st.MoreWarnings = 6
-	if code, out := h.run(nil, "status"); code != 0 || !strings.Contains(out, "\n6 more warnings\n") {
+	if code, out := h.run(nil, "status"); code != 0 || !strings.Contains(out, "\n  6 older warnings are not shown.\n") {
 		t.Fatalf("more warnings: exit %d, output %q", code, out)
 	}
 	h.daemon.peers = []daemon.Peer{{ID: "id\x1b", Name: "n", Machine: "m", Status: "active\x1b", Harness: "codex"}}

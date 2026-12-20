@@ -75,7 +75,7 @@ func TestUsageErrors(t *testing.T) {
 		{[]string{"link", "scope", "acme"}, "falar: link scope takes at least one of --files on|off and --wake on|off\n" +
 			"Usage: falar link scope LINK [--files on|off] [--wake on|off]\n" +
 			"Run \"falar help link scope\" for details.\n"},
-		{[]string{"status", "x"}, "falar: status takes no arguments\nUsage: falar status\nRun \"falar help status\" for details.\n"},
+		{[]string{"status", "x"}, "falar: status takes no arguments\nUsage: falar status [--json]\nRun \"falar help status\" for details.\n"},
 		{[]string{"link", "revoke"}, "falar: link revoke needs LINK\nUsage: falar link revoke LINK\nRun \"falar help link revoke\" for details.\n"},
 		{[]string{"link", "accept", "a", "b"}, "falar: link accept takes only LINK\nUsage: falar link accept LINK\nRun \"falar help link accept\" for details.\n"},
 		{[]string{"link", "scope", "a", "--wake"}, "falar: --wake takes on|off\n" +

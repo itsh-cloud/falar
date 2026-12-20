@@ -129,11 +129,3 @@ func pronoun(n int) string {
 	}
 	return "them"
 }
-
-// stateCell is a state in its role from roles; an unknown one unstyled.
-func stateCell(roles map[string]role, state string) cell {
-	if r, ok := roles[state]; ok {
-		return styledTxt(r, state)
-	}
-	return txt(state)
-}

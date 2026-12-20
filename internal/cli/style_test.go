@@ -79,7 +79,7 @@ func TestStylesPlain(t *testing.T) {
 	if got := plain.secret("Recovery string:", "ABCD-EFGH"); got != "Recovery string: ABCD-EFGH" {
 		t.Errorf("secret: %q", got)
 	}
-	if got := plain.state(linkStates, daemon.LinkActive); got != daemon.LinkActive {
+	if got := stateCell(linkStates, daemon.LinkActive).render(plain); got != daemon.LinkActive {
 		t.Errorf("state: %q", got)
 	}
 }
@@ -118,13 +118,13 @@ func TestStylesStyled(t *testing.T) {
 	if got != "\x1b[2ma\x1b[m\n\n\x1b[2mb\x1b[m" {
 		t.Errorf("lines: %q", got)
 	}
-	if got := on.state(sessionStates, api.StatusIdle); got != on.dim(api.StatusIdle) {
+	if got := stateCell(sessionStates, api.StatusIdle).render(on); got != on.dim(api.StatusIdle) {
 		t.Errorf("idle: %q", got)
 	}
-	if got := on.state(sessionStates, "unknown"); got != "unknown" {
+	if got := stateCell(sessionStates, "unknown").render(on); got != "unknown" {
 		t.Errorf("unknown state: %q", got)
 	}
-	if got := on.state(sessionStates, "x\x1b]52;c;aGk=\x07"); got != `x\u{1b}]52;c;aGk=\u{7}` {
+	if got := stateCell(sessionStates, "x\x1b]52;c;aGk=\x07").render(on); got != `x\u{1b}]52;c;aGk=\u{7}` {
 		t.Errorf("unknown state with raw text: %q", got)
 	}
 	// A line feed stays a line break; everything else in each line is

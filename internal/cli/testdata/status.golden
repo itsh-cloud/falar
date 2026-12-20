@@ -1,0 +1,21 @@
+State        running
+Version      dev
+Device       laptop (le5by7rc)
+Account      4330bb14
+Relay        connected (ws)
+Device list  version 4
+Unread       none
+Links        1 open
+Sessions     4 on this device: 1 active, 3 idle; 2 are not woken when idle
+
+Warnings
+  - Device desk sent an envelope that could not be read (3 times, last 2 h ago)
+  - 2 invalid session records from the relay were ignored (once, 2026-12-18 09:12)
+  6 older warnings are not shown.
+
+Not woken when idle
+ID        NAME          REASON
+ac397e40  laptop/web    bypass mode (config.json: wake_bypass_sessions)
+dacf84ce  laptop/tools  paused after 5 wakes in a row, until the user prompts
+
+Claude Code may hold or refuse a wake under its crossSessionInbound setting.

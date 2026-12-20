@@ -119,7 +119,6 @@ func (s styles) secret(label, value string) string {
 
 // The roles of the states falar lists.
 var (
-	daemonStates  = map[string]role{daemon.StateRunning: roleOK, daemon.StateNotSetUp: roleWarn, daemon.StateTokenRevoked: roleBad}
 	sessionStates = map[string]role{api.StatusActive: roleOK, api.StatusIdle: roleDim, api.StatusOffline: roleDim}
 	linkStates    = map[string]role{
 		daemon.LinkActive: roleOK, daemon.LinkInvited: roleWarn, daemon.LinkRedeeming: roleWarn,
@@ -127,15 +126,12 @@ var (
 	}
 )
 
-// state renders a state in its role from roles; an unknown one unstyled.
-func (s styles) state(roles map[string]role, state string) string {
+// stateCell is a state in its role from roles; an unknown one unstyled.
+func stateCell(roles map[string]role, state string) cell {
 	if r, ok := roles[state]; ok {
-		return s.style(r, state)
+		return styledTxt(r, state)
 	}
-	if s.on {
-		return escape(state)
-	}
-	return state
+	return txt(state)
 }
 
 // styledTerm is the controlling terminal with its own styles.
