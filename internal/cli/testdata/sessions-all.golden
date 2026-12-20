@@ -1,0 +1,8 @@
+ID        NAME            STATUS   HARNESS      LAST SEEN
+08ef09e7  laptop/api      active   claude-code  just now
+dacf84ce  laptop/tools    idle     claude-code  20 min ago
+11bf56bd  laptop/web      idle     codex        18 min ago
+ac397e40  laptop/web      idle     claude-code  2026-12-19 21:40
+475354f5  laptop/scratch  offline  codex        2026-12-18 20:40
+5e7a0c3b  desk/build      active   codex        3 min ago
+9f00aa11  desk/old        offline  claude-code  2026-12-10 22:40

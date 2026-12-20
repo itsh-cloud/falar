@@ -722,7 +722,8 @@ func (d *daemon) peers(ctx context.Context) ([]Peer, error) {
 	devices := st.Devices()
 	out := make([]Peer, 0, len(list))
 	for _, s := range list {
-		p := Peer{ID: s.ID, Name: s.Name, DeviceID: s.DeviceID, Harness: s.Harness, Status: s.Status, Self: s.DeviceID == d.self}
+		p := Peer{ID: s.ID, Name: s.Name, DeviceID: s.DeviceID, Harness: s.Harness, Status: s.Status, Self: s.DeviceID == d.self,
+			LastSeenAt: &s.LastSeen}
 		if e, ok := st.Device(s.DeviceID); ok && e.Kind == chain.KindDevice {
 			p.Machine = e.Name
 			// A name outside its device's prefix could pass for another

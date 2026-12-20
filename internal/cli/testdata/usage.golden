@@ -3,7 +3,7 @@ falar connects your AI agent sessions, on this machine and across machines.
 Usage: falar COMMAND [ARGS]
 
 Sessions and links
-  sessions                         List the account's agent sessions
+  sessions [--all]                 List the account's agent sessions
   link [list]                      List this device's links to other accounts
   link invite SESSION              Create a one-time invite to link a session
   link redeem SESSION              Link a session with an invite you received
@@ -32,5 +32,5 @@ Run by the plugins and other commands
   hook EVENT --harness HARNESS     Handle one harness hook
 
 DEVICE, LINK and SESSION take a name or label, a full ID, or a unique ID prefix
-of 4 or more characters.
+of 4 or more characters. Lists and detail views take --json.
 Run "falar help COMMAND" for a command's flags.
