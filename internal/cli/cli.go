@@ -210,6 +210,14 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		_, _ = fmt.Fprint(c.Err, usage)
 		return 2
 	}
+	var le *listError
+	if errors.As(err, &le) {
+		_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+escape(le.lines[0])))
+		for _, l := range le.lines[1:] {
+			_, _ = fmt.Fprintln(c.Err, escape(l))
+		}
+		return 1
+	}
 	_, _ = fmt.Fprintln(c.Err, c.errStyles().bad("falar: "+escape(err.Error())))
 	return 1
 }
