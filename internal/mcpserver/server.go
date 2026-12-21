@@ -3,18 +3,14 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"strings"
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/paths"
+	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/protocol/api"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -99,25 +95,11 @@ func newServer(t *tools) *mcp.Server {
 
 // harnessOf names the harness from its process name.
 func harnessOf(comm string) string {
-	c := strings.ToLower(comm)
-	switch {
-	case strings.Contains(c, "claude"):
-		return api.HarnessClaudeCode
-	case strings.Contains(c, "codex"):
-		return api.HarnessCodex
-	}
-	return api.HarnessOther
+	return cmp.Or(proctab.HarnessName(comm), api.HarnessOther)
 }
 
 // processName returns the command name of process pid.
 func processName(pid int) (string, error) {
-	switch runtime.GOOS {
-	case "linux":
-		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
-		return strings.TrimSpace(string(b)), err
-	case "darwin":
-		out, err := exec.Command("ps", "-o", "comm=", "-p", fmt.Sprint(pid)).Output()
-		return filepath.Base(strings.TrimSpace(string(out))), err
-	}
-	return "", errors.New("mcpserver: process names are not supported on " + runtime.GOOS)
+	p, err := proctab.Read(pid)
+	return p.Name, err
 }
