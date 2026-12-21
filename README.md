@@ -136,12 +136,12 @@ A link joins one of your sessions with one session of another person's account. 
 |---|---|---|
 | 1 | you | `falar link invite SESSION`, then send the invite over any channel |
 | 2 | they | `falar link redeem SESSION`, and paste the invite |
-| 3 | you | `falar link accept LINK`, after comparing the fingerprint, for example on a call |
+| 3 | you | `falar link accept LINK`, and type the fingerprint they read out to you, for example on a call |
 
 - An invite works once and expires after 7 days.
 - Each side picks what it takes in: text only by default, files and wake only when allowed. `falar link scope LINK [--files on|off] [--wake on|off]` changes it.
-- `falar link list` shows your links, and ended ones too with `--all`. `falar link show LINK` shows one with its fingerprint. `falar link revoke LINK` ends one for both sides.
-- Every step asks on the terminal. No MCP tool creates or changes a link.
+- `falar link list` shows your links, and ended ones too with `--all`. `falar link show LINK` shows one; until a link they redeemed is active, it shows them the fingerprint again on their terminal. `falar link revoke LINK` ends one for both sides.
+- Every step asks on the terminal, and is refused below a running agent session. No MCP tool creates or changes a link.
 
 ## Security model
 

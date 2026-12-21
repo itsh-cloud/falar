@@ -39,10 +39,10 @@ func TestStyledOutputEscapesHostileText(t *testing.T) {
 			Warnings: []daemon.Warning{{Detail: hostile, Count: 2, LastAt: at}},
 			Sessions: []daemon.LocalSessionInfo{{ID: hostile, Name: hostile, Harness: hostile, Status: hostile, Wake: hostile}}},
 		peers: []daemon.Peer{{ID: hostile, Name: hostile, Machine: hostile, Status: hostile, Harness: hostile}},
-		links: []daemon.LinkInfo{
-			{ID: hostile, Label: hostile, State: hostile, Session: hostile, Fingerprint: hostile, Holder: hostile, Ended: hostile},
-			{ID: hostile, Label: hostile, State: daemon.LinkActive, Session: hostile},
-		},
+	}
+	h.admin.links = []daemon.LinkInfo{
+		{ID: hostile, Label: hostile, State: hostile, Session: hostile, Fingerprint: hostile, Holder: hostile, Ended: hostile},
+		{ID: hostile, Label: hostile, State: daemon.LinkActive, Session: hostile},
 	}
 	h.admin.rotations = []daemon.RotationInfo{{Seq: 3, Time: at}}
 	h.admin.activity = daemon.ActivityReport{SentSince: at, Days: []daemon.ActivityDay{{Day: at, SignedTo: 1, Incomplete: true}}}
@@ -97,14 +97,14 @@ func TestStyledTableAligned(t *testing.T) {
 				{ID: "s1", Name: "a", Machine: "m", Status: api.StatusActive, Harness: "codex", Self: true},
 				{ID: "s2", Name: "b", Machine: "m", Status: api.StatusIdle, Harness: "claude-code"},
 			},
-			links: []daemon.LinkInfo{
-				{ID: "l1", Label: "x", State: daemon.LinkActive, Session: "a", Fingerprint: "f"},
-				{ID: "l2", Label: "y", State: daemon.LinkInvited, Session: "b", ExpiresAt: at},
-			},
 			st: fixtureStatus(),
 		}
 		h.daemon.st.Warnings = append(h.daemon.st.Warnings, daemon.Warning{Detail: "日本語 warning", Count: 2, LastAt: at})
 		h.daemon.st.Stops = daemon.Stops{Fork: true}
+		h.admin.links = []daemon.LinkInfo{
+			{ID: "l1", Label: "x", State: daemon.LinkActive, Session: "a", Fingerprint: "f"},
+			{ID: "l2", Label: "y", State: daemon.LinkInvited, Session: "b", ExpiresAt: at},
+		}
 		h.admin.pairings = fixturePairings()
 		h.admin.rotations = []daemon.RotationInfo{{Seq: 3, Time: at}, {Seq: 12, Time: at, NotAccepted: true}}
 		h.admin.activity = daemon.ActivityReport{SentSince: at, Days: []daemon.ActivityDay{{Day: at, SignedTo: 1, Incomplete: true}}}

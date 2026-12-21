@@ -77,6 +77,11 @@ type fakeAdmin struct {
 	invite   daemon.LinkInvite
 	linkInfo daemon.LinkInfo
 	sessions []daemon.LinkSession
+	// links are the listed links; fingerprints answers LinkFingerprint by
+	// link ID.
+	links        []daemon.LinkInfo
+	fingerprints map[string]string
+	acceptErr    error
 
 	// account answers Account, unless accountErr is set; withdrawals
 	// records the withdrawals in order, which withdrawErr refuses.
@@ -147,7 +152,6 @@ type fakeDaemon struct {
 	st    daemon.Status
 	err   error
 	peers []daemon.Peer
-	links []daemon.LinkInfo
 	calls int
 }
 
@@ -156,10 +160,6 @@ func (f *fakeDaemon) StatusDirs(ctx context.Context) (daemon.Status, error) { re
 func (f *fakeDaemon) PeersLastSeen(context.Context) ([]daemon.Peer, error) {
 	f.calls++
 	return f.peers, nil
-}
-func (f *fakeDaemon) Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error) {
-	f.calls++
-	return f.links, nil
 }
 
 type harness struct {

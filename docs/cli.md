@@ -54,6 +54,8 @@ falar: only your user confirms this, in a terminal of their own; do not try anot
 
 Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
 
+Before a link is active, only the side that redeemed the invite sees its fingerprint: `falar link redeem` and `falar link show` write it to the controlling terminal, never to standard output. `falar link accept` asks for it, and takes it with dashes, spaces and case ignored.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -105,7 +107,7 @@ The list is `{"links": [...], "hidden_ended": N}`, with ended links left out and
 | `role` | `inviter` or `redeemer` |
 | `session` | the name of the linked session on this device |
 | `held_by` | the ID of the live session that holds it, or `null` |
-| `fingerprint` | the fingerprint to compare, or `null` when this side has none to show |
+| `fingerprint` | the fingerprint of an active link, else `null` |
 | `files_in` | whether this side accepts files |
 | `files_out` | whether the other side accepts files |
 | `wake_enabled` | whether its messages wake the session when idle |
