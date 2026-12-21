@@ -468,3 +468,23 @@ func TestSealKeyLayout(t *testing.T) {
 		t.Fatalf("plaintext %s: %v", plain, err)
 	}
 }
+
+func TestParseFingerprint(t *testing.T) {
+	const fp = "7K0QD-4M1ZX-ABCDE-01TVW"
+	for _, typed := range []string{fp, strings.ToLower(fp), strings.ReplaceAll(fp, "-", ""), " " + strings.ReplaceAll(fp, "-", " ") + " ",
+		strings.ReplaceAll(strings.ReplaceAll(fp, "0", "O"), "1", "l")} {
+		if got, err := ParseFingerprint(typed); err != nil || got != fp {
+			t.Errorf("%q: %q %v", typed, got, err)
+		}
+	}
+	for _, bad := range []string{"", fp[:22], fp + "A", "UUUUU-UUUUU-UUUUU-UUUUU"} {
+		if _, err := ParseFingerprint(bad); !errors.Is(err, ErrFingerprintFormat) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	h := FingerprintHash(fp)
+	if !IsFingerprintHash(h) || IsFingerprintHash(fp) || len(h) != 66 || h != FingerprintHash(strings.ToLower(fp)) ||
+		h == FingerprintHash("8"+fp[1:]) {
+		t.Errorf("hash %q", h)
+	}
+}

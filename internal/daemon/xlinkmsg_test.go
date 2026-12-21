@@ -425,7 +425,7 @@ func TestLinkNotYetActiveSyncs(t *testing.T) {
 	p.xl.mu.Lock()
 	p.xl.quiet = true
 	p.xl.mu.Unlock()
-	fp := storedLink(t, p.na, id).Fingerprint
+	fp := storedLink(t, p.nb, id).Fingerprint
 	if _, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: fp}); err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +460,7 @@ func TestAcceptResentBeforeEnvelope(t *testing.T) {
 		}
 		return nil
 	})
-	fp := storedLink(t, p.na, id).Fingerprint
+	fp := storedLink(t, p.nb, id).Fingerprint
 	if _, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: fp}); err == nil {
 		t.Fatal("a lost answer reported success")
 	}

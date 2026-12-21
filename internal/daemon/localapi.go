@@ -285,7 +285,7 @@ type SentMessage struct {
 	Error       string       `json:"error,omitempty"`
 }
 
-// Link routes. PathLinks on daemon.sock lists links; the others are
+// Link routes. PathLinks lists links on both sockets; the others are
 // admin.sock routes, LinkPath naming one link by its ID or label.
 const (
 	PathLinks        = "/links"
@@ -296,6 +296,8 @@ const (
 	LinkStepAccept = "accept"
 	LinkStepScope  = "scope"
 	LinkStepRevoke = "revoke"
+	// LinkStepFingerprint shows a redeemed link's fingerprint again.
+	LinkStepFingerprint = "fingerprint"
 )
 
 // LinkPath is the admin route of step for the link with ID or label link.
@@ -318,7 +320,8 @@ const (
 // LinkInfo is a link of this device. Session is the linked session name
 // and Holder the live session holding it, if any. FilesIn and Wake are this
 // side's inbound scope, FilesOut whether the other side accepts files.
-// Ended is the end reason's text.
+// Ended is the end reason's text. Fingerprint is set only by admin.sock:
+// for an active link, and in the answer to a redemption.
 type LinkInfo struct {
 	ID          string    `json:"id"`
 	Label       string    `json:"label"`
@@ -336,7 +339,12 @@ type LinkInfo struct {
 	Unread int `json:"unread,omitempty"`
 }
 
-// LinksReq is daemon POST /links: every link of the device with an empty
+// LinkFingerprint answers admin POST /links/{link}/fingerprint.
+type LinkFingerprint struct {
+	Fingerprint string `json:"fingerprint"`
+}
+
+// LinksReq is POST /links on either socket: every link of the device with an empty
 // Session, else the links Session holds.
 type LinksReq struct {
 	Session string `json:"session,omitempty"`
@@ -383,8 +391,8 @@ type LinkScope struct {
 	Wake  bool `json:"wake"`
 }
 
-// LinkAcceptReq is admin POST /links/{link}/accept. Fingerprint is the one
-// the terminal showed; the daemon refuses another.
+// LinkAcceptReq is admin POST /links/{link}/accept. Fingerprint is what
+// the person typed; the daemon refuses another link's.
 type LinkAcceptReq struct {
 	Fingerprint string `json:"fingerprint"`
 	Files       bool   `json:"files"`
@@ -642,6 +650,8 @@ func (sv *server) adminRoutes() []adminRoute {
 		{"GET " + PathLinkSessions, "lists the live sessions", route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]LinkSession, error) {
 			return d.linkSessions()
 		})},
+		{"POST " + PathLinks, "lists fingerprints of active links only", route(sv, (*daemon).adminLinks)},
+		{"POST " + PathLinks + "/{id}/" + LinkStepFingerprint, "", routeID(sv, (*daemon).linkFingerprint)},
 		{"POST " + PathLinkInvite, "", route(sv, (*daemon).inviteLink)},
 		{"POST " + PathLinkRedeem, "", route(sv, (*daemon).redeemLink)},
 		{"POST " + PathLinks + "/{id}/" + LinkStepAccept, "", routeLink(sv, (*daemon).acceptLink)},
@@ -658,7 +668,7 @@ func (sv *server) adminRoutes() []adminRoute {
 		}},
 		// Served set up or not: a login that moves the device's state
 		// aside stops the daemon first.
-		{"POST /shutdown", "only stops the daemon, which login does before the device is set up", func(w http.ResponseWriter, _ *http.Request) {
+		{"POST /shutdown", "only stops the daemon, which a login does before it moves the state aside", func(w http.ResponseWriter, _ *http.Request) {
 			if sv.shutdown == nil {
 				sv.fail(w, userErr(http.StatusNotFound, "this daemon cannot be shut down"))
 				return

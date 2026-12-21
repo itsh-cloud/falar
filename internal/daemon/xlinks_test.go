@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -106,7 +107,7 @@ func (p *linkPair) redeemed(files, wake bool) string {
 func (p *linkPair) active(filesA, filesB bool) string {
 	p.t.Helper()
 	id := p.redeemed(filesB, false)
-	fp := storedLink(p.t, p.na, id).Fingerprint
+	fp := storedLink(p.t, p.nb, id).Fingerprint
 	if _, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: fp, Files: filesA}); err != nil {
 		p.t.Fatal(err)
 	}
@@ -521,7 +522,7 @@ func TestAcceptFlow(t *testing.T) {
 	id := p.redeemed(true, false)
 	la, lb := storedLink(t, p.na, id), storedLink(t, p.nb, id)
 	sb, _ := p.nb.d.linkSigner(id)
-	if !bytes.Equal(la.PeerSign, sb.PublicKey()) || !la.PeerFiles || la.Fingerprint != lb.Fingerprint || la.Fingerprint == "" {
+	if !bytes.Equal(la.PeerSign, sb.PublicKey()) || !la.PeerFiles || la.Fingerprint != xlink.FingerprintHash(lb.Fingerprint) {
 		t.Fatalf("pinned: %+v", la)
 	}
 	if len(p.na.warnings(warnLinkPending)) != 1 {
@@ -546,7 +547,7 @@ func TestAcceptFlow(t *testing.T) {
 		checked.Store(true)
 		return nil
 	})
-	info, err := p.na.d.acceptLink(context.Background(), "to beta", LinkAcceptReq{Fingerprint: la.Fingerprint, Files: true, Wake: true})
+	info, err := p.na.d.acceptLink(context.Background(), "to beta", LinkAcceptReq{Fingerprint: lb.Fingerprint, Files: true, Wake: true})
 	if err != nil || !checked.Load() || info.State != store.LinkActive || !info.FilesIn || !info.Wake {
 		t.Fatalf("accept: %+v %v, checked %v", info, err, checked.Load())
 	}
@@ -571,7 +572,7 @@ func TestAcceptLostAnswer(t *testing.T) {
 		}
 		return nil
 	})
-	fp := storedLink(t, p.na, id).Fingerprint
+	fp := storedLink(t, p.nb, id).Fingerprint
 	if _, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: fp}); err == nil {
 		t.Fatal("a lost answer reported success")
 	}
@@ -630,15 +631,133 @@ func TestRedemptionPinned(t *testing.T) {
 	}
 }
 
-func TestAcceptBindsFingerprint(t *testing.T) {
+func TestAcceptMismatchInterception(t *testing.T) {
 	p := newLinkPair(t, nil)
 	id := p.redeemed(false, false)
-	_, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: "AAAAA-AAAAA-AAAAA-AAAAA"})
-	if userText(err) != "the fingerprint differs from this link's; run falar link show LINK and compare again" {
-		t.Fatalf("another fingerprint: %v", err)
+	stored := storedLink(t, p.na, id).Fingerprint
+	for typed, want := range map[string]string{
+		"AAAAA-AAAAA-AAAAA-AAAAA": textFingerprintMismatch,
+		"ABCDE":                   "invalid fingerprint",
+		"":                        "invalid fingerprint",
+		stored:                    "invalid fingerprint",
+	} {
+		_, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: typed})
+		if userText(err) != want {
+			t.Errorf("%q: %v", typed, err)
+		}
+		if l := storedLink(t, p.na, id); l.Pending != nil || l.State != store.LinkRedeemed || l.Fingerprint != stored || p.xl.postCount(api.LinkStepAccept) != 0 {
+			t.Fatalf("%q: an acceptance was signed: %+v", typed, l)
+		}
 	}
-	if l := storedLink(t, p.na, id); l.Pending != nil || p.xl.postCount(api.LinkStepAccept) != 0 {
-		t.Fatal("an acceptance was signed for another fingerprint")
+}
+
+func TestAcceptTypedFingerprint(t *testing.T) {
+	p := newLinkPair(t, nil)
+	id := p.redeemed(false, false)
+	fp := storedLink(t, p.nb, id).Fingerprint
+	typed := strings.ToLower(strings.ReplaceAll(fp, "-", ""))
+	info, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: typed})
+	if err != nil || info.State != store.LinkActive || info.Fingerprint != fp || storedLink(t, p.na, id).Fingerprint != fp {
+		t.Fatalf("accept: %+v %v, want the fingerprint %s", info, err, fp)
+	}
+}
+
+// listed returns the entry of link id that the admin listing gives n, and
+// fails if the listing for sessions carries any fingerprint.
+func listed(t *testing.T, n *node, id string) LinkInfo {
+	t.Helper()
+	open, err := n.d.links(context.Background(), LinksReq{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range open {
+		if l.Fingerprint != "" {
+			t.Errorf("daemon.sock lists the fingerprint of %s", l.ID)
+		}
+	}
+	all, err := n.d.adminLinks(context.Background(), LinksReq{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range all {
+		if l.ID == id {
+			return l
+		}
+	}
+	t.Fatalf("link %s is not listed", id)
+	return LinkInfo{}
+}
+
+func TestInviterKeepsOnlyHash(t *testing.T) {
+	p := newLinkPair(t, nil)
+	inv := p.invite("to beta")
+	red := p.redeem(inv.Invite, "to alpha", false, false)
+	id := inv.ID
+	in := waitLinkState(t, p.na, id, store.LinkRedeemed)
+	fp := storedLink(t, p.nb, id).Fingerprint
+	if in.Fingerprint != xlink.FingerprintHash(fp) || red.Fingerprint != fp {
+		t.Fatalf("the inviter stores %q and the redemption answers %q, for %s", in.Fingerprint, red.Fingerprint, fp)
+	}
+	// Nothing the inviter's daemon answers gives the fingerprint away.
+	if got := listed(t, p.na, id).Fingerprint; got != "" {
+		t.Errorf("the inviter lists %q", got)
+	}
+	if got, err := p.na.d.linkFingerprint(context.Background(), id); userText(err) != `link "to beta" has no fingerprint to show` {
+		t.Errorf("the inviter's fingerprint route: %+v %v", got, err)
+	}
+	if info, err := p.na.d.scopeLink(context.Background(), id, LinkScope{Wake: true}); err != nil || info.Fingerprint != "" {
+		t.Errorf("a scope change answers %+v %v", info, err)
+	}
+	// The redeemer sees it again only through its own route.
+	if got := listed(t, p.nb, id).Fingerprint; got != "" {
+		t.Errorf("the redeemer lists %q", got)
+	}
+	if got, err := p.nb.d.linkFingerprint(context.Background(), id); err != nil || got.Fingerprint != fp {
+		t.Errorf("the redeemer's fingerprint route: %+v %v", got, err)
+	}
+	if _, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: fp, Wake: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitLinkState(t, p.nb, id, store.LinkActive)
+	for _, n := range []*node{p.na, p.nb} {
+		if got := listed(t, n, id).Fingerprint; got != fp {
+			t.Errorf("an active link lists %q, want %s", got, fp)
+		}
+	}
+}
+
+// TestPendingFingerprintHashedAtStart: an earlier release stored the
+// fingerprint itself for a link that waits for this side's acceptance.
+func TestPendingFingerprintHashedAtStart(t *testing.T) {
+	p := newLinkPair(t, nil)
+	id := p.redeemed(false, false)
+	fp := storedLink(t, p.nb, id).Fingerprint
+	l := storedLink(t, p.na, id)
+	l.Fingerprint = fp
+	if err := p.na.d.store.UpdateLink(l); err != nil {
+		t.Fatal(err)
+	}
+	p.na.restart()
+	if got := storedLink(t, p.na, id).Fingerprint; got != xlink.FingerprintHash(fp) {
+		t.Fatalf("after the start the store holds %q", got)
+	}
+	if info, err := p.na.d.acceptLink(context.Background(), id, LinkAcceptReq{Fingerprint: fp}); err != nil || info.State != store.LinkActive {
+		t.Fatalf("accept: %+v %v", info, err)
+	}
+}
+
+func TestDaemonSocketLinksCarryNoFingerprint(t *testing.T) {
+	p := newLinkPair(t, nil)
+	id := p.active(false, false)
+	sock, admin := serveNode(t, p.nb, nil)
+	for path, want := range map[string]bool{sock: false, admin: true} {
+		var list []map[string]any
+		if code, msg := call(t, path, http.MethodPost, PathLinks, LinksReq{}, &list); code != 200 || len(list) != 1 || list[0]["id"] != id {
+			t.Fatalf("links: %d %s %+v", code, msg, list)
+		}
+		if _, ok := list[0]["fingerprint"]; ok != want {
+			t.Errorf("%s: fingerprint listed %v, want %v", path, ok, want)
+		}
 	}
 }
 
@@ -779,7 +898,7 @@ func TestPeerEnd(t *testing.T) {
 		}
 		p.redeem(inv.Invite, "from "+c.label, false, false)
 		waitLinkState(t, p.na, inv.ID, store.LinkRedeemed)
-		fp := storedLink(t, p.na, inv.ID).Fingerprint
+		fp := storedLink(t, p.nb, inv.ID).Fingerprint
 		if _, err := p.na.d.acceptLink(ctx, inv.ID, LinkAcceptReq{Fingerprint: fp}); err != nil {
 			t.Fatal(err)
 		}
@@ -855,7 +974,7 @@ func TestRefusedChangeShowsPeerEnd(t *testing.T) {
 	p.redeem(inv.Invite, "from second", false, false)
 	accepted := waitLinkState(t, p.na, inv.ID, store.LinkRedeemed).ID
 	peerEnds(accepted)
-	fp := storedLink(t, p.na, accepted).Fingerprint
+	fp := storedLink(t, p.nb, accepted).Fingerprint
 	if _, err := p.na.d.acceptLink(ctx, accepted, LinkAcceptReq{Fingerprint: fp}); err != nil {
 		t.Fatal(err)
 	}
@@ -896,7 +1015,7 @@ func TestLinkExpires(t *testing.T) {
 	if _, ok, _ := p.nb.d.store.Link(late.ID); ok {
 		t.Fatal("an expired invite was stored")
 	}
-	fp := storedLink(t, p.na, listed.ID).Fingerprint
+	fp := storedLink(t, p.nb, listed.ID).Fingerprint
 	if _, err := p.na.d.acceptLink(ctx, listed.ID, LinkAcceptReq{Fingerprint: fp}); userText(err) != `link "still listed": the invite expired before it was accepted` {
 		t.Fatalf("accept past expires_at: %v", err)
 	}
@@ -1027,7 +1146,7 @@ func TestAcceptRerunOtherScope(t *testing.T) {
 		}
 		return nil
 	})
-	fp := storedLink(t, p.na, id).Fingerprint
+	fp := storedLink(t, p.nb, id).Fingerprint
 	if _, err := p.na.d.acceptLink(ctx, id, LinkAcceptReq{Fingerprint: fp}); err == nil {
 		t.Fatal("a lost acceptance reported success")
 	}
@@ -1057,7 +1176,7 @@ func TestExpiryWaitsForStateRead(t *testing.T) {
 	p.b.relay.mu.Lock()
 	p.b.relay.rawBody = map[string][]byte{api.LinkPath(id): []byte("{")}
 	p.b.relay.mu.Unlock()
-	fp := storedLink(t, p.na, id).Fingerprint
+	fp := storedLink(t, p.nb, id).Fingerprint
 	if _, err := p.na.d.acceptLink(ctx, id, LinkAcceptReq{Fingerprint: fp}); err != nil {
 		t.Fatal(err)
 	}
@@ -1100,7 +1219,7 @@ func TestExpiryAfterLostAnswer(t *testing.T) {
 			}
 			return nil
 		})
-		fp := storedLink(t, p.na, id).Fingerprint
+		fp := storedLink(t, p.nb, id).Fingerprint
 		if _, err := p.na.d.acceptLink(ctx, id, LinkAcceptReq{Fingerprint: fp}); err == nil {
 			t.Fatal("a lost answer reported success")
 		}
