@@ -183,12 +183,12 @@ func noAnswerReason(ctx context.Context, err error) string {
 }
 
 // refused reports whether the daemon answered that the withdrawal was not
-// sent or the relay refused it: a check before sending (400) or a relay
+// sent or the relay refused it: a check before sending (400, 403) or a relay
 // error code (502). Any other failure after the request left this command
 // may hide a withdrawal the relay received.
 func refused(err error) bool {
 	var de *daemonclient.Error
-	return errors.As(err, &de) && (de.Status == http.StatusBadRequest || de.Status == http.StatusBadGateway)
+	return errors.As(err, &de) && (de.Status == http.StatusBadRequest || de.Status == http.StatusForbidden || de.Status == http.StatusBadGateway)
 }
 
 // askWithdraw asks for one line on t, dropping input typed before the

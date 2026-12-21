@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,6 +99,10 @@ const (
 	textLinkLimit     = "this account already holds its 20 links; end one with falar link revoke, then ask the person who sent the invite for a new invite"
 	textRedeemedHere  = "this invite was already redeemed on this device"
 )
+
+// textFingerprintMismatch refuses an acceptance: the redemption this side
+// pinned is not the one the person on the other side made.
+const textFingerprintMismatch = "the fingerprint you typed is not this link's: someone other than the person you sent the invite to may hold the invite; do not accept the link"
 
 // redeemRefusals are the definitive refusals of a redemption, other than
 // conflict: each ends the link with its local reason, and a rerun of the
@@ -527,7 +532,9 @@ func (d *daemon) finishRedeem(ctx context.Context, l store.Link) (LinkInfo, erro
 	case cur.State == store.LinkRedeeming:
 		return LinkInfo{}, userErr(http.StatusBadGateway, "the relay did not take the redemption yet; it is sent again, or run the command again")
 	}
-	return d.linkInfo(cur), nil
+	info := d.linkInfo(cur)
+	info.Fingerprint = cur.Fingerprint
+	return info, nil
 }
 
 // redeemText is the text of a refused redemption or offer fetch.
@@ -541,8 +548,10 @@ func redeemText(code string) (string, bool) {
 }
 
 // acceptLink accepts the pinned redemption of an inviter's link, bound to
-// the fingerprint the terminal showed. The acceptance is stored before the
-// post and resent until the relay takes it; only then is the link active.
+// the fingerprint the other side read out. The store holds only its hash
+// until one matches, so nothing on this side can supply the answer. The
+// acceptance is stored before the post and resent until the relay takes it;
+// only then is the link active.
 func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (LinkInfo, error) {
 	if d.chain.Stops().Any() {
 		return LinkInfo{}, errStopped
@@ -556,8 +565,16 @@ func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (L
 	if l.Role != store.LinkInviter || l.State != store.LinkRedeemed || l.PeerSign == nil {
 		return LinkInfo{}, userErr(http.StatusConflict, "link %q is not waiting for an acceptance", l.Label)
 	}
-	if r.Fingerprint != l.Fingerprint {
-		return LinkInfo{}, userErr(http.StatusConflict, "the fingerprint differs from this link's; run falar link show LINK and compare again")
+	typed, err := xlink.ParseFingerprint(r.Fingerprint)
+	if err != nil {
+		return LinkInfo{}, userErr(http.StatusBadRequest, "invalid fingerprint")
+	}
+	pinned := l.Fingerprint
+	if !xlink.IsFingerprintHash(pinned) {
+		pinned = xlink.FingerprintHash(pinned) // an acceptance waits for the relay
+	}
+	if subtle.ConstantTimeCompare([]byte(xlink.FingerprintHash(typed)), []byte(pinned)) != 1 {
+		return LinkInfo{}, userErr(http.StatusConflict, "%s", textFingerprintMismatch)
 	}
 	if l.Pending != nil && (r.Files != l.FilesIn || r.Wake != l.Wake) {
 		return LinkInfo{}, userErr(http.StatusConflict, "an acceptance of link %q with another scope is still being sent; see falar link list", l.Label)
@@ -582,7 +599,7 @@ func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (L
 			return LinkInfo{}, err
 		}
 		l.Pending = encodeRequest(linkRequest{Step: api.LinkStepAccept, Accept: &api.LinkAccept{Accept: rec}})
-		l.FilesIn, l.Wake = r.Files, r.Wake
+		l.FilesIn, l.Wake, l.Fingerprint = r.Files, r.Wake, typed
 		if err := d.store.UpdateLink(l); err != nil {
 			return LinkInfo{}, err
 		}
@@ -1124,14 +1141,14 @@ func (d *daemon) checkRedemption(ctx context.Context, l store.Link, ls api.LinkS
 	}
 	signer := devicekey.NewSigner(sl.Seed)
 	l.PeerSign, l.PeerEnc, l.PeerKeySince, l.PeerFiles = ed25519.PublicKey(bytes.Clone(r.Sign)), ls.Redeemer.Enc, r.CreatedAt, r.Files
-	l.Fingerprint = xlink.Fingerprint(lid, signer.PublicKey(), r.Sign, xlink.Secret(sl.Secret))
+	l.Fingerprint = xlink.FingerprintHash(xlink.Fingerprint(lid, signer.PublicKey(), r.Sign, xlink.Secret(sl.Secret)))
 	l.State = store.LinkRedeemed
 	if err := d.store.UpdateLink(l); err != nil {
 		d.log.Error("cannot store a redemption", "link", l.ID, "err", err)
 		return l, false
 	}
 	d.warn(warnLinkPending, l.ID, fmt.Sprintf(
-		"link %q was redeemed: compare the fingerprint with the other side over a second channel, such as a call, then run falar link accept %q in a terminal",
+		"link %q was redeemed: ask the other side for the fingerprint their terminal showed, over a second channel such as a call, then run falar link accept %q in a terminal",
 		l.Label, l.Label))
 	return l, true
 }
@@ -1234,8 +1251,11 @@ func (d *daemon) linkInfoByID(id string) (LinkInfo, error) {
 }
 
 func (d *daemon) linkInfo(l store.Link) LinkInfo {
-	info := LinkInfo{ID: l.ID, Label: l.Label, Session: l.SessionName, Role: l.Role, State: l.State, Fingerprint: l.Fingerprint,
+	info := LinkInfo{ID: l.ID, Label: l.Label, Session: l.SessionName, Role: l.Role, State: l.State,
 		FilesIn: l.FilesIn, Wake: l.Wake, FilesOut: l.PeerFiles}
+	if l.State == store.LinkActive && !xlink.IsFingerprintHash(l.Fingerprint) {
+		info.Fingerprint = l.Fingerprint
+	}
 	if n, err := d.store.LinkUnread(l.ID); err == nil {
 		info.Unread = n
 	}
@@ -1257,9 +1277,51 @@ func (d *daemon) linkInfo(l store.Link) LinkInfo {
 	return info
 }
 
-// links lists every link of the device, or with a session the links that
-// session holds.
-func (d *daemon) links(_ context.Context, r LinksReq) ([]LinkInfo, error) {
+// links is adminLinks without fingerprints, for daemon.sock.
+func (d *daemon) links(ctx context.Context, r LinksReq) ([]LinkInfo, error) {
+	list, err := d.adminLinks(ctx, r)
+	for i := range list {
+		list[i].Fingerprint = ""
+	}
+	return list, err
+}
+
+// linkFingerprint answers the fingerprint of a link this side redeemed,
+// which its user reads out to the inviter.
+func (d *daemon) linkFingerprint(_ context.Context, ref string) (LinkFingerprint, error) {
+	l, err := d.resolveLink(ref)
+	if err != nil {
+		return LinkFingerprint{}, err
+	}
+	if l.Role != store.LinkRedeemer || l.State == store.LinkEnded || l.Fingerprint == "" {
+		return LinkFingerprint{}, userErr(http.StatusConflict, "link %q has no fingerprint to show", l.Label)
+	}
+	return LinkFingerprint{Fingerprint: l.Fingerprint}, nil
+}
+
+// hashPendingFingerprints replaces the fingerprints an earlier release
+// stored for redeemed links that wait for this side's acceptance.
+func (d *daemon) hashPendingFingerprints() error {
+	links, err := d.store.XLinks()
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		if l.Role != store.LinkInviter || l.State != store.LinkRedeemed || l.Pending != nil || l.Fingerprint == "" ||
+			xlink.IsFingerprintHash(l.Fingerprint) {
+			continue
+		}
+		l.Fingerprint = xlink.FingerprintHash(l.Fingerprint)
+		if err := d.store.UpdateLink(l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// adminLinks lists every link of the device, or with a session the links
+// that session holds. Only an active link has its fingerprint.
+func (d *daemon) adminLinks(_ context.Context, r LinksReq) ([]LinkInfo, error) {
 	if r.Session != "" {
 		if _, err := d.liveSession(r.Session); err != nil {
 			return nil, err

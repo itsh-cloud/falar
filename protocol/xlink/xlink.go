@@ -15,9 +15,11 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"falar.dev/falar/internal/canonjson"
@@ -49,9 +51,11 @@ const (
 	inviteDataSymbols  = (inviteBytes*8 + 4) / 5
 	inviteSymbols      = inviteDataSymbols + b32.ChecksumSymbols
 	fingerprintSymbols = 20
-	sealVersion        = 0x01
-	sealNonce          = 12
-	sealOverhead       = 1 + sealNonce + 16
+
+	fingerprintHashPrefix = "h:"
+	sealVersion           = 0x01
+	sealNonce             = 12
+	sealOverhead          = 1 + sealNonce + 16
 )
 
 // Roles of a link endpoint.
@@ -68,17 +72,18 @@ const (
 )
 
 var (
-	ErrMalformed      = errors.New("xlink: malformed")
-	ErrBadSignature   = errors.New("xlink: bad signature")
-	ErrDecrypt        = errors.New("xlink: decryption failed")
-	ErrInviteFormat   = errors.New("xlink: malformed invite")
-	ErrInviteChecksum = errors.New("xlink: invite checksum mismatch")
-	ErrTooLarge       = errors.New("xlink: too large")
-	ErrWrongLink      = errors.New("xlink: wrong link")
-	ErrStale          = errors.New("xlink: older than the freshness window")
-	ErrFuture         = errors.New("xlink: sent too far in the future")
-	ErrUnknownKey     = errors.New("xlink: sealed to an unknown key")
-	ErrBadMessage     = errors.New("xlink: malformed message")
+	ErrMalformed         = errors.New("xlink: malformed")
+	ErrBadSignature      = errors.New("xlink: bad signature")
+	ErrDecrypt           = errors.New("xlink: decryption failed")
+	ErrInviteFormat      = errors.New("xlink: malformed invite")
+	ErrFingerprintFormat = errors.New("xlink: malformed fingerprint")
+	ErrInviteChecksum    = errors.New("xlink: invite checksum mismatch")
+	ErrTooLarge          = errors.New("xlink: too large")
+	ErrWrongLink         = errors.New("xlink: wrong link")
+	ErrStale             = errors.New("xlink: older than the freshness window")
+	ErrFuture            = errors.New("xlink: sent too far in the future")
+	ErrUnknownKey        = errors.New("xlink: sealed to an unknown key")
+	ErrBadMessage        = errors.New("xlink: malformed message")
 )
 
 // ID names a link. Its text form is 32 lowercase hex characters.
@@ -489,3 +494,27 @@ func Fingerprint(link ID, inviter, redeemer ed25519.PublicKey, secret Secret) st
 	h := sha256.Sum256(wire.Domain(fingerprintDomain, link[:], inviter, redeemer, secret[:]))
 	return b32.Format(b32.Symbols(h[:13])[:fingerprintSymbols])
 }
+
+// ParseFingerprint reads a fingerprint as a person may type it, like a
+// recovery string, and returns it in Fingerprint's format.
+func ParseFingerprint(s string) (string, error) {
+	syms, err := b32.Parse(s, fingerprintSymbols)
+	if err != nil {
+		return "", ErrFingerprintFormat
+	}
+	return b32.Format(syms), nil
+}
+
+// FingerprintHash is "h:" and the SHA-256 of fp's canonical form in
+// lowercase hex. Its 100 random bits need no salt.
+func FingerprintHash(fp string) string {
+	if c, err := ParseFingerprint(fp); err == nil {
+		fp = c
+	}
+	h := sha256.Sum256([]byte(fp))
+	return fingerprintHashPrefix + hex.EncodeToString(h[:])
+}
+
+// IsFingerprintHash reports whether s is a FingerprintHash, which no
+// fingerprint looks like.
+func IsFingerprintHash(s string) bool { return strings.HasPrefix(s, fingerprintHashPrefix) }

@@ -260,6 +260,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	}
 	cm.beforeResend = d.reuploadKey
 	cm.onAccepted = d.requestAnnounce
+	if err := d.hashPendingFingerprints(); err != nil {
+		return nil, err
+	}
 	return d, nil
 }
 

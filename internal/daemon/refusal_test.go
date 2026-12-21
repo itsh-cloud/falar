@@ -241,10 +241,10 @@ func TestSessionProcsListsEveryMCP(t *testing.T) {
 
 // openAdminRoutes are the admin routes any caller of the user may use.
 // Each only reads what is no secret of an operation, except the shutdown,
-// which a login needs before the device is set up.
+// which a login needs before it moves the state aside.
 var openAdminRoutes = []string{
 	"GET /account", "GET /devices", "GET /links/sessions", "GET /pairings", "POST /devices/activity",
-	"POST /devices/rotations", "POST /shutdown", "POST /terminal/check",
+	"POST /devices/rotations", "POST /links", "POST /shutdown", "POST /terminal/check",
 }
 
 // TestAdminRoutesRefuse walks every admin route: below a live harness each
@@ -308,6 +308,7 @@ func TestRefusedRoutesDoNothing(t *testing.T) {
 		{links, LinkPath(id, LinkStepAccept), LinkAcceptReq{Fingerprint: fp}},
 		{links, LinkPath(id, LinkStepScope), LinkScope{Wake: true}},
 		{links, LinkPath(id, LinkStepRevoke), nil},
+		{links, LinkPath(id, LinkStepFingerprint), nil},
 		{links, PathWithdraw, api.Withdraw{}},
 		{devices, "/devices/" + tn.nodes[1].id.String() + "/revoke", nil},
 	} {
