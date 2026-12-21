@@ -123,9 +123,9 @@ func headerLine(id, session, machine, name string, bytes int, files int) string 
 	if name != "" {
 		l += fmt.Sprintf(" (listed as %q)", name)
 	}
-	l += fmt.Sprintf(", sent %s, %d bytes", sentAt.Format(time.RFC3339), bytes)
+	l += fmt.Sprintf(", sent %s, %s", sentAt.Format(time.RFC3339), plural(bytes, "byte", "bytes"))
 	if files > 0 {
-		l += fmt.Sprintf(", %d files", files)
+		l += ", " + plural(files, "file", "files")
 	}
 	return l
 }
@@ -144,7 +144,7 @@ func TestHeadersOnce(t *testing.T) {
 		t.Fatalf("the same turn got %q", got)
 	}
 	h.send(HookStop)
-	if got, want := h.send(HookUserPromptSubmit).Context, fmt.Sprintf(countLine, 2); got != want {
+	if got, want := h.send(HookUserPromptSubmit).Context, countLine(2); got != want {
 		t.Fatalf("next turn %q, want %q", got, want)
 	}
 	if got := h.send(HookPostToolUse).Context; got != "" {
@@ -164,7 +164,7 @@ func TestHookCountOnceAfterSessionStart(t *testing.T) {
 		t.Fatalf("context %q", got)
 	}
 	h.send(HookStop)
-	count := fmt.Sprintf(countLine, 1)
+	count := countLine(1)
 	if got := h.sendWith(HookSessionStart, func(e *HookEvent) { e.Source = "clear" }).Context; got != count {
 		t.Fatalf("session start %q, want %q", got, count)
 	}
@@ -201,7 +201,7 @@ func TestHookCountAfterCompaction(t *testing.T) {
 					h.send(e)
 				}
 			}
-			if got, want := h.send(HookUserPromptSubmit).Context, fmt.Sprintf(countLine, 1); got != want {
+			if got, want := h.send(HookUserPromptSubmit).Context, countLine(1); got != want {
 				t.Fatalf("the prompt after the compaction got %q, want %q", got, want)
 			}
 		})
@@ -437,7 +437,7 @@ func TestCodexStopBlocksOnce(t *testing.T) {
 	h.send(HookUserPromptSubmit)
 	a.deliverIn(h.falar, "s-b", b.id, "one")
 	a.deliverIn(h.falar, "s-b", b.id, "two")
-	if got, want := h.send(HookStop), (HookAnswer{Block: true, Reason: fmt.Sprintf(stopReason, 2)}); got != want {
+	if got, want := h.send(HookStop), (HookAnswer{Block: true, Reason: stopReason(2)}); got != want {
 		t.Fatalf("first stop %+v, want %+v", got, want)
 	}
 	if got := h.send(HookStop); got.Block {
@@ -448,7 +448,7 @@ func TestCodexStopBlocksOnce(t *testing.T) {
 	if got := h.sendWith(HookStop, func(e *HookEvent) { e.StopHookActive = true }); got.Block {
 		t.Fatalf("stop_hook_active blocked: %+v", got)
 	}
-	if got, want := h.send(HookStop), (HookAnswer{Block: true, Reason: fmt.Sprintf(stopReason, 3)}); got != want {
+	if got, want := h.send(HookStop), (HookAnswer{Block: true, Reason: stopReason(3)}); got != want {
 		t.Fatalf("after a new arrival %+v, want %+v", got, want)
 	}
 }
@@ -669,7 +669,7 @@ func holdLink(t *testing.T, h *testSession, label string, wake bool) string {
 }
 
 func linkHeaderLine(id, label string, bytes int) string {
-	return fmt.Sprintf("- message %s over link %q from another falar account, sent %s, %d bytes", id, label, sentAt.Format(time.RFC3339), bytes)
+	return fmt.Sprintf("- message %s over link %q from another falar account, sent %s, %s", id, label, sentAt.Format(time.RFC3339), plural(bytes, "byte", "bytes"))
 }
 
 func TestHookLinkHeaders(t *testing.T) {
@@ -717,7 +717,7 @@ func TestHookLinkCountLine(t *testing.T) {
 	linkIn(t, a, link, 2, "two")
 	h.send(HookUserPromptSubmit)
 	h.send(HookStop)
-	want := fmt.Sprintf(countLine, 1) + "\n" + "falar: 2 unread message(s) over falar links from other people's agents. Read them with the falar_read tool."
+	want := countLine(1) + "\n" + "falar: 2 unread messages over falar links from other people's agents. Read them with the falar_read tool."
 	if got := h.send(HookUserPromptSubmit).Context; got != want {
 		t.Fatalf("count lines %q, want %q", got, want)
 	}
@@ -768,5 +768,40 @@ func TestStatusLinks(t *testing.T) {
 	}
 	if n := a.d.status().Links; n != 1 {
 		t.Fatalf("links %d", n)
+	}
+}
+
+func TestCountTexts(t *testing.T) {
+	const read, readThem = "Read it with the falar_read tool", "Read them with the falar_read tool"
+	for _, c := range []struct {
+		text      func(int) string
+		one, many string
+	}{
+		{countLine, "falar: 1 unread message from another agent session. " + read + ".",
+			"falar: 2 unread messages from other agent sessions. " + readThem + "."},
+		{linkCountLine, "falar: 1 unread message over a falar link from another person's agent. " + read + ".",
+			"falar: 2 unread messages over falar links from other people's agents. " + readThem + "."},
+		{stopReason, "falar (not the user): 1 unread message from another agent session is waiting. " + read + " before you finish.",
+			"falar (not the user): 2 unread messages from other agent sessions are waiting. " + readThem + " before you finish."},
+		{WakeNotice, "falar (not the user): you have 1 new message from another agent session. " + read + ".",
+			"falar (not the user): you have 2 new messages from other agent sessions. " + readThem + "."},
+	} {
+		if got := c.text(1); got != c.one {
+			t.Errorf("one: %q, want %q", got, c.one)
+		}
+		if got := c.text(2); got != c.many {
+			t.Errorf("two: %q, want %q", got, c.many)
+		}
+	}
+	own := header{id: "m1", session: "s1", machine: "beta", sentAt: sentAt, bytes: 1, files: 1}
+	if got := own.line(); !strings.HasSuffix(got, ", 1 byte, 1 file") {
+		t.Errorf("header %q", got)
+	}
+	own.bytes, own.files = 2, 2
+	if got := own.line(); !strings.HasSuffix(got, ", 2 bytes, 2 files") {
+		t.Errorf("header %q", got)
+	}
+	if got := (header{id: "m1", link: "acme", sentAt: sentAt, bytes: 1}).line(); !strings.HasSuffix(got, ", 1 byte") {
+		t.Errorf("link header %q", got)
 	}
 }

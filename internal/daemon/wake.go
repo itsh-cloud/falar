@@ -27,7 +27,10 @@ const (
 // WakeNotice is the only text a wake carries, through codex queue or a
 // Claude Code inbox.
 func WakeNotice(unread int) string {
-	return fmt.Sprintf("falar (not the user): you have %d new message(s) from other agent sessions. Read them with the falar_read tool.", unread)
+	if unread == 1 {
+		return "falar (not the user): you have 1 new message from another agent session. Read it with the falar_read tool."
+	}
+	return fmt.Sprintf("falar (not the user): you have %d new messages from other agent sessions. Read them with the falar_read tool.", unread)
 }
 
 // wakeGap is the gap after the streak-th wake in a row.

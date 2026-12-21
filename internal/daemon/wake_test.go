@@ -679,7 +679,7 @@ func TestLinkNoWakeByDefault(t *testing.T) {
 	lLink := holdLink(t, loud, "loud", true)
 	loud.send(HookUserPromptSubmit)
 	linkIn(t, a, lLink, 1, "wake")
-	if got := loud.send(HookStop); !got.Block || got.Reason != fmt.Sprintf(stopReason, 1) {
+	if got := loud.send(HookStop); !got.Block || got.Reason != stopReason(1) {
 		t.Fatalf("a loud link did not block the stop: %+v", got)
 	}
 	if got := loud.send(HookStop); got.Block {

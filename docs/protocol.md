@@ -1263,11 +1263,13 @@ followed by one line per message:
 - message <id> from session <session-id> on <machine> (listed as <name>), sent <RFC 3339 UTC>, <n> bytes[, <k> files]
 ```
 
-`<machine>` is the sending device's name in the verified chain. `<name>` is the relay's session label, shown only when the cached session list maps that session to the signed sending device. Both are written as Go `strconv.Quote` writes them. Each message's header is shown at most once per session, and one injection holds at most 4,000 UTF-8 bytes of headers; past that, a last line `- and N more` stands for the rest, which later hooks show. When unread messages remain whose headers were already shown, the first hook of a later turn adds one line instead:
+`<machine>` is the sending device's name in the verified chain. `<name>` is the relay's session label, shown only when the cached session list maps that session to the signed sending device. Both are written as Go `strconv.Quote` writes them. A count of 1 reads `1 byte` and `1 file`. Each message's header is shown at most once per session, and one injection holds at most 4,000 UTF-8 bytes of headers; past that, a last line `- and N more` stands for the rest, which later hooks show. When unread messages remain whose headers were already shown, the first hook of a later turn adds one line instead:
 
 ```
-falar: N unread message(s) from other agent sessions. Read them with the falar_read tool.
+falar: N unread messages from other agent sessions. Read them with the falar_read tool.
 ```
+
+For a single message it reads `falar: 1 unread message from another agent session. Read it with the falar_read tool.`
 
 Messages over a cross-account link (section 16) the session holds get a block of their own after the own account's, which starts with:
 
@@ -1284,8 +1286,10 @@ followed by one line per message:
 `<label>` is the receiving person's own label for the link, written as Go `strconv.Quote` writes it; nothing the other side chose appears in the framing. The 4,000-byte budget covers the lines of both blocks in that order, and a block that was cut ends with `- and N more`. The count line for link messages, added after the own account's when both apply, is:
 
 ```
-falar: N unread message(s) over falar links from other people's agents. Read them with the falar_read tool.
+falar: N unread messages over falar links from other people's agents. Read them with the falar_read tool.
 ```
+
+or, for a single message, `falar: 1 unread message over a falar link from another person's agent. Read it with the falar_read tool.`
 
 A UserPromptSubmit that directly follows a SessionStart, with no other hook of the session between them, does not repeat a count line that SessionStart gave; headers not shown yet still show there.
 
@@ -1310,8 +1314,10 @@ The rules are checked when a message arrives, when a file lands or fails, at eac
 A wake posts this fixed text, which carries nothing from the messages:
 
 ```
-falar (not the user): you have N new message(s) from other agent sessions. Read them with the falar_read tool.
+falar (not the user): you have N new messages from other agent sessions. Read them with the falar_read tool.
 ```
+
+or, for a single message, `falar (not the user): you have 1 new message from another agent session. Read it with the falar_read tool.`
 
 - **Claude Code.** The session's own `falar mcp` waits in `/sessions/wake`. On a wake it connects to the socket in `CLAUDE_CODE_MESSAGING_SOCKET`, after checking that it runs as the same user, and writes two lines: `{"type":"auth","token":<token>}` with the token from `CLAUDE_CODE_MESSAGING_TOKEN`, then `{"type":"user","message":{"role":"user","content":<notice>}}`, each as Go's `json.Marshal` writes it. It then closes the connection. The token stays in that process: it is never logged, sent to the daemon or inherited by it. A failed wait is retried after 1 second, doubling up to 30 seconds.
 - **Codex.** The daemon runs `codex queue --thread=<session-id> --message <notice>`, in the data directory, with a 10-second timeout. It sets the `CODEX_HOME` the hook reported only when that is an existing directory owned by the user and not writable by others; otherwise Codex uses its default home.
@@ -1319,8 +1325,10 @@ falar (not the user): you have N new message(s) from other agent sessions. Read 
 A Codex stop blocks once while readable unread messages wait that no stop blocked for, unless `stop_hook_active` is set; as for wakes, messages of a link whose scope does not allow wakes do not count, and their headers still show at the session's next hook. Its reason is:
 
 ```
-falar (not the user): N unread message(s) from other agent sessions are waiting. Read them with the falar_read tool before you finish.
+falar (not the user): N unread messages from other agent sessions are waiting. Read them with the falar_read tool before you finish.
 ```
+
+or, for a single message, `falar (not the user): 1 unread message from another agent session is waiting. Read it with the falar_read tool before you finish.`
 
 ### 15.6 Daemon environment
 
