@@ -30,6 +30,9 @@ var ErrNoDaemon = errors.New("the falar daemon is not running and did not start;
 // user, or one whose user cannot be told. Such a socket is never used.
 var ErrOtherUser = errors.New("the falar daemon socket is not served by this user")
 
+// ErrOldDaemon means the running daemon does not know the route.
+var ErrOldDaemon = errors.New("the running falar daemon is older than this command; restart it by running falar setup again")
+
 // Error is a failed request; Text is the daemon's client-side text.
 type Error struct {
 	Status int
@@ -44,30 +47,44 @@ var startWait = 5 * time.Second
 // startDaemon starts the daemon in the background. Tests replace it.
 var startDaemon = startDetached
 
-// executable locates the falar binary startDetached runs. Tests replace it.
+// executable locates the falar binary to run. Tests replace it.
 var executable = os.Executable
 
-// startDetached runs "falar daemon" from this executable in a session of
-// its own, so it outlives the caller. It gets only daemon.AllowedEnv of the
-// caller's environment: a harness's own secrets must not outlive it.
+// startDetached runs "falar daemon --spawn", which starts the daemon and
+// exits, so the daemon is never a child of the caller.
 func startDetached() error {
-	exe, err := executable()
+	cmd, err := falarCommand("daemon", "--spawn")
 	if err != nil {
 		return err
 	}
-	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	return cmd.Run()
+}
+
+// SpawnDaemon starts "falar daemon" in a session of its own and returns
+// without waiting for it.
+func SpawnDaemon() error {
+	cmd, err := falarCommand("daemon")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = null.Close() }()
-	cmd := exec.Command(exe, "daemon")
-	cmd.Env = daemon.AllowedEnv(os.Environ())
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	return cmd.Process.Release()
+}
+
+// falarCommand is this executable with args, without input or output. It
+// gets only daemon.AllowedEnv of the caller's environment: a harness's own
+// secrets must not outlive it.
+func falarCommand(args ...string) (*exec.Cmd, error) {
+	exe, err := executable()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(exe, args...) // nil streams are the null device
+	cmd.Env = daemon.AllowedEnv(os.Environ())
+	return cmd, nil
 }
 
 // Client is a connection to one of the daemon's sockets.
@@ -193,6 +210,9 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if resp.StatusCode != http.StatusOK {
 		var e daemon.ErrorBody
 		if err := api.Decode(resp.Body, daemon.MaxLocalSmall, &e); err != nil || e.Error == "" {
+			if resp.StatusCode == http.StatusNotFound {
+				return ErrOldDaemon
+			}
 			return &Error{Status: resp.StatusCode, Text: fmt.Sprintf("the falar daemon answered %d", resp.StatusCode)}
 		}
 		return &Error{Status: resp.StatusCode, Text: e.Error}
@@ -305,6 +325,12 @@ func (c *Client) Activity(ctx context.Context, r daemon.ActivityReq) (daemon.Act
 // Links lists the links of this device, or those r.Session holds.
 func (c *Client) Links(ctx context.Context, r daemon.LinksReq) ([]daemon.LinkInfo, error) {
 	return call[[]daemon.LinkInfo](ctx, c, http.MethodPost, daemon.PathLinks, r)
+}
+
+// TerminalCheck asks the admin socket whether this process may confirm on
+// its terminal; the daemon refuses one an agent may be running.
+func (c *Client) TerminalCheck(ctx context.Context) error {
+	return c.do(ctx, http.MethodPost, daemon.PathTerminalCheck, nil, nil)
 }
 
 // LinkSessions lists the live sessions with their directories on the

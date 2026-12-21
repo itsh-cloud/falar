@@ -1,0 +1,122 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"falar.dev/falar/internal/proctab"
+)
+
+// TextRefused answers a terminal command an agent may be running. It says
+// what falar wants, not what gave the command away.
+const TextRefused = "only your user confirms this, in a terminal of their own; do not try another way"
+
+// PathTerminalCheck is the admin.sock route a command calls before it asks
+// for a confirmation on its terminal.
+const PathTerminalCheck = "/terminal/check"
+
+// maxAncestry bounds the walk up from a terminal command. A longer chain
+// is refused.
+const maxAncestry = 256
+
+// sessionProc is a process of a live session: its harness, or a falar mcp
+// that registered for it.
+type sessionProc struct {
+	PID     int
+	Start   int64
+	Harness bool
+}
+
+// refuses reports whether chain, a terminal command's process and its
+// ancestors, may be an agent's shell: a process of it belongs to a live
+// session or has a harness's name, or the command shares its terminal with
+// a live session's harness. What cannot be read refuses too.
+func refuses(chain []proctab.Proc, procs []sessionProc, read func(int) (proctab.Proc, error)) bool {
+	if len(chain) == 0 || chain[0].TTY == 0 {
+		return true
+	}
+	if last := chain[len(chain)-1]; last.PID != 1 && last.PPID > 1 {
+		return true // the walk did not reach the top
+	}
+	for _, p := range chain {
+		if proctab.HarnessName(p.Name) != "" {
+			return true
+		}
+		if sharedParent(p) {
+			continue
+		}
+		for _, s := range procs {
+			if s.PID == p.PID && (s.Start == 0 || s.Start == p.Start) {
+				return true
+			}
+		}
+	}
+	for _, s := range procs {
+		if !s.Harness || s.PID <= 1 {
+			continue
+		}
+		p, err := read(s.PID)
+		if errors.Is(err, proctab.ErrGone) {
+			continue
+		}
+		if err != nil {
+			return true
+		}
+		if (s.Start == 0 || s.Start == p.Start) && !sharedParent(p) && p.TTY == chain[0].TTY {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedParent reports whether p is PID 1 or the user's service manager.
+// An orphaned falar mcp records one of them as its harness, and every
+// terminal of the user runs below them.
+func sharedParent(p proctab.Proc) bool {
+	return p.PID == 1 || p.Name == "systemd" && p.PPID == 1
+}
+
+// terminalCheck refuses the calling terminal command when an agent may be
+// running it.
+func (sv *server) terminalCheck(ctx context.Context) error {
+	refused := userErr(http.StatusForbidden, "%s", TextRefused)
+	peer, ok := peerFrom(ctx)
+	if !ok {
+		return refused
+	}
+	var procs []sessionProc
+	if d := sv.core.Load(); d != nil {
+		var err error
+		if procs, err = d.sessionProcs(); err != nil {
+			return err
+		}
+	}
+	if refuses(proctab.Ancestors(sv.procs, peer.PID, maxAncestry), procs, sv.procs) {
+		return refused
+	}
+	return nil
+}
+
+// sessionProcs lists the processes of the live sessions.
+func (d *daemon) sessionProcs() ([]sessionProc, error) {
+	d.sessMu.Lock()
+	defer d.sessMu.Unlock()
+	live, err := d.store.ListSessions()
+	if err != nil {
+		return nil, err
+	}
+	var out []sessionProc
+	for _, s := range live {
+		if s.HarnessPID != 0 {
+			out = append(out, sessionProc{PID: s.HarnessPID, Start: s.HarnessStart, Harness: true})
+		}
+		if s.MCPPID != 0 {
+			out = append(out, sessionProc{PID: s.MCPPID, Start: s.MCPStart})
+		}
+		for pid, start := range d.mcpPIDs[s.ID] {
+			out = append(out, sessionProc{PID: pid, Start: start})
+		}
+	}
+	return out, nil
+}

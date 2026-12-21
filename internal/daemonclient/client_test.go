@@ -147,6 +147,75 @@ func TestDaemonStartEnv(t *testing.T) {
 	}
 }
 
+// TestOldDaemon: a route the daemon does not serve is told apart from a
+// 404 it answers itself.
+func TestOldDaemon(t *testing.T) {
+	d := paths.Dirs{Runtime: t.TempDir()}
+	ln, err := net.Listen("unix", d.AdminSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+daemon.PathAccount, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no such account"}`))
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	c, err := Dial(d, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.TerminalCheck(context.Background()); !errors.Is(err, ErrOldDaemon) {
+		t.Fatalf("a missing route: %v", err)
+	}
+	if _, err := c.Account(context.Background()); errors.Is(err, ErrOldDaemon) || err == nil || err.Error() != "no such account" {
+		t.Fatalf("an answered 404: %v", err)
+	}
+}
+
+func TestStartDetachedRunsSpawn(t *testing.T) {
+	dir := t.TempDir()
+	script, done := filepath.Join(dir, "falar"), filepath.Join(dir, "done")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n[ \"$*\" = 'daemon --spawn' ] || exit 1\nsleep 0.2\n: > '"+done+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable = func() (string, error) { return script, nil }
+	t.Cleanup(func() { executable = os.Executable })
+	if err := startDetached(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(done); err != nil {
+		t.Fatalf("returned before the spawning process ended: %v", err)
+	}
+}
+
+func TestSpawnDaemonDetaches(t *testing.T) {
+	dir := t.TempDir()
+	script, out := filepath.Join(dir, "falar"), filepath.Join(dir, "out")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$* $$ $(ps -o pgid= -p $$)\" > '"+out+".tmp'\nmv '"+out+".tmp' '"+out+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable = func() (string, error) { return script, nil }
+	t.Cleanup(func() { executable = os.Executable })
+	if err := SpawnDaemon(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for range 100 {
+		if b, err := os.ReadFile(out); err == nil {
+			got = strings.Fields(string(b))
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// The process group is the script's own: it leads a new session.
+	if len(got) != 3 || got[0] != "daemon" || got[2] != got[1] {
+		t.Fatalf("the daemon ran as %q", got)
+	}
+}
+
 func TestDialRefusesOtherUID(t *testing.T) {
 	d := paths.Dirs{Runtime: t.TempDir()}
 	serveFake(t, d.DaemonSocket())

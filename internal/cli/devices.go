@@ -346,7 +346,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 // revocation. The ID is shown at the length that tells it apart in the
 // account, so a look-alike name cannot pass for another device.
 func (c *CLI) revoke(ctx context.Context, arg string) error {
-	term, err := c.terminal()
+	term, err := c.userTerminal(ctx)
 	if err != nil {
 		return err
 	}

@@ -124,6 +124,30 @@ func (c *CLI) terminal() (terminal, error) {
 	return styledTerm{terminal: t, st: detectStyles(w, c.Getenv)}, nil
 }
 
+// userTerminal opens the controlling terminal for a confirmation only the
+// user may give, and refuses when an agent may be running the command.
+func (c *CLI) userTerminal(ctx context.Context) (terminal, error) {
+	term, err := c.terminal()
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkTerminal(ctx); err != nil {
+		_ = term.Close()
+		return nil, err
+	}
+	return term, nil
+}
+
+// checkTerminal asks the daemon, which knows the live sessions, whether
+// this process may confirm on its terminal. No answer refuses.
+func (c *CLI) checkTerminal(ctx context.Context) error {
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	return a.TerminalCheck(ctx)
+}
+
 // confirmOn asks question on t and reports whether the answer is y.
 func confirmOn(ctx context.Context, t terminal, question string) (bool, error) {
 	t.Printf("%s [y/N] ", termStyles(t).ask(question))

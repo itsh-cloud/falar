@@ -243,12 +243,13 @@ func askScope(ctx context.Context, t terminal) (files, wake bool, err error) {
 
 // The link steps below are confirmed on the controlling terminal, and
 // the terminal is opened before anything else runs, so a caller without
-// one reaches neither socket.
+// one reaches neither socket. The daemon is then asked whether an agent may
+// be running the command, before the link or the session is looked up.
 
 // linkInvite asks for the label and the confirmation before the daemon
 // creates anything, so a command that stops early leaves nothing behind.
 func (c *CLI) linkInvite(ctx context.Context, session string) error {
-	term, err := c.terminal()
+	term, err := c.userTerminal(ctx)
 	if err != nil {
 		return err
 	}
@@ -277,7 +278,7 @@ func (c *CLI) linkInvite(ctx context.Context, session string) error {
 }
 
 func (c *CLI) linkRedeem(ctx context.Context, session string) error {
-	term, err := c.terminal()
+	term, err := c.userTerminal(ctx)
 	if err != nil {
 		return err
 	}
@@ -317,7 +318,7 @@ func (c *CLI) linkRedeem(ctx context.Context, session string) error {
 // linkAccept sends the fingerprint it showed, so the daemon refuses the
 // acceptance when its pinned redemption gives another one.
 func (c *CLI) linkAccept(ctx context.Context, arg string) error {
-	term, err := c.terminal()
+	term, err := c.userTerminal(ctx)
 	if err != nil {
 		return err
 	}
@@ -362,7 +363,7 @@ func (c *CLI) linkScope(ctx context.Context, p parsed) error {
 		return usagef("link scope takes at least one of --files on|off and --wake on|off")
 	}
 	arg := p.pos[0]
-	term, err := c.terminal()
+	term, err := c.userTerminal(ctx)
 	if err != nil {
 		return err
 	}
@@ -394,7 +395,7 @@ func (c *CLI) linkScope(ctx context.Context, p parsed) error {
 }
 
 func (c *CLI) linkRevoke(ctx context.Context, arg string) error {
-	term, err := c.terminal()
+	term, err := c.userTerminal(ctx)
 	if err != nil {
 		return err
 	}

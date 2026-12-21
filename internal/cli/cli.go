@@ -57,6 +57,7 @@ type adminAPI interface {
 	LinkRevoke(context.Context, string) (daemon.LinkInfo, error)
 	Account(context.Context) (api.Account, error)
 	Withdraw(context.Context, api.Withdraw) (api.Withdrawn, error)
+	TerminalCheck(context.Context) error
 }
 
 // daemonAPI is the part of the daemon socket the CLI uses.
@@ -75,6 +76,8 @@ type CLI struct {
 	HTTP        *http.Client
 	Hostname    func() (string, error)
 	StartDaemon func() error
+	// SpawnDaemon starts the daemon as a process of its own.
+	SpawnDaemon func() error
 	Admin       func() (adminAPI, error)
 	Daemon      func() (daemonAPI, error)
 	// Terminal opens the controlling terminal.
@@ -144,6 +147,7 @@ func Main() int {
 			_, err := daemonclient.Dial(dirs, false)
 			return err
 		},
+		SpawnDaemon:    daemonclient.SpawnDaemon,
 		Admin:          func() (adminAPI, error) { return daemonclient.Dial(dirs, true) },
 		Daemon:         func() (daemonAPI, error) { return daemonclient.Dial(dirs, false) },
 		Terminal:       openTTY,
