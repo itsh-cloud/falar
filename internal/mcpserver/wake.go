@@ -94,7 +94,7 @@ func postNotice(socket, token, notice string) error {
 		return err
 	}
 	defer func() { _ = c.Close() }()
-	if uid, err := daemon.PeerUID(c); err != nil || uid != os.Getuid() {
+	if peer, err := daemon.PeerCred(c); err != nil || peer.UID != os.Getuid() {
 		return errors.New("mcpserver: the inbox socket is not served by this user")
 	}
 	if err := c.SetDeadline(time.Now().Add(postTimeout)); err != nil {

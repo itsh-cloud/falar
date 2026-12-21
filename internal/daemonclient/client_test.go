@@ -159,8 +159,8 @@ func TestDialRefusesOtherUID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	peerUID = func(net.Conn) (int, error) { return os.Getuid() + 1, nil }
-	t.Cleanup(func() { peerUID = daemon.PeerUID })
+	peerCred = func(net.Conn) (daemon.Cred, error) { return daemon.Cred{UID: os.Getuid() + 1, PID: os.Getpid()}, nil }
+	t.Cleanup(func() { peerCred = daemon.PeerCred })
 	for name, dial := range map[string]func() (*Client, error){
 		"Dial":        func() (*Client, error) { return Dial(d, false) },
 		"Dial admin":  func() (*Client, error) { return Dial(d, true) },

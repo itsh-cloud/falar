@@ -349,4 +349,9 @@ CREATE INDEX inbox_link ON inbox (link_id, row) WHERE link_id != '';
 ALTER TABLE signed ADD COLUMN link_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE file_sends ADD COLUMN link_id TEXT NOT NULL DEFAULT '';
 `,
+	`
+ALTER TABLE sessions ADD COLUMN harness_start INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN mcp_pid INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN mcp_start INTEGER NOT NULL DEFAULT 0;
+`,
 }

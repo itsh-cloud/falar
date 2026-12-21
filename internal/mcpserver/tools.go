@@ -77,7 +77,7 @@ func (t *tools) bind(ctx context.Context, req *mcp.CallToolRequest) error {
 	}
 	// A call without a session comes from a client that only looks like
 	// Codex, so the session ends with this process.
-	r := daemon.Register{HarnessPID: os.Getpid(), Harness: api.HarnessOther, Workdir: t.workdir}
+	r := daemon.Register{SelfBound: true, Harness: api.HarnessOther, Workdir: t.workdir}
 	if named {
 		r = daemon.Register{HarnessPID: t.ppid, Harness: api.HarnessCodex, Workdir: t.workdir, HarnessSessionID: id, MCPPID: os.Getpid()}
 	}

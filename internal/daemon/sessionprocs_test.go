@@ -1,0 +1,219 @@
+package daemon
+
+import (
+	"net/http"
+	"os"
+	"sync/atomic"
+	"testing"
+
+	"falar.dev/falar/internal/proctab"
+	"falar.dev/falar/protocol/api"
+)
+
+// procTable reads processes from ps; any other PID is gone.
+func procTable(ps ...proctab.Proc) func(int) (proctab.Proc, error) {
+	return func(pid int) (proctab.Proc, error) {
+		for _, p := range ps {
+			if p.PID == pid {
+				return p, nil
+			}
+		}
+		return proctab.Proc{}, proctab.ErrGone
+	}
+}
+
+// withProcs runs a net's daemons on the process table ps.
+func withProcs(ps ...proctab.Proc) func(*config) {
+	return func(c *config) { c.procs = procTable(ps...) }
+}
+
+func (n *node) registerOver(sock string, r Register) LocalSession {
+	n.t.Helper()
+	if r.Workdir == "" {
+		r.Workdir = "/home/x/proj"
+	}
+	var ls LocalSession
+	if code, msg := call(n.t, sock, http.MethodPost, "/sessions/register", r, &ls); code != 200 {
+		n.t.Fatalf("register: %d %s", code, msg)
+	}
+	return ls
+}
+
+func TestPeerCredOverSocket(t *testing.T) {
+	sv := newServer(nil)
+	ln, err := sv.listen(t.TempDir() + "/s.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	accepted := make(chan Cred, 1)
+	go func() {
+		c, err := uidListener{Listener: ln, sv: sv}.Accept()
+		if err != nil {
+			accepted <- Cred{}
+			return
+		}
+		accepted <- c.(peerConn).peer
+		_ = c.Close()
+	}()
+	resp, err := socketClient(ln.Addr().String()).Get("http://falar/")
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if got, want := <-accepted, (Cred{UID: os.Getuid(), PID: os.Getpid()}); got != want {
+		t.Fatalf("peer %+v, want %+v", got, want)
+	}
+}
+
+func TestRegisterTakesKernelPIDs(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	sock, _ := serveNode(t, n, nil)
+	s := n.stored(n.registerOver(sock, Register{HarnessPID: 4242, MCPPID: 4343, Harness: "other"}).ID)
+	self, err := proctab.Read(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := proctab.Read(os.Getppid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.HarnessPID != parent.PID || s.HarnessStart != parent.Start || s.MCPPID != self.PID || s.MCPStart != self.Start || s.HarnessStart == 0 {
+		t.Fatalf("stored %+v, want harness %+v and falar mcp %+v", s, parent, self)
+	}
+}
+
+func TestRegisterSelfBound(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	sock, _ := serveNode(t, n, nil)
+	s := n.stored(n.registerOver(sock, Register{SelfBound: true, Harness: "other"}).ID)
+	if s.HarnessPID != os.Getpid() || s.MCPPID != os.Getpid() || s.HarnessStart == 0 || s.HarnessStart != s.MCPStart {
+		t.Fatalf("stored %+v, want both processes to be %d", s, os.Getpid())
+	}
+}
+
+func TestRegisterRefusesUnreadableProcess(t *testing.T) {
+	for name, ps := range map[string][]proctab.Proc{
+		"caller": nil,
+		"parent": {{PID: os.Getpid(), PPID: 900, Name: "falar", Start: 1}},
+	} {
+		n := newNetWith(t, withProcs(ps...), "alpha").nodes[0]
+		sock, _ := serveNode(t, n, nil)
+		r := Register{HarnessPID: 900, Harness: "other", Workdir: "/w"}
+		if code, msg := call(t, sock, http.MethodPost, "/sessions/register", r, nil); code != http.StatusBadRequest || msg != "invalid harness process ID" {
+			t.Errorf("unreadable %s: %d %s", name, code, msg)
+		}
+	}
+}
+
+func TestHookTakesKernelHarness(t *testing.T) {
+	n := newNetWith(t, withProcs(proctab.Proc{PID: os.Getpid(), PPID: 900, Name: "sh"}, proctab.Proc{PID: 900, PPID: 800, Name: "zsh"},
+		proctab.Proc{PID: 800, PPID: 1, Name: "claude", Start: 5}), "alpha").nodes[0]
+	sock, _ := serveNode(t, n, nil)
+	e := claudeStart(4242, "c-k", "startup")
+	e.Workdir = "/home/x/proj"
+	if code, msg := call(t, sock, http.MethodPost, PathHookEvent, e, nil); code != 200 {
+		t.Fatalf("hook: %d %s", code, msg)
+	}
+	s, ok, err := n.d.store.SessionByPID(800)
+	if err != nil || !ok || s.HarnessStart != 5 || n.livePID(4242) != 0 {
+		t.Fatalf("session of 800: %+v %v %v", s, ok, err)
+	}
+}
+
+func TestHookWithoutHarnessTakesParent(t *testing.T) {
+	n := newNetWith(t, withProcs(proctab.Proc{PID: os.Getpid(), PPID: 900, Name: "sh"}, proctab.Proc{PID: 900, PPID: 800, Name: "zsh", Start: 4},
+		proctab.Proc{PID: 800, PPID: 1, Name: "node", Start: 5}), "alpha").nodes[0]
+	if pid, start := n.d.hookHarness(os.Getpid()); pid != 900 || start != 4 {
+		t.Fatalf("harness %d started %d, want the parent 900 started 4", pid, start)
+	}
+	if pid, _ := n.d.hookHarness(77); pid != 0 {
+		t.Fatalf("an unreadable hook process gave harness %d", pid)
+	}
+}
+
+func TestSessionEndsWhenStartDiffers(t *testing.T) {
+	n := newNetWith(t, withProcs(proctab.Proc{PID: 77, Start: 200}), "alpha").nodes[0]
+	reused := n.mustRegister(Register{HarnessPID: 77, HarnessStart: 100, Harness: "other"})
+	n.d.checkSessions(bg)
+	if s := n.stored(reused.ID); s.EndedAt.IsZero() || s.Status != api.StatusOffline {
+		t.Fatalf("a session whose PID was reused is live: %+v", s)
+	}
+	same := n.mustRegister(Register{HarnessPID: 77, HarnessStart: 200, Harness: "other"})
+	n.d.checkSessions(bg)
+	if s := n.stored(same.ID); !s.EndedAt.IsZero() {
+		t.Fatalf("a session with the right start time ended: %+v", s)
+	}
+}
+
+func TestAliveWithoutStart(t *testing.T) {
+	n := newNetWith(t, withProcs(proctab.Proc{PID: 77, Start: 200}), "alpha").nodes[0]
+	ls := n.mustRegister(Register{HarnessPID: 77, Harness: "other"})
+	n.d.checkSessions(bg)
+	if s := n.stored(ls.ID); s.HarnessStart != 0 || !s.EndedAt.IsZero() {
+		t.Fatalf("a session without a start time: %+v, want it live", s)
+	}
+	// The next register or hook of the process fills the start time in.
+	if again := n.mustRegister(Register{HarnessPID: 77, HarnessStart: 200, Harness: "other"}); again.ID != ls.ID || n.stored(ls.ID).HarnessStart != 200 {
+		t.Fatalf("registered again as %+v: %+v", again, n.stored(ls.ID))
+	}
+}
+
+func TestRegisterEndsReusedPID(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	old := n.mustRegister(Register{HarnessPID: 800, HarnessStart: 5, Harness: "other"})
+	fresh := n.mustRegister(Register{HarnessPID: 800, HarnessStart: 6, Harness: "other"})
+	if fresh.ID == old.ID || n.stored(old.ID).EndedAt.IsZero() || n.stored(fresh.ID).HarnessStart != 6 {
+		t.Fatalf("old %+v, new %+v", n.stored(old.ID), n.stored(fresh.ID))
+	}
+	eventually(t, "the end reaching the relay", func() bool {
+		list, err := n.d.relay.Sessions(bg)
+		for _, s := range list {
+			if s.ID == old.ID {
+				return s.Status == api.StatusOffline
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return false
+	})
+}
+
+func TestHookEndsReusedPID(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	first := claudeStart(800, "c-1", "startup")
+	first.HarnessStart = 5
+	old := n.hook(first)
+	second := claudeStart(800, "c-2", "startup")
+	second.HarnessStart = 6
+	fresh := n.hook(second)
+	if fresh.ID == old.ID || n.stored(old.ID).EndedAt.IsZero() || n.stored(fresh.ID).HarnessStart != 6 {
+		t.Fatalf("old %+v, new %+v", n.stored(old.ID), n.stored(fresh.ID))
+	}
+}
+
+func TestCodexLivenessOverSocket(t *testing.T) {
+	var start atomic.Int64
+	start.Store(9)
+	n := newNetWith(t, func(c *config) {
+		c.procs = func(pid int) (proctab.Proc, error) {
+			return procTable(proctab.Proc{PID: os.Getpid(), PPID: 900, Name: "falar", Start: start.Load()},
+				proctab.Proc{PID: 900, PPID: 1, Name: "codex", Start: 3})(pid)
+		}
+	}, "alpha").nodes[0]
+	sock, _ := serveNode(t, n, nil)
+	ls := n.registerOver(sock, Register{HarnessPID: 1, Harness: api.HarnessCodex, HarnessSessionID: thread1, MCPPID: 2})
+	s := n.stored(ls.ID)
+	if s.HarnessPID != os.Getpid() || s.HarnessStart != 9 || s.MCPPID != os.Getpid() || s.MCPStart != 9 {
+		t.Fatalf("stored %+v, want both processes to be %d started 9", s, os.Getpid())
+	}
+	n.d.checkSessions(bg)
+	if s := n.stored(ls.ID); !s.EndedAt.IsZero() {
+		t.Fatalf("ended while its falar mcp lives: %+v", s)
+	}
+	start.Store(10)
+	n.d.checkSessions(bg)
+	if s := n.stored(ls.ID); s.EndedAt.IsZero() {
+		t.Fatalf("live after its falar mcp's PID was reused: %+v", s)
+	}
+}

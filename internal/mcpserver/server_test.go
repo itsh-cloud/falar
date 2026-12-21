@@ -438,12 +438,12 @@ func TestCodexBindsOnFirstCall(t *testing.T) {
 	}
 }
 
-func TestCodexNoSessionID(t *testing.T) {
+func TestCodexCallWithoutSessionRegistersSelfBound(t *testing.T) {
 	f, cs := codexServer(t)
 	if res := callMeta(t, cs, "falar_sessions", nil, nil); res.IsError {
 		t.Fatalf("error %+v", res.Content)
 	}
-	if regs := f.registers(); len(regs) != 1 || regs[0] != (daemon.Register{HarnessPID: os.Getpid(), Harness: api.HarnessOther, Workdir: "/w/api"}) {
+	if regs := f.registers(); len(regs) != 1 || regs[0] != (daemon.Register{SelfBound: true, Harness: api.HarnessOther, Workdir: "/w/api"}) {
 		t.Fatalf("registers %+v", regs)
 	}
 }

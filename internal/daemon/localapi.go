@@ -92,23 +92,30 @@ const (
 	PathSessionsWake = "/sessions/wake"
 )
 
-// Register is daemon POST /sessions/register. MCPPID is the registering
-// falar mcp process, which ends a Codex session once it exits.
+// Register is daemon POST /sessions/register. The daemon takes the
+// processes from the connection: the registering falar mcp is the caller
+// and the harness its parent, or the caller itself with SelfBound.
+// HarnessPID and MCPPID of the body are only read by earlier releases.
 type Register struct {
 	HarnessPID       int    `json:"harness_pid"`
 	Harness          string `json:"harness"`
 	Workdir          string `json:"workdir"`
 	HarnessSessionID string `json:"harness_session_id,omitempty"`
 	MCPPID           int    `json:"mcp_pid,omitempty"`
+	SelfBound        bool   `json:"self_bound,omitempty"`
+	HarnessStart     int64  `json:"-"`
+	MCPStart         int64  `json:"-"`
 }
 
 // HookEvent is daemon POST /hooks/event: one harness hook, as falar hook
-// passes it on. Event is one of the Hook values.
+// passes it on. Event is one of the Hook values. The daemon replaces
+// HarnessPID by the harness it finds above the calling process.
 type HookEvent struct {
 	Event            string `json:"event"`
 	Harness          string `json:"harness"`
 	HarnessSessionID string `json:"harness_session_id"`
 	HarnessPID       int    `json:"harness_pid"`
+	HarnessStart     int64  `json:"-"`
 	Workdir          string `json:"workdir"`
 	Source           string `json:"source,omitempty"`
 	Reason           string `json:"reason,omitempty"`
@@ -503,16 +510,16 @@ type ErrorBody struct {
 // server serves the daemon and admin sockets. core is nil until the device
 // is set up; until then only /status answers.
 type server struct {
-	uid     int
-	peerUID func(net.Conn) (int, error)
-	log     *slog.Logger
-	core    atomic.Pointer[daemon]
+	uid      int
+	peerCred func(net.Conn) (Cred, error)
+	log      *slog.Logger
+	core     atomic.Pointer[daemon]
 	// shutdown ends the daemon process; nil where nothing may end it.
 	shutdown func()
 }
 
 func newServer(log *slog.Logger) *server {
-	return &server{uid: os.Getuid(), peerUID: PeerUID, log: log}
+	return &server{uid: os.Getuid(), peerCred: PeerCred, log: log}
 }
 
 // listen opens a unix socket at path with mode 0600. Callers hold the
@@ -532,6 +539,25 @@ func (sv *server) listen(path string) (net.Listener, error) {
 	return ln, nil
 }
 
+// Cred is the process on the other end of a unix socket, as the kernel
+// reports it. PID is 0 when the kernel does not tell it.
+type Cred struct{ UID, PID int }
+
+// peerConn is an accepted connection with the process that opened it.
+type peerConn struct {
+	net.Conn
+	peer Cred
+}
+
+type peerKey struct{}
+
+// peerFrom returns the process that opened the connection a request came
+// over.
+func peerFrom(ctx context.Context) (Cred, bool) {
+	c, ok := ctx.Value(peerKey{}).(Cred)
+	return c, ok && c.PID > 0
+}
+
 // uidListener accepts only connections from the daemon's own user.
 type uidListener struct {
 	net.Listener
@@ -544,18 +570,24 @@ func (l uidListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		uid, err := l.sv.peerUID(c)
-		if err == nil && uid == l.sv.uid {
-			return c, nil
+		peer, err := l.sv.peerCred(c)
+		if err == nil && peer.UID == l.sv.uid {
+			return peerConn{c, peer}, nil
 		}
-		l.sv.log.Warn("refused a local connection from another user", "uid", uid, "err", err)
+		l.sv.log.Warn("refused a local connection from another user", "uid", peer.UID, "err", err)
 		_ = c.Close()
 	}
 }
 
 // serve answers on ln until ctx ends.
 func (sv *server) serve(ctx context.Context, ln net.Listener, admin bool) error {
-	srv := &http.Server{Handler: sv.handler(admin), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(sv.log.Handler(), slog.LevelWarn)}
+	srv := &http.Server{Handler: sv.handler(admin), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(sv.log.Handler(), slog.LevelWarn),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if pc, ok := c.(peerConn); ok {
+				return context.WithValue(ctx, peerKey{}, pc.peer)
+			}
+			return ctx
+		}}
 	go func() {
 		<-ctx.Done()
 		_ = srv.Close()
@@ -626,8 +658,8 @@ func (sv *server) handler(admin bool) http.Handler {
 		}
 		writeLocal(w, http.StatusOK, st)
 	})
-	mux.HandleFunc("POST /sessions/register", route(sv, (*daemon).register))
-	mux.HandleFunc("POST "+PathHookEvent, route(sv, (*daemon).hookEvent))
+	mux.HandleFunc("POST /sessions/register", routePeer(sv, (*daemon).registerPeer))
+	mux.HandleFunc("POST "+PathHookEvent, routePeer(sv, (*daemon).hookPeer))
 	mux.HandleFunc("POST "+PathSessionsWake, route(sv, (*daemon).wakeWait))
 	mux.HandleFunc("GET /peers", func(w http.ResponseWriter, r *http.Request) {
 		seen := r.URL.Query().Get("last_seen") == "1"
@@ -674,6 +706,18 @@ func route[Req, Res any](sv *server, fn func(*daemon, context.Context, Req) (Res
 		res, err := fn(d, r.Context(), req)
 		sv.answer(w, res, err)
 	}
+}
+
+// routePeer is route for a request whose caller matters.
+func routePeer[Req, Res any](sv *server, fn func(*daemon, context.Context, Cred, Req) (Res, error)) http.HandlerFunc {
+	return route(sv, func(d *daemon, ctx context.Context, req Req) (Res, error) {
+		peer, ok := peerFrom(ctx)
+		if !ok {
+			var none Res
+			return none, errors.New("daemon: a local connection without a process")
+		}
+		return fn(d, ctx, peer, req)
+	})
 }
 
 func routeID[Res any](sv *server, fn func(*daemon, context.Context, string) (Res, error)) http.HandlerFunc {

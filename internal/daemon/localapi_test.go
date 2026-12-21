@@ -32,12 +32,12 @@ func socketClient(path string) *http.Client {
 }
 
 // serveNode serves n's daemon on two sockets in a fresh directory.
-func serveNode(t *testing.T, n *node, peer func(net.Conn) (int, error)) (daemonSock, adminSock string) {
+func serveNode(t *testing.T, n *node, peer func(net.Conn) (Cred, error)) (daemonSock, adminSock string) {
 	t.Helper()
 	dir := t.TempDir()
 	sv := newServer(slog.New(slog.NewTextHandler(n.log, nil)))
 	if peer != nil {
-		sv.peerUID = peer
+		sv.peerCred = peer
 	}
 	sv.core.Store(n.d)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -208,14 +208,14 @@ func TestSocketsRefuseOtherUID(t *testing.T) {
 	if code, msg := call(t, sock, http.MethodGet, "/status", nil, &Status{}); code != 200 {
 		t.Fatalf("own uid refused: %d %s", code, msg)
 	}
-	other := func(net.Conn) (int, error) { return os.Getuid() + 1, nil }
+	other := func(net.Conn) (Cred, error) { return Cred{UID: os.Getuid() + 1, PID: os.Getpid()}, nil }
 	sock, admin := serveNode(t, a, other)
 	for _, s := range []string{sock, admin} {
 		if code, _ := call(t, s, http.MethodGet, "/status", nil, nil); code != 0 {
 			t.Fatalf("another uid got an answer: %d", code)
 		}
 	}
-	failing := func(net.Conn) (int, error) { return 0, errors.New("no credentials") }
+	failing := func(net.Conn) (Cred, error) { return Cred{}, errors.New("no credentials") }
 	sock, _ = serveNode(t, a, failing)
 	if code, _ := call(t, sock, http.MethodGet, "/status", nil, nil); code != 0 {
 		t.Fatalf("an unknown peer got an answer: %d", code)
