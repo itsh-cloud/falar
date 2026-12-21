@@ -258,3 +258,20 @@ func TestStatusDirsOnRequest(t *testing.T) {
 		}
 	}
 }
+
+// TestHookLeavesOtherHarness: an agent whose harness has no hooks cannot
+// end its own session with one.
+func TestHookLeavesOtherHarness(t *testing.T) {
+	n := newNetWith(t, withProcs(proctab.Proc{PID: os.Getpid(), PPID: 800, Name: "curl"}, proctab.Proc{PID: 800, PPID: 1, Name: "node", Start: 5}), "alpha").nodes[0]
+	sock, _ := serveNode(t, n, nil)
+	ls := n.mustRegister(Register{HarnessPID: 800, HarnessStart: 5, Harness: "other"})
+	for _, e := range []HookEvent{claudeEnd(800, "c-x", "other"), claudeStart(800, "c-x", "startup")} {
+		e.Workdir = "/home/x/proj"
+		if code, msg := call(t, sock, http.MethodPost, PathHookEvent, e, nil); code != 200 {
+			t.Fatalf("%s: %d %s", e.Event, code, msg)
+		}
+		if s := n.stored(ls.ID); !s.EndedAt.IsZero() || s.HarnessSessionID != "" || n.livePID(800) != 1 {
+			t.Fatalf("after %s: %+v, %d live sessions of the harness", e.Event, s, n.livePID(800))
+		}
+	}
+}
