@@ -19,7 +19,7 @@ The `falar` commands print human output, and lists and detail views print JSON w
 ### IDs
 
 - Human output shows the first 8 characters of an ID: lowercase hex for sessions, links and accounts, lowercase base32 for devices. Where 8 characters do not tell the IDs of one listing apart, the listing shows more.
-- `falar devices show` and `falar link show` give the full ID, and so do the joining device, `falar devices approve` and the list of devices waiting for approval, since approve takes the full ID.
+- `falar devices show` and `falar link show` give the full ID, and so do `falar login` on the joining device, `falar devices approve` and the list of devices waiting for approval, since approve needs the full ID or 16 or more characters of it.
 - `falar devices revoke` shows the device's ID at the length that tells it apart from every other device of the account, with the time it was added.
 - A device's place in the device chain is its device list version, the seq of the chain link that made the change.
 
@@ -31,7 +31,7 @@ The `falar` commands print human output, and lists and detail views print JSON w
 2. a name: a device's name, the label of a link that has not ended, or a session's name. Names match regardless of case, of combining marks, variation selectors and invisible fillers, and of the kind and number of spaces; names that differ only in these count as the same name;
 3. a prefix of the ID, 4 or more characters long, that no other one shares. IDs are matched as given, in lowercase.
 
-A device waiting for approval (`falar devices approve ID`) is named only by its full ID or a prefix of at least 16 characters, since its name is not authenticated yet and the ID is what binds the approval to the device you set up: give the ID the new device printed. `falar devices rotations` and `falar devices activity` also take the full ID of a device no longer in the list.
+A device waiting for approval (`falar devices approve ID`) is named only by its full ID or a prefix of at least 16 characters, since its name is not authenticated yet. The ID binds the approval to the device you set up, so give the ID the new device printed. `falar devices rotations` and `falar devices activity` also take the full ID of a device no longer in the list.
 
 When a name belongs to several, a prefix fits several IDs, a name fits one and the prefix another, or several entries have the same ID, the command picks none, lists them and exits 1:
 
