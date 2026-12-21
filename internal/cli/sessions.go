@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"falar.dev/falar/internal/daemon"
@@ -115,5 +116,48 @@ func (c *CLI) sessions(ctx context.Context, all, asJSON bool) error {
 	if hidden > 0 {
 		c.printf("%s\n", st.dim(hiddenNote(hidden, "offline session", "offline sessions", "falar sessions")))
 	}
+	return nil
+}
+
+// endSession ends a live session of this device. It is refused below a
+// live session like every confirmation: an agent could otherwise end its
+// own session and then confirm the rest.
+func (c *CLI) endSession(ctx context.Context, arg string) error {
+	term, err := c.userTerminal(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = term.Close() }()
+	d, err := c.daemonClient()
+	if err != nil {
+		return err
+	}
+	st, err := d.StatusDirs(ctx)
+	if err != nil {
+		return err
+	}
+	live := make([]daemon.LinkSession, len(st.Sessions))
+	for i, s := range st.Sessions {
+		live[i] = daemon.LinkSession{ID: s.ID, Name: s.Name, Dir: s.Dir}
+	}
+	pick, err := resolveSession(arg, live)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(st.Sessions, func(s daemon.LocalSessionInfo) bool { return s.ID == pick.ID })
+	n := idLenOf(live, func(s daemon.LinkSession) string { return s.ID })
+	named := fmt.Sprintf("%s (%s)", quote(pick.Name), short(pick.ID, n))
+	term.Printf("Session %s, %s in %s\n", named, escape(st.Sessions[i].Harness), dirOf(pick))
+	if err := term.Flush(); err != nil {
+		return err
+	}
+	a, err := c.confirmedAdmin(ctx, term, "End session "+named+"?")
+	if err != nil {
+		return err
+	}
+	if _, err := a.EndSession(ctx, pick.ID); err != nil {
+		return err
+	}
+	term.Printf("%s\n", termStyles(term).ok("Session "+named+" ended."))
 	return nil
 }

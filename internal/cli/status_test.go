@@ -24,11 +24,11 @@ func fixtureStatus() daemon.Status {
 		MoreWarnings: 6,
 		Sessions: []daemon.LocalSessionInfo{
 			{ID: "08ef09e766867516fb06839466484667", Name: "laptop/api", Harness: "claude-code", Status: "active",
-				HookSeen: testNow.Add(-time.Minute), Wake: daemon.WakeInbox},
+				HookSeen: testNow.Add(-time.Minute), Wake: daemon.WakeInbox, Dir: "/w/api"},
 			{ID: "11bf56bd0f1e2d3c4b5a69788796a5b4", Name: "laptop/web", Harness: "codex", Status: "idle",
-				HookSeen: testNow.Add(-3 * time.Hour), Wake: daemon.WakeCodexQueue},
+				HookSeen: testNow.Add(-3 * time.Hour), Wake: daemon.WakeCodexQueue, Dir: "/w/web"},
 			{ID: "ac397e40c1d2e3f405162738495a6b7c", Name: "laptop/web", Harness: "claude-code", Status: "idle",
-				HookSeen: testNow.Add(-time.Hour), Wake: daemon.WakeBypass},
+				HookSeen: testNow.Add(-time.Hour), Wake: daemon.WakeBypass, Dir: "/w/clients/web"},
 			{ID: "dacf84ce0b6e4f6a8c2d1e9f7a3b5c40", Name: "laptop/tools", Harness: "claude-code", Status: "idle",
 				HookSeen: testNow.Add(-10 * time.Second), Wake: daemon.WakePaused},
 		},
@@ -97,8 +97,8 @@ func TestStatusJSON(t *testing.T) {
 func TestStatusNotWoken(t *testing.T) {
 	h := newHarness(t, nil)
 	h.daemon = &fakeDaemon{st: daemon.Status{State: daemon.StateRunning, Version: Version, Sessions: []daemon.LocalSessionInfo{
-		{ID: "s1", Name: "alpha/api", Harness: "claude-code", Status: "active", HookSeen: testNow, Wake: daemon.WakeInbox},
-		{ID: "s2", Name: "alpha/web", Harness: "codex", Status: "idle", HookSeen: testNow, Wake: daemon.WakeCodexQueue},
+		{ID: "s1", Name: "alpha/api", Harness: "claude-code", Status: "active", HookSeen: testNow, Wake: daemon.WakeInbox, Dir: "/w/api"},
+		{ID: "s2", Name: "alpha/web", Harness: "codex", Status: "idle", HookSeen: testNow, Wake: daemon.WakeCodexQueue, Dir: "/w/web"},
 		{ID: "s3", Name: "alpha/x", Harness: "claude-code", Status: "idle", HookSeen: testNow, Wake: daemon.WakePaused},
 		{ID: "s4", Name: "alpha/y", Harness: "claude-code", Status: "active", Wake: daemon.WakeNone},
 		{ID: "s5", Name: "alpha/z", Harness: "codex", Status: "active", Wake: daemon.WakeNone},
@@ -111,8 +111,10 @@ func TestStatusNotWoken(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	want := "Sessions     9 on this device: 4 active, 5 idle; 7 are not woken when idle\n" +
-		"\n" +
+	if !strings.Contains(out, "\nSessions     9 on this device: 4 active, 5 idle; 7 are not woken when idle\n") {
+		t.Fatalf("no summary:\n%s", out)
+	}
+	want := "\n" +
 		"Not woken when idle\n" +
 		"ID  NAME              REASON\n" +
 		"s3  alpha/x           paused after 5 wakes in a row, until the user prompts\n" +

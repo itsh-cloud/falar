@@ -48,6 +48,7 @@
       "name": "laptop/api",
       "harness": "claude-code",
       "status": "active",
+      "directory": "/w/api",
       "hooks_seen_at": "2026-12-20T22:39:00Z",
       "wake_mode": "inbox"
     },
@@ -56,6 +57,7 @@
       "name": "laptop/web",
       "harness": "codex",
       "status": "idle",
+      "directory": "/w/web",
       "hooks_seen_at": "2026-12-20T19:40:00Z",
       "wake_mode": "codex_queue"
     },
@@ -64,6 +66,7 @@
       "name": "laptop/web",
       "harness": "claude-code",
       "status": "idle",
+      "directory": "/w/clients/web",
       "hooks_seen_at": "2026-12-20T21:40:00Z",
       "wake_mode": "bypass"
     },
@@ -72,6 +75,7 @@
       "name": "laptop/tools",
       "harness": "claude-code",
       "status": "idle",
+      "directory": null,
       "hooks_seen_at": "2026-12-20T22:39:50Z",
       "wake_mode": "paused"
     }

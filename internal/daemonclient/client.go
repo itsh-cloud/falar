@@ -235,6 +235,17 @@ func (c *Client) Status(ctx context.Context) (daemon.Status, error) {
 	return call[daemon.Status](ctx, c, http.MethodGet, "/status", nil)
 }
 
+// StatusDirs is Status with each session's directory; a daemon of an
+// earlier release leaves it out.
+func (c *Client) StatusDirs(ctx context.Context) (daemon.Status, error) {
+	return call[daemon.Status](ctx, c, http.MethodGet, "/status?dirs=1", nil)
+}
+
+// EndSession ends a live session of this device on the admin socket.
+func (c *Client) EndSession(ctx context.Context, id string) (daemon.LocalSession, error) {
+	return call[daemon.LocalSession](ctx, c, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/end", nil)
+}
+
 // HookEvent passes one harness hook event to the daemon.
 func (c *Client) HookEvent(ctx context.Context, e daemon.HookEvent) (daemon.HookAnswer, error) {
 	return call[daemon.HookAnswer](ctx, c, http.MethodPost, daemon.PathHookEvent, e)

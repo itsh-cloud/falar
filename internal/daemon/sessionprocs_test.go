@@ -217,3 +217,44 @@ func TestCodexLivenessOverSocket(t *testing.T) {
 		t.Fatalf("live after its falar mcp's PID was reused: %+v", s)
 	}
 }
+
+func TestEndSession(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	sock, admin := serveNode(t, n, nil)
+	ls := n.mustRegister(Register{HarnessPID: 5001, Harness: "other"})
+	path := "/sessions/" + ls.ID + "/end"
+	if code, _ := call(t, sock, http.MethodPost, path, nil, nil); code != http.StatusNotFound || !n.stored(ls.ID).EndedAt.IsZero() {
+		t.Fatalf("on daemon.sock: %d", code)
+	}
+	var ended LocalSession
+	if code, msg := call(t, admin, http.MethodPost, path, nil, &ended); code != 200 || ended != ls {
+		t.Fatalf("end: %d %s %+v", code, msg, ended)
+	}
+	if s := n.stored(ls.ID); s.EndedAt.IsZero() || s.Status != api.StatusOffline || len(n.d.status().Sessions) != 0 {
+		t.Fatalf("after the end: %+v, status %+v", s, n.d.status().Sessions)
+	}
+	if code, msg := call(t, admin, http.MethodPost, path, nil, nil); code != http.StatusNotFound || msg != "unknown session" {
+		t.Fatalf("ended twice: %d %s", code, msg)
+	}
+}
+
+// TestStatusDirsOnRequest: an earlier falar mcp refuses fields it does not
+// know, so the directory comes only when asked for.
+func TestStatusDirsOnRequest(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	sock, _ := serveNode(t, n, nil)
+	dir := t.TempDir()
+	n.mustRegister(Register{HarnessPID: 5001, Harness: "other", Workdir: dir})
+	for path, want := range map[string]bool{"/status": false, "/status?dirs=1": true} {
+		var st struct {
+			Sessions []map[string]any `json:"sessions"`
+		}
+		call(t, sock, http.MethodGet, path, nil, &st)
+		if len(st.Sessions) != 1 {
+			t.Fatalf("%s: %+v", path, st)
+		}
+		if got, ok := st.Sessions[0]["dir"]; ok != want || want && got != resolveDir(dir) {
+			t.Errorf("%s: dir %v", path, got)
+		}
+	}
+}

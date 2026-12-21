@@ -622,7 +622,7 @@ func (d *daemon) status() Status {
 			wake := d.wakeMode(ls)
 			d.turnMu.Unlock()
 			out.Sessions = append(out.Sessions, LocalSessionInfo{ID: ls.ID, Name: ls.Name, Harness: ls.Harness,
-				Status: ls.Status, HookSeen: ls.HookSeenAt, Wake: wake})
+				Status: ls.Status, HookSeen: ls.HookSeenAt, Wake: wake, Dir: ls.Dir})
 		}
 	}
 	return out

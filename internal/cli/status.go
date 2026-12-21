@@ -153,6 +153,7 @@ type statusSessionJSON struct {
 	Name        string   `json:"name"`
 	Harness     string   `json:"harness"`
 	Status      string   `json:"status"`
+	Directory   *string  `json:"directory"`
 	HooksSeenAt jsonTime `json:"hooks_seen_at"`
 	WakeMode    string   `json:"wake_mode"`
 }
@@ -180,20 +181,20 @@ func statusToJSON(st daemon.Status, unsettled bool) statusJSON {
 			FirstAt: jsonTime(w.FirstAt), LastAt: jsonTime(w.LastAt), Text: w.Detail})
 	}
 	for _, s := range st.Sessions {
-		out.Sessions = append(out.Sessions, statusSessionJSON{ID: s.ID, Name: s.Name, Harness: s.Harness, Status: s.Status,
+		out.Sessions = append(out.Sessions, statusSessionJSON{ID: s.ID, Name: s.Name, Harness: s.Harness, Status: s.Status, Directory: orNull(s.Dir),
 			HooksSeenAt: jsonTime(s.HookSeen), WakeMode: s.Wake})
 	}
 	return out
 }
 
-// status shows the daemon's state, alarms, warnings and the local
-// sessions that are not woken when idle.
+// status shows the daemon's state, alarms, warnings, the local sessions
+// and those not woken when idle.
 func (c *CLI) status(ctx context.Context, asJSON bool) error {
 	d, err := c.daemonClient()
 	if err != nil {
 		return err
 	}
-	st, err := d.Status(ctx)
+	st, err := d.StatusDirs(ctx)
 	if err != nil {
 		return err
 	}
@@ -264,15 +265,20 @@ func (c *CLI) status(ctx context.Context, asJSON bool) error {
 			c.printf("%s\n", sty.dim(fmt.Sprintf("  %s %s not shown.", plural(st.MoreWarnings, "older warning", "older warnings"), verb)))
 		}
 	}
+	local := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "STATUS"}, column{head: "HARNESS"}, column{head: "DIRECTORY"})
 	tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "REASON"})
 	n := idLenOf(st.Sessions, func(s daemon.LocalSessionInfo) string { return s.ID })
 	inbox, quiet := false, 0
 	for _, s := range st.Sessions {
+		local.add(styledTxt(roleHi, short(s.ID, n)), txt(s.Name), stateCell(sessionStates, s.Status), txt(s.Harness), txt(s.Dir))
 		inbox = inbox || (s.Wake == daemon.WakeInbox && s.Harness == api.HarnessClaudeCode)
 		if why := notWoken(s); why != "" {
 			tb.add(styledTxt(roleHi, short(s.ID, n)), txt(s.Name), styledTxt(roleWarn, why))
 			quiet++
 		}
+	}
+	if len(st.Sessions) > 0 {
+		c.printf("\n%s\n%s", sty.head("Live sessions on this device"), local.render(sty))
 	}
 	if quiet > 0 {
 		c.printf("\n%s\n%s", sty.head("Not woken when idle"), tb.render(sty))
