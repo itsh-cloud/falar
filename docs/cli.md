@@ -42,6 +42,18 @@ falar: "c4b2" matches 2 devices:
 Give more of the ID.
 ```
 
+## Confirmations
+
+The commands that change who can reach your sessions ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve` and `revoke`, `falar withdraw` and `falar sessions end`. Every yes or no question defaults to no.
+
+All of them refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
+
+```
+falar: only your user confirms this, in a terminal of their own; do not try another way
+```
+
+Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -165,6 +177,6 @@ The human listing shows the first 32 hex digits of each link hash.
 | `warnings` | each with `kind`, `subject`, `count`, `first_at`, `last_at` and `text` |
 | `more_warnings` | stored warnings left out of `warnings` |
 | `recovery_replacement_unsettled` | whether a new recovery string is not installed yet |
-| `sessions` | each live session of this device with `id`, `name`, `harness`, `status`, `hooks_seen_at` (`null` when never) and `wake_mode`: `inbox`, `codex_queue`, `paused`, `bypass` or `none` |
+| `sessions` | each live session of this device with `id`, `name`, `harness`, `status`, `directory` (`null` while unknown), `hooks_seen_at` (`null` when never) and `wake_mode`: `inbox`, `codex_queue`, `paused`, `bypass` or `none` |
 
 On a device that is not set up, `device`, `account_id`, `relay`, `chain_seq`, `unread` and `open_links` are `null`.

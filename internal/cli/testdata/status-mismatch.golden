@@ -13,4 +13,9 @@ Warnings
   - 2 invalid session records from the relay were ignored (once, 2026-12-18 09:12)
   6 older warnings are not shown.
 
+Live sessions on this device
+ID        NAME        STATUS  HARNESS      DIRECTORY
+08ef09e7  laptop/api  active  claude-code  /w/api
+11bf56bd  laptop/web  idle    codex        /w/web
+
 Claude Code may hold or refuse a wake under its crossSessionInbound setting.

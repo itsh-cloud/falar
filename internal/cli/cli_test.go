@@ -90,6 +90,7 @@ type fakeAdmin struct {
 	// terminalErr answers TerminalCheck, which terminalChecks counts.
 	terminalErr    error
 	terminalChecks int
+	ended          []string // sessions ended
 }
 
 func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }
@@ -98,6 +99,12 @@ func (f *fakeAdmin) TerminalCheck(context.Context) error {
 	defer f.mu.Unlock()
 	f.terminalChecks++
 	return f.terminalErr
+}
+func (f *fakeAdmin) EndSession(_ context.Context, id string) (daemon.LocalSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ended = append(f.ended, id)
+	return daemon.LocalSession{ID: id}, nil
 }
 func (f *fakeAdmin) Pairings(context.Context) ([]api.PairingSummary, error) {
 	return f.pairings, f.pairingsErr
@@ -144,7 +151,8 @@ type fakeDaemon struct {
 	calls int
 }
 
-func (f *fakeDaemon) Status(context.Context) (daemon.Status, error) { f.calls++; return f.st, f.err }
+func (f *fakeDaemon) Status(context.Context) (daemon.Status, error)         { f.calls++; return f.st, f.err }
+func (f *fakeDaemon) StatusDirs(ctx context.Context) (daemon.Status, error) { return f.Status(ctx) }
 func (f *fakeDaemon) PeersLastSeen(context.Context) ([]daemon.Peer, error) {
 	f.calls++
 	return f.peers, nil

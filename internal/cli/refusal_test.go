@@ -13,7 +13,10 @@ import (
 // harness it would work in.
 func terminalCommands(t *testing.T) map[string]*harness {
 	withdrawing := withdrawHarness(t, "ada@example.org")
+	ending := newHarness(t, nil)
+	ending.daemon = &fakeDaemon{st: fixtureStatus()}
 	return map[string]*harness{
+		"sessions end laptop/api":   ending,
 		"link invite s1":            linkHarness(t),
 		"link redeem s1":            linkHarness(t),
 		"link accept acme":          linkHarness(t),
@@ -28,7 +31,7 @@ func terminalCommands(t *testing.T) map[string]*harness {
 func untouched(t *testing.T, cmd string, h *harness) {
 	t.Helper()
 	a := h.admin
-	if len(a.linkReqs)+len(a.withdrawals)+len(a.approved)+len(a.confirmed)+len(a.revoked)+a.accountReads != 0 {
+	if len(a.linkReqs)+len(a.withdrawals)+len(a.approved)+len(a.confirmed)+len(a.revoked)+len(a.ended)+a.accountReads != 0 {
 		t.Errorf("%s: requests reached the daemon: %+v", cmd, a)
 	}
 	if h.term.lines+h.term.secrets != 0 || h.term.output() != "" {
@@ -56,7 +59,7 @@ func TestOldDaemonRefuses(t *testing.T) {
 		h.admin.terminalErr = daemonclient.ErrOldDaemon
 		h.term.answer("y", "y", "y", "y", "y")
 		code, _ := h.run(nil, strings.Fields(cmd)...)
-		if code != 1 || len(h.admin.linkReqs)+len(h.admin.withdrawals)+len(h.admin.approved)+len(h.admin.revoked) != 0 || h.term.lines != 0 {
+		if code != 1 || len(h.admin.linkReqs)+len(h.admin.withdrawals)+len(h.admin.approved)+len(h.admin.revoked)+len(h.admin.ended) != 0 || h.term.lines != 0 {
 			t.Errorf("%s: exit %d, %d questions, %+v", cmd, code, h.term.lines, h.admin)
 		}
 	}

@@ -91,7 +91,8 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar devices activity compare DEVICE` | Compare a block that device printed with this device's records |
 | `falar link ...` | Links to other accounts, see [below](#links-to-other-accounts) |
 | `falar sessions [--all]` | List the account's active and idle sessions; `--all` adds the offline ones |
-| `falar status` | Connection, alarms, warnings, and the local sessions that are not woken when idle |
+| `falar sessions end SESSION` | End a live session on this device, after a confirmation on the terminal |
+| `falar status` | Connection, alarms, warnings, the live sessions of this device and those not woken when idle |
 | `falar setup [--remove]` | Install or remove the Claude Code and Codex plugins |
 | `falar withdraw` | Withdraw from contract here: the relay mails a receipt, stops the account at once and deletes it after the grace period |
 | `falar daemon` | Run the per-machine daemon; other commands start it |

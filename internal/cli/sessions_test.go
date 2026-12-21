@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,5 +77,52 @@ func checkJSON(t *testing.T, out string) {
 	}
 	if dec.More() {
 		t.Fatalf("more than one document:\n%s", out)
+	}
+}
+
+func TestSessionsEnd(t *testing.T) {
+	const id = "08ef09e766867516fb06839466484667"
+	line := "Session \"laptop/api\" (08ef09e7), claude-code in /w/api\n"
+	ask := "End session \"laptop/api\" (08ef09e7)? [y/N] "
+	newH := func() *harness {
+		h := newHarness(t, nil)
+		h.daemon = &fakeDaemon{st: fixtureStatus()}
+		return h
+	}
+	for _, arg := range []string{"laptop/api", id, "08ef"} {
+		h := newH()
+		h.term.answer("y")
+		code, out := h.run(nil, "sessions", "end", arg)
+		if code != 0 || out != "" || !slices.Equal(h.admin.ended, []string{id}) ||
+			h.term.output() != line+ask+"Session \"laptop/api\" (08ef09e7) ended.\n" {
+			t.Fatalf("%s: exit %d, ended %v:\n%s\nterminal:\n%s", arg, code, h.admin.ended, out, h.term.output())
+		}
+	}
+
+	// The default answer is no, and a line typed before the question or on
+	// standard input does not answer it.
+	h := newH()
+	h.term.typeahead = []string{"y"}
+	code, out := h.run(strings.NewReader("y\n"), "sessions", "end", "laptop/api")
+	if code != 1 || len(h.admin.ended) != 0 || !strings.Contains(out, "nothing was changed") || h.term.output() != line+ask {
+		t.Fatalf("a no: exit %d, ended %v:\n%s", code, h.admin.ended, out)
+	}
+	h = newH()
+	h.noTerm = true
+	if code, out := h.run(nil, "sessions", "end", "laptop/api"); code != 1 || !strings.Contains(out, errNoTerminal.Error()) || h.daemon.calls != 0 {
+		t.Fatalf("no terminal: exit %d:\n%s", code, out)
+	}
+	h = newH()
+	if code, out := h.run(nil, "sessions", "end", "laptop/other"); code != 1 || !strings.Contains(out, "no live session") || h.term.output() != "" {
+		t.Fatalf("an unknown name: exit %d:\n%s", code, out)
+	}
+	// Two sessions of one name are never told apart by order.
+	if code, out := h.run(nil, "sessions", "end", "laptop/web"); code != 1 || !strings.Contains(out, "Give the ID instead.") || len(h.admin.ended) != 0 {
+		t.Fatalf("an ambiguous name: exit %d:\n%s", code, out)
+	}
+	for _, args := range [][]string{{"sessions", "x"}, {"sessions", "end"}, {"sessions", "end", "a", "b"}} {
+		if code, _ := h.run(nil, args...); code != 2 {
+			t.Fatalf("%v: exit %d", args, code)
+		}
 	}
 }

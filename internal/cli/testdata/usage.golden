@@ -4,6 +4,7 @@ Usage: falar COMMAND [ARGS]
 
 Sessions and links
   sessions [--all]                 List the account's agent sessions
+  sessions end SESSION             End a live session on this device
   link [list] [--all]              List this device's links to other accounts
   link show LINK                   Show one link, with its fingerprint
   link invite SESSION              Create a one-time invite to link a session

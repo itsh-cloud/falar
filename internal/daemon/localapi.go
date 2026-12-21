@@ -68,7 +68,10 @@ type Status struct {
 }
 
 // LocalSessionInfo is a live session of this device as /status shows it.
-// Wake says how the session is woken: one of the Wake values.
+// Wake says how the session is woken: one of the Wake values. Dir is its
+// directory, empty while unknown; /status sends it only when asked with
+// dirs=1, since a falar mcp of an earlier release refuses fields it does
+// not know.
 type LocalSessionInfo struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
@@ -76,6 +79,7 @@ type LocalSessionInfo struct {
 	Status   string    `json:"status"`
 	HookSeen time.Time `json:"hook_seen,omitzero"`
 	Wake     string    `json:"wake"`
+	Dir      string    `json:"dir,omitempty"`
 }
 
 // Wake values of LocalSessionInfo.
@@ -627,6 +631,7 @@ func (sv *server) handler(admin bool) http.Handler {
 		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepAccept, routeLink(sv, (*daemon).acceptLink))
 		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepScope, routeLink(sv, (*daemon).scopeLink))
 		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepRevoke, routeID(sv, (*daemon).revokeLink))
+		mux.HandleFunc("POST /sessions/{id}/end", routeID(sv, (*daemon).endSession))
 		mux.HandleFunc("GET "+PathAccount, route(sv, func(d *daemon, ctx context.Context, _ struct{}) (api.Account, error) {
 			return d.accountInfo(ctx)
 		}))
@@ -661,6 +666,11 @@ func (sv *server) handler(admin bool) http.Handler {
 		st := Status{State: StateNotSetUp, Version: Version, Sessions: []LocalSessionInfo{}}
 		if d := sv.core.Load(); d != nil {
 			st = d.status()
+		}
+		if r.URL.Query().Get("dirs") != "1" {
+			for i := range st.Sessions {
+				st.Sessions[i].Dir = ""
+			}
 		}
 		writeLocal(w, http.StatusOK, st)
 	})

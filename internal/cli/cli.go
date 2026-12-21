@@ -58,11 +58,13 @@ type adminAPI interface {
 	Account(context.Context) (api.Account, error)
 	Withdraw(context.Context, api.Withdraw) (api.Withdrawn, error)
 	TerminalCheck(context.Context) error
+	EndSession(context.Context, string) (daemon.LocalSession, error)
 }
 
 // daemonAPI is the part of the daemon socket the CLI uses.
 type daemonAPI interface {
 	Status(context.Context) (daemon.Status, error)
+	StatusDirs(context.Context) (daemon.Status, error)
 	PeersLastSeen(context.Context) ([]daemon.Peer, error)
 	Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error)
 }

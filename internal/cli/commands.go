@@ -57,6 +57,11 @@ func init() {
 			run: func(c *CLI, ctx context.Context, p parsed) error {
 				return c.sessions(ctx, p.has("--all"), p.has("--json"))
 			}},
+		{path: "sessions end", name: "sessions end SESSION", group: groupSessions, summary: "End a live session on this device",
+			details: "End SESSION, a live session on this device, after a confirmation on the terminal. Its agent\n" +
+				"can no longer use it.",
+			minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.endSession(ctx, p.pos[0]) }},
 		{path: "link list", name: "link [list] [--all]", group: groupSessions, summary: "List this device's links to other accounts",
 			usage: []string{"link [list] [--all] [--json]"},
 			flags: []flagSpec{{"--all", "", "Also list ended links"}, jsonFlag},

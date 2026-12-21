@@ -773,6 +773,24 @@ func (d *daemon) checkSessions(ctx context.Context) {
 	}
 }
 
+// endSession ends a live session while its harness runs, as checkSessions
+// does once the harness is gone.
+func (d *daemon) endSession(ctx context.Context, id string) (LocalSession, error) {
+	d.sessMu.Lock()
+	s, err := d.liveSession(id)
+	if err == nil {
+		err = d.endStored(&s)
+	}
+	d.sessMu.Unlock()
+	if err != nil {
+		return LocalSession{}, err
+	}
+	d.forgetTurn(s.ID)
+	d.push(ctx, s)
+	d.dropPeers()
+	return LocalSession{ID: s.ID, Name: s.Name}, nil
+}
+
 // reRegister reports every live session to the relay again.
 func (d *daemon) reRegister(ctx context.Context) {
 	live, err := d.store.ListSessions()

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -195,12 +196,10 @@ func (c *CLI) linkSession(ctx context.Context, arg string) (daemon.LinkSession, 
 }
 
 // sessionIn names s with its directory for a confirmation.
-func sessionIn(s daemon.LinkSession) string {
-	dir := s.Dir
-	if dir == "" {
-		dir = "a directory not reported yet"
-	}
-	return escape(s.Name) + " in " + escape(dir)
+func sessionIn(s daemon.LinkSession) string { return escape(s.Name) + " in " + dirOf(s) }
+
+func dirOf(s daemon.LinkSession) string {
+	return escape(cmp.Or(s.Dir, "a directory not reported yet"))
 }
 
 // findLink returns the link arg names.
