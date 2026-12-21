@@ -527,7 +527,9 @@ func (d *daemon) recordHook(e HookEvent) (s store.Session, push bool, err error)
 	if err != nil {
 		return s, false, err
 	}
-	if !ok && e.Event == HookSessionEnd {
+	// Any process below a harness without hooks can send one, so a hook
+	// never speaks for another harness's session, least of all to end it.
+	if ok && s.Harness != e.Harness || !ok && e.Event == HookSessionEnd {
 		return s, false, errUnknownSession
 	}
 	pid, start := e.HarnessPID, e.HarnessStart
