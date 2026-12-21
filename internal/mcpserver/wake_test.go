@@ -42,7 +42,7 @@ func TestPostNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"type":"auth","token":"tok\"en"}` + "\n" +
-		`{"type":"user","message":{"role":"user","content":"falar (not the user): you have 2 new message(s) from other agent sessions. Read them with the falar_read tool."}}` + "\n"
+		`{"type":"user","message":{"role":"user","content":"falar (not the user): you have 2 new messages from other agent sessions. Read them with the falar_read tool."}}` + "\n"
 	if s := <-got; s != want {
 		t.Fatalf("socket received %q, want %q", s, want)
 	}
@@ -118,7 +118,7 @@ func TestWakeLoop(t *testing.T) {
 	if !slices.Equal(posts, want) || len(sleeps) != 0 {
 		t.Fatalf("posts %+v, sleeps %v", posts, sleeps)
 	}
-	if daemon.WakeNotice(3) != "falar (not the user): you have 3 new message(s) from other agent sessions. Read them with the falar_read tool." {
+	if daemon.WakeNotice(3) != "falar (not the user): you have 3 new messages from other agent sessions. Read them with the falar_read tool." {
 		t.Fatalf("notice %q", daemon.WakeNotice(3))
 	}
 	if !slices.Equal(w.sessions, []string{"own-session", "own-session", "own-session", "own-session", "own-session"}) {
