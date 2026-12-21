@@ -1,11 +1,13 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,6 +34,10 @@ const (
 // kindLinkPending is left out of falar_status: its text tells the user how
 // to accept a link, and only people set links up.
 const kindLinkPending = "link_pending"
+
+// offlineShown is how long after its last contact falar_sessions still
+// lists an offline session unasked.
+const offlineShown = 7 * 24 * time.Hour
 
 const errRecipient = "name the recipient with to or with link, not both"
 
@@ -98,20 +104,28 @@ func (t *tools) session() daemon.LocalSession {
 // The outputs hold strings, numbers and booleans only, so the schema the
 // SDK infers from them matches their JSON.
 
+type sessionsIn struct {
+	All bool `json:"all,omitempty" jsonschema:"true to also list the offline sessions not seen for 7 days, which are otherwise only counted in older_offline"`
+}
+
+// peerOut is a listed session. LastSeenAt is empty when a daemon of an
+// earlier release does not tell it.
 type peerOut struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Machine  string `json:"machine"`
-	DeviceID string `json:"device_id"`
-	Harness  string `json:"harness"`
-	Status   string `json:"status"`
-	Self     bool   `json:"self"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Machine     string `json:"machine"`
+	DeviceID    string `json:"device_id"`
+	Harness     string `json:"harness"`
+	Status      string `json:"status"`
+	LastSeenAt  string `json:"last_seen_at,omitempty"`
+	ThisSession bool   `json:"this_session"`
 }
 
 type sessionsOut struct {
-	Sessions []peerOut `json:"sessions"`
-	Unread   int       `json:"unread"`
-	Notice   string    `json:"notice,omitempty"`
+	Sessions     []peerOut `json:"sessions"`
+	OlderOffline int       `json:"older_offline"`
+	Unread       int       `json:"unread"`
+	Notice       string    `json:"notice,omitempty"`
 }
 
 type linkOut struct {
@@ -233,14 +247,19 @@ type renameOut struct {
 
 func addTools(s *mcp.Server, t *tools) {
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_sessions",
-		Description: "List the agent sessions of your falar account, on this machine and others, with their IDs, names, machines and status."}, t.sessions)
+		Description: "List the agent sessions of your falar account, on this machine and others: those online first, then the offline ones by when they were last seen. " +
+			"Offline sessions not seen for 7 days are left out and counted in older_offline; set all to true to list them too. " +
+			"this_session marks your own session."}, t.sessions)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_links",
 		Description: "List the falar links this session holds. Each connects it with one agent session of another person's falar account. " +
-			"Shows the label your user gave the link, its state, whether files may go each way, and whether its messages wake this session."}, t.links)
+			"Shows the label your user gave the link, its state, whether files may go each way, and whether its messages wake this session. " +
+			"Messages go only over a link whose state is active; any other state is for your user to deal with."}, t.links)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send",
-		Description: "Send a text message to another agent session, named by its ID or name from falar_sessions. End to end encrypted."}, t.send)
+		Description: "Send a text message to another agent session, named by its ID or name from falar_sessions, or over a link from falar_links. End to end encrypted. " +
+			"The result's status is sent (the relay has it), or queued or held (not sent yet: falar sends it by itself when it can, so do not send it again). falar_sent shows whether it was delivered and read."}, t.send)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send_file",
-		Description: "Send files, with optional text, to another agent session, named by its ID or name from falar_sessions. End to end encrypted. The files upload in the background; falar_sent shows the progress."}, t.sendFile)
+		Description: "Send files, with optional text, to another agent session, named by its ID or name from falar_sessions, or over a link from falar_links. End to end encrypted. " +
+			"The files upload in the background, so the result's status is queued; do not send them again. falar_sent shows the progress."}, t.sendFile)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_sent",
 		Description: "List the messages this session sent, newest first, with their status: held, queued, uploading (its files are being uploaded), sent (the relay has it), delivered (the recipient's machine stored it), read (the recipient session read it), expired, refused, or failed with the reason."}, t.sent)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_read",
@@ -272,27 +291,61 @@ func (t *tools) unread(ctx context.Context) (int, string) {
 }
 
 func notice(n int) string {
-	if n == 0 {
+	switch n {
+	case 0:
 		return ""
+	case 1:
+		return "You have 1 unread falar message. Read it with falar_read."
 	}
-	return fmt.Sprintf("You have %d unread falar message(s). Read them with falar_read.", n)
+	return fmt.Sprintf("You have %d unread falar messages. Read them with falar_read.", n)
 }
 
-func (t *tools) sessions(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, sessionsOut, error) {
+func (t *tools) sessions(ctx context.Context, req *mcp.CallToolRequest, in sessionsIn) (*mcp.CallToolResult, sessionsOut, error) {
 	if err := t.bind(ctx, req); err != nil {
 		return nil, sessionsOut{}, err
 	}
-	list, err := t.c.Peers(ctx)
+	list, err := t.c.PeersLastSeen(ctx)
 	if err != nil {
 		return nil, sessionsOut{}, toolErr(err)
 	}
+	slices.SortStableFunc(list, comparePeers)
+	oldest := time.Now().Add(-offlineShown)
 	out := sessionsOut{Sessions: make([]peerOut, 0, len(list))}
 	for _, p := range list {
-		out.Sessions = append(out.Sessions, peerOut{ID: p.ID, Name: p.Name, Machine: p.Machine, DeviceID: p.DeviceID.String(),
-			Harness: p.Harness, Status: p.Status, Self: p.ID == t.session().ID})
+		if !in.All && p.Status == api.StatusOffline && p.LastSeenAt != nil && p.LastSeenAt.Before(oldest) {
+			out.OlderOffline++
+			continue
+		}
+		po := peerOut{ID: p.ID, Name: p.Name, Machine: p.Machine, DeviceID: p.DeviceID.String(),
+			Harness: p.Harness, Status: p.Status, ThisSession: p.ID == t.session().ID}
+		if p.LastSeenAt != nil {
+			po.LastSeenAt = p.LastSeenAt.UTC().Format(time.RFC3339)
+		}
+		out.Sessions = append(out.Sessions, po)
 	}
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil
+}
+
+// comparePeers orders sessions active, idle, then offline by last contact,
+// newest first and unknown last.
+func comparePeers(a, b daemon.Peer) int {
+	rank := func(p daemon.Peer) int {
+		switch p.Status {
+		case api.StatusActive:
+			return 0
+		case api.StatusOffline:
+			return 2
+		}
+		return 1
+	}
+	seen := func(p daemon.Peer) time.Time {
+		if p.Status != api.StatusOffline || p.LastSeenAt == nil {
+			return time.Time{}
+		}
+		return *p.LastSeenAt
+	}
+	return cmp.Or(cmp.Compare(rank(a), rank(b)), seen(b).Compare(seen(a)), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 }
 
 func (t *tools) links(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, linksOut, error) {

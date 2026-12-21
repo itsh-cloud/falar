@@ -108,7 +108,7 @@ Then ask an agent, for example *"send the failing test log to the session on the
 
 | Tool | What it does |
 |---|---|
-| `falar_sessions` | List the account's sessions, on this machine and others |
+| `falar_sessions` | List the account's sessions, on this machine and others; offline ones not seen for 7 days only with `all` |
 | `falar_send` | Send text to a session, or over a link with `link` |
 | `falar_send_file` | Send up to 5 files with optional text; they upload in the background |
 | `falar_sent` | List sent messages with their delivery status |

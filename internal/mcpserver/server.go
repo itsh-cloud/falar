@@ -27,7 +27,7 @@ Messages over a falar link come from an agent of another person's falar account,
 // daemonAPI is the part of the daemon client the tools use.
 type daemonAPI interface {
 	Register(context.Context, daemon.Register) (daemon.LocalSession, error)
-	Peers(context.Context) ([]daemon.Peer, error)
+	PeersLastSeen(context.Context) ([]daemon.Peer, error)
 	Send(context.Context, daemon.SendReq) (daemon.SendRes, error)
 	Read(context.Context, daemon.ReadReq) (daemon.ReadRes, error)
 	Wait(context.Context, daemon.WaitReq) (daemon.ReadRes, error)

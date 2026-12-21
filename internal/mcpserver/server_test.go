@@ -37,6 +37,7 @@ type fakeDaemon struct {
 	linkReqs []daemon.LinksReq
 	sent     []daemon.SentMessage // answers falar_sent instead of the fixed list
 	warnings []daemon.Warning
+	peers    []daemon.Peer // answers falar_sessions instead of the fixed list
 }
 
 func (f *fakeDaemon) Links(_ context.Context, r daemon.LinksReq) ([]daemon.LinkInfo, error) {
@@ -59,7 +60,10 @@ func (f *fakeDaemon) registers() []daemon.Register {
 	return append([]daemon.Register(nil), f.regs...)
 }
 
-func (f *fakeDaemon) Peers(context.Context) ([]daemon.Peer, error) {
+func (f *fakeDaemon) PeersLastSeen(context.Context) ([]daemon.Peer, error) {
+	if f.peers != nil {
+		return slices.Clone(f.peers), nil
+	}
 	return []daemon.Peer{{ID: "s1", Name: "beta/api", Machine: "beta", DeviceID: devicekey.ID{2}, Harness: api.HarnessCodex, Status: api.StatusActive}}, nil
 }
 
@@ -302,8 +306,13 @@ func TestUnreadNotice(t *testing.T) {
 	cs := connect(t, f)
 	var out sendOut
 	callTool(t, cs, "falar_send", map[string]any{"to": "x", "text": "y"}, &out)
-	if out.Unread != 3 || out.Notice != "You have 3 unread falar message(s). Read them with falar_read." {
+	if out.Unread != 3 || out.Notice != "You have 3 unread falar messages. Read them with falar_read." {
 		t.Fatalf("out %+v", out)
+	}
+	f.unread = 1
+	callTool(t, cs, "falar_send", map[string]any{"to": "x", "text": "y"}, &out)
+	if out.Notice != "You have 1 unread falar message. Read it with falar_read." {
+		t.Fatalf("notice %q", out.Notice)
 	}
 	f.unread = 0
 	var none sendOut
@@ -327,6 +336,52 @@ func TestDaemonErrorIsToolError(t *testing.T) {
 	res = callTool(t, cs, "falar_send", map[string]any{"to": "x", "text": "y"}, nil)
 	if tc, _ := res.Content[0].(*mcp.TextContent); !res.IsError || strings.Contains(tc.Text, "/run/") {
 		t.Fatalf("a transport error reached the agent as is: %+v", res.Content[0])
+	}
+}
+
+func TestSessionsOrderAndAge(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	ago := func(d time.Duration) *time.Time { at := now.Add(-d); return &at }
+	const day = 24 * time.Hour
+	id := strings.Repeat("ab", 16)
+	f := &fakeDaemon{peers: []daemon.Peer{
+		{ID: "old", Name: "c/old", Status: api.StatusOffline, LastSeenAt: ago(8 * day)},
+		{ID: "unknown", Name: "c/unknown", Status: api.StatusOffline},
+		{ID: "older", Name: "c/older", Status: api.StatusOffline, LastSeenAt: ago(30 * day)},
+		{ID: "week", Name: "c/week", Status: api.StatusOffline, LastSeenAt: ago(6 * day)},
+		{ID: "idle", Name: "a/idle", Status: api.StatusIdle, LastSeenAt: ago(time.Minute)},
+		{ID: "hour", Name: "d/hour", Status: api.StatusOffline, LastSeenAt: ago(time.Hour)},
+		{ID: self.ID, Name: "b/self", Status: api.StatusActive, LastSeenAt: ago(0), Self: true},
+		{ID: id, Name: "a/active", Status: api.StatusActive, LastSeenAt: ago(8 * day), Self: true},
+	}}
+	cs := connect(t, f)
+	list := func(args map[string]any) (sessionsOut, []string) {
+		var out sessionsOut
+		if res := callTool(t, cs, "falar_sessions", args, &out); res.IsError {
+			t.Fatalf("error %+v", res.Content)
+		}
+		var ids []string
+		for _, p := range out.Sessions {
+			ids = append(ids, p.ID)
+			if p.ThisSession != (p.ID == self.ID) {
+				t.Errorf("this_session of %+v", p)
+			}
+		}
+		return out, ids
+	}
+	out, ids := list(nil)
+	if want := []string{id, self.ID, "idle", "hour", "week", "unknown"}; !slices.Equal(ids, want) || out.OlderOffline != 2 {
+		t.Fatalf("listed %v, %d older, want %v", ids, out.OlderOffline, want)
+	}
+	if got := out.Sessions[3].LastSeenAt; got != ago(time.Hour).Format(time.RFC3339) {
+		t.Errorf("last_seen_at %q", got)
+	}
+	if got := out.Sessions[5].LastSeenAt; got != "" {
+		t.Errorf("last_seen_at of an unknown contact %q", got)
+	}
+	out, ids = list(map[string]any{"all": true})
+	if want := []string{id, self.ID, "idle", "hour", "week", "old", "older", "unknown"}; !slices.Equal(ids, want) || out.OlderOffline != 0 {
+		t.Fatalf("with all: listed %v, %d older, want %v", ids, out.OlderOffline, want)
 	}
 }
 
