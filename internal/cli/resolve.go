@@ -77,11 +77,7 @@ func resolve(arg string, k kind, items []candidate) (int, error) {
 
 // listMatches lists the items at idx by short ID and name.
 func listMatches(head, tail string, items []candidate, idx []int) error {
-	ids := make([]string, len(idx))
-	for i, j := range idx {
-		ids[i] = items[j].id
-	}
-	n := idLen(ids...)
+	n := idLenOf(idx, func(j int) string { return items[j].id })
 	tb := newTable(column{}, column{})
 	for _, j := range idx {
 		tb.add(txt(short(items[j].id, n)), txt(items[j].name))

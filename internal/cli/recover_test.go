@@ -199,7 +199,7 @@ func TestRecoverKeepDevices(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	term := h.term.output()
-	if !strings.Contains(term, "\nID        NAME") || !strings.Contains(term, "ADDED\n"+short(first.ID().String(), shortLen)+"  ") ||
+	if !strings.Contains(term, "\nID        NAME") || !strings.Contains(term, "ADDED\n"+shortID(first.ID().String())+"  ") ||
 		!strings.Contains(term, "revoked since may be in it") {
 		t.Fatalf("the kept devices are not listed with a warning:\n%s", term)
 	}
@@ -724,7 +724,7 @@ func TestRecoverActiveFromOtherAdd(t *testing.T) {
 	if _, ok := chainHas(r, self); self == prev || !ok {
 		t.Fatal("this device is not in the chain under a new ID")
 	}
-	if !strings.Contains(h.term.output(), "earlier ID "+short(prev.String(), shortLen)+" is revoked") {
+	if !strings.Contains(h.term.output(), "earlier ID "+shortID(prev.String())+" is revoked") {
 		t.Fatalf("the earlier ID is not listed:\n%s", h.term.output())
 	}
 }

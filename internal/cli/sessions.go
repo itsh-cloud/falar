@@ -93,11 +93,7 @@ func (c *CLI) sessions(ctx context.Context, all, asJSON bool) error {
 	case len(shown) == 0:
 		c.printf("No active or idle sessions.\n")
 	default:
-		ids := make([]string, len(shown))
-		for i, p := range shown {
-			ids[i] = p.ID
-		}
-		n := idLen(ids...)
+		n := idLenOf(shown, func(p daemon.Peer) string { return p.ID })
 		tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "STATUS"}, column{head: "HARNESS"}, column{head: "LAST SEEN"})
 		for _, p := range shown {
 			seen := "-"
@@ -117,15 +113,7 @@ func (c *CLI) sessions(ctx context.Context, all, asJSON bool) error {
 		}
 	}
 	if hidden > 0 {
-		c.printf("%s\n", st.dim(plural(hidden, "offline session", "offline sessions")+" hidden; falar sessions --all shows "+pronoun(hidden)))
+		c.printf("%s\n", st.dim(hiddenNote(hidden, "offline session", "offline sessions", "falar sessions")))
 	}
 	return nil
-}
-
-// pronoun is how a footer refers to n hidden things.
-func pronoun(n int) string {
-	if n == 1 {
-		return "it"
-	}
-	return "them"
 }

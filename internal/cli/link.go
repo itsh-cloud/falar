@@ -12,10 +12,6 @@ import (
 // errNothingChanged answers a no at a confirmation.
 var errNothingChanged = errors.New("nothing was changed")
 
-// The link steps but the list are confirmed on the controlling terminal,
-// and the terminal is opened before anything else runs, so a caller
-// without one reaches neither socket.
-
 type linkJSON struct {
 	ID          string   `json:"id"`
 	Label       string   `json:"label"`
@@ -30,14 +26,6 @@ type linkJSON struct {
 	Unread      int      `json:"unread"`
 	ExpiresAt   jsonTime `json:"expires_at"`
 	EndedReason *string  `json:"ended_reason"`
-}
-
-// orNull is s, or null when it is empty.
-func orNull(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
 }
 
 func linkToJSON(l daemon.LinkInfo) linkJSON {
@@ -87,11 +75,7 @@ func (c *CLI) listLinks(ctx context.Context, all, asJSON bool) error {
 	case len(shown) == 0:
 		c.printf("No links that have not ended.\n")
 	default:
-		ids := make([]string, len(shown))
-		for i, l := range shown {
-			ids[i] = l.ID
-		}
-		n := idLen(ids...)
+		n := idLenOf(shown, func(l daemon.LinkInfo) string { return l.ID })
 		tb := newTable(column{head: "ID"}, column{head: "LABEL"}, column{head: "STATE"}, column{head: "SESSION"},
 			column{head: "FILES IN"}, column{head: "FILES OUT"}, column{head: "WAKE"}, column{head: "EXPIRES"})
 		var waiting []string
@@ -115,7 +99,7 @@ func (c *CLI) listLinks(ctx context.Context, all, asJSON bool) error {
 		}
 	}
 	if hidden > 0 {
-		c.printf("%s\n", st.dim(plural(hidden, "ended link", "ended links")+" hidden; falar link list --all shows "+pronoun(hidden)))
+		c.printf("%s\n", st.dim(hiddenNote(hidden, "ended link", "ended links", "falar link list")))
 	}
 	return nil
 }
@@ -131,11 +115,7 @@ func linkArg(l daemon.LinkInfo, list []daemon.LinkInfo) string {
 
 // showLink shows one link with everything the list leaves out.
 func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
-	list, err := c.links(ctx)
-	if err != nil {
-		return err
-	}
-	l, err := resolveLink(arg, list)
+	l, err := c.findLink(ctx, arg)
 	if err != nil {
 		return err
 	}
@@ -156,7 +136,7 @@ func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
 	}
 	switch {
 	case l.Holder != "":
-		b.add("Session", txt(l.Session+", held by live session "+short(l.Holder, shortLen)))
+		b.add("Session", txt(l.Session+", held by live session "+shortID(l.Holder)))
 	case l.State != daemon.LinkEnded:
 		b.add("Session", txt(l.Session+"; no live session of that name runs in its directory"))
 	default:
@@ -182,11 +162,7 @@ func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
 	} else {
 		b.add("Wake", txt("off: its messages wait until the session runs"))
 	}
-	unread := "none"
-	if l.Unread > 0 {
-		unread = plural(l.Unread, "message", "messages")
-	}
-	b.add("Unread", txt(unread))
+	b.add("Unread", txt(unreadText(l.Unread)))
 	switch {
 	case l.Ended != "":
 		b.add("Ended", styledTxt(roleDim, l.Ended))
@@ -199,22 +175,8 @@ func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
 
 // linkResult says what a link step left.
 func linkResult(l daemon.LinkInfo) string {
-	return fmt.Sprintf("Link %s (%s) is %s; files in %s, wake %s.", quote(l.Label), escape(short(l.ID, shortLen)), escape(l.State),
+	return fmt.Sprintf("Link %s (%s) is %s; files in %s, wake %s.", quote(l.Label), escape(shortID(l.ID)), escape(l.State),
 		yesNo(l.FilesIn), onOff(l.Wake))
-}
-
-func yesNo(b bool) string {
-	if b {
-		return "yes"
-	}
-	return "no"
-}
-
-func onOff(on bool) string {
-	if on {
-		return "on"
-	}
-	return "off"
 }
 
 // linkSession returns the live session of this device that arg names by
@@ -278,6 +240,10 @@ func askScope(ctx context.Context, t terminal) (files, wake bool, err error) {
 	wake, err = confirmOn(ctx, t, "Let messages over this link wake an idle session?")
 	return files, wake, err
 }
+
+// The link steps below are confirmed on the controlling terminal, and
+// the terminal is opened before anything else runs, so a caller without
+// one reaches neither socket.
 
 // linkInvite asks for the label and the confirmation before the daemon
 // creates anything, so a command that stops early leaves nothing behind.
@@ -449,6 +415,6 @@ func (c *CLI) linkRevoke(ctx context.Context, arg string) error {
 	if _, err := a.LinkRevoke(ctx, l.ID); err != nil {
 		return err
 	}
-	term.Printf("%s\n", st.ok(fmt.Sprintf("Link %s (%s) ended.", quote(l.Label), short(l.ID, shortLen))))
+	term.Printf("%s\n", st.ok(fmt.Sprintf("Link %s (%s) ended.", quote(l.Label), shortID(l.ID))))
 	return nil
 }

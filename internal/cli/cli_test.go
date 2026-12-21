@@ -935,7 +935,7 @@ func TestApproveRequiresIDWhenSeveralPending(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	for _, p := range h.admin.pairings {
-		if !strings.Contains(out, "\n"+short(p.JoinerDevice.String(), shortLen)+"  ") {
+		if !strings.Contains(out, "\n"+shortID(p.JoinerDevice.String())+"  ") {
 			t.Fatalf("the pending devices are not listed:\n%s", out)
 		}
 	}
@@ -1288,11 +1288,11 @@ func TestApproveDisplayOrder(t *testing.T) {
 		return -1
 	}
 	code6, name, id, ask := idx("Code         482913"), idx("Device name  \"\u2068delta\u2069\""),
-		idx("Device ID    "+short(h.admin.approving.JoinerID.String(), shortLen)), idx("Has the new device accepted the code? [y/N]")
+		idx("Device ID    "+shortID(h.admin.approving.JoinerID.String())), idx("Has the new device accepted the code? [y/N]")
 	if lines[code6] != "Code         482913" || code6 >= name || name >= id || id >= ask {
 		t.Fatalf("order code %d, name %d, id %d, question %d:\n%s", code6, name, id, ask, out)
 	}
-	if !strings.HasSuffix(out, "Device \"delta\" ("+short(h.admin.approving.JoinerID.String(), shortLen)+") was added.\n") {
+	if !strings.HasSuffix(out, "Device \"delta\" ("+shortID(h.admin.approving.JoinerID.String())+") was added.\n") {
 		t.Fatalf("result:\n%s", out)
 	}
 }
@@ -1405,7 +1405,7 @@ func TestActivityCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out = h.run(strings.NewReader(buf.String()), "devices", "activity", "compare", peer.String())
-	peerShort := short(peer.String(), shortLen)
+	peerShort := shortID(peer.String())
 	verdict := "Device " + peerShort + "'s block lists envelopes as accepted from this device that this device never signed (or signed differently); " +
 		"if the block came unaltered from device " + peerShort + ", this device's key signed envelopes this device did not send."
 	if code != 1 || !strings.Contains(out, verdict) || !strings.Contains(out, copyNote) {

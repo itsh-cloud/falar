@@ -58,6 +58,50 @@ func plural(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
+// pronoun is how a sentence refers back to n things.
+func pronoun(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
+}
+
+// hiddenNote is the footer of a list that leaves n things out until the
+// list command runs with --all.
+func hiddenNote(n int, one, many, list string) string {
+	return plural(n, one, many) + " hidden; " + list + " --all shows " + pronoun(n)
+}
+
+// unreadText counts unread messages for a block.
+func unreadText(n int) string {
+	if n > 0 {
+		return plural(n, "message", "messages")
+	}
+	return "none"
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// orNull is s, or null when it is empty.
+func orNull(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 // quote quotes a name for prose; cells of tables and blocks are unquoted.
 func quote(name string) string { return `"` + escape(name) + `"` }
 
@@ -92,6 +136,18 @@ func idLen(ids ...string) int {
 		}
 	}
 }
+
+// idLenOf is idLen of the IDs id gives for items.
+func idLenOf[T any](items []T, id func(T) string) int {
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = id(it)
+	}
+	return idLen(ids...)
+}
+
+// shortID is id as human output shows it on its own.
+func shortID(id string) string { return short(id, shortLen) }
 
 // short cuts id to its first n characters.
 func short(id string, n int) string {

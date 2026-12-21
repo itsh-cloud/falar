@@ -222,7 +222,24 @@ func findCommand(args []string) (*command, []string) {
 	return nil, nil
 }
 
+// inGroup picks the commands under prefix, such as "devices".
+func inGroup(prefix string) func(*command) bool {
+	return func(cmd *command) bool { return strings.HasPrefix(cmd.path, prefix+" ") }
+}
+
+func isGroup(prefix string) bool { return slices.ContainsFunc(commands, inGroup(prefix)) }
+
 func isHelp(arg string) bool { return arg == "--help" || arg == "-h" }
+
+// asksHelp reports whether args ask for the command's help. A harness
+// passes its own arguments to hook, so only a lone --help asks for help
+// there.
+func (cmd *command) asksHelp(args []string) bool {
+	if cmd.path == "hook" {
+		return len(args) == 1 && isHelp(args[0])
+	}
+	return slices.ContainsFunc(args, isHelp)
+}
 
 // parsed holds a command's positional arguments and the flags it was
 // given, a flag without a value mapped to "".
@@ -299,10 +316,11 @@ func overviewWidth() int {
 
 // overview lists the commands pick picks, one line each.
 func overview(pick func(*command) bool) string {
+	w := overviewWidth()
 	var b strings.Builder
 	for _, cmd := range commands {
 		if pick(cmd) {
-			fmt.Fprintf(&b, "  %-*s  %s\n", overviewWidth(), cmd.display(), cmd.summary)
+			fmt.Fprintf(&b, "  %-*s  %s\n", w, cmd.display(), cmd.summary)
 		}
 	}
 	return b.String()
@@ -356,7 +374,7 @@ func (cmd *command) helpText() string {
 // groupHelp is the help of the commands under prefix: their overview,
 // then the synopses and flags of each that takes flags.
 func groupHelp(prefix string) string {
-	in := func(cmd *command) bool { return strings.HasPrefix(cmd.path, prefix+" ") }
+	in := inGroup(prefix)
 	text := commands[slices.IndexFunc(commands, in)].group + "\n" + overview(in)
 	for _, cmd := range commands {
 		if in(cmd) && len(cmd.flags) > 0 {
@@ -374,7 +392,7 @@ func (c *CLI) help(words []string) error {
 		c.printf("%s", usageText())
 	case cmd != nil:
 		c.printf("%s", cmd.helpText())
-	case slices.ContainsFunc(commands, func(cmd *command) bool { return strings.HasPrefix(cmd.path, path+" ") }):
+	case isGroup(path):
 		c.printf("%s", groupHelp(path))
 	default:
 		return usagef("unknown command %q", path)
@@ -395,16 +413,14 @@ func (c *CLI) dispatch(ctx context.Context, args []string) error {
 	cmd, rest := findCommand(args)
 	if cmd == nil {
 		words := args[:1]
-		if len(args) > 1 && slices.ContainsFunc(commands, func(cmd *command) bool { return strings.HasPrefix(cmd.path, args[0]+" ") }) {
+		if len(args) > 1 && isGroup(args[0]) {
 			words = args[:2]
 		}
 		return usagef("unknown command %q", strings.Join(words, " "))
 	}
-	// A harness passes its own arguments to hook, so only a lone --help
-	// asks for help there.
-	if (cmd.path == "hook" && len(rest) == 1 && isHelp(rest[0])) || (cmd.path != "hook" && slices.ContainsFunc(rest, isHelp)) {
+	if cmd.asksHelp(rest) {
 		words := args[:len(args)-len(rest)]
-		if alias := listAliases[strings.Join(words, " ")]; alias != "" && cmd.path == alias {
+		if listAliases[strings.Join(words, " ")] == cmd.path {
 			return c.help(words)
 		}
 		return c.help(strings.Fields(cmd.path))
