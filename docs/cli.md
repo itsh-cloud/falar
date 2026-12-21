@@ -1,6 +1,6 @@
 # falar command line output
 
-This page describes what the `falar` commands print: the layout of human output, how commands name sessions, links and devices, and the JSON that lists and detail views print with `--json`. `falar help` lists the commands, and `falar help COMMAND` shows a command's flags.
+The `falar` commands print human output, and lists and detail views print JSON with `--json`. Commands name sessions, links and devices by name, ID or ID prefix. `falar help` lists the commands, and `falar help COMMAND` shows a command's flags.
 
 ## Human output
 
