@@ -17,6 +17,7 @@ import (
 	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/internal/keystore"
 	"falar.dev/falar/internal/paths"
+	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/devicekey"
@@ -67,6 +68,7 @@ type config struct {
 	transports   []relay.Transport // nil: the relay client's order
 	now          func() time.Time
 	pidAlive     func(int) bool
+	procs        func(int) (proctab.Proc, error) // nil: proctab.Read
 	waitTimer    func(time.Duration) <-chan time.Time
 	retryBase    time.Duration // first outbox backoff
 	tick         time.Duration // outbox poll interval
@@ -168,8 +170,8 @@ type daemon struct {
 	pushes *dirtySet // sessions to report to the relay
 	wakes  *dirtySet // sessions to check for a wake
 	// mcpPIDs holds, per Codex session, the falar mcp processes that
-	// registered for it in this run, under sessMu.
-	mcpPIDs map[string]map[int]bool
+	// registered for it in this run with their start times, under sessMu.
+	mcpPIDs map[string]map[int]int64
 
 	turnMu      sync.Mutex
 	turns       map[string]*turn             // by session
@@ -182,6 +184,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	}
 	if cfg.pidAlive == nil {
 		cfg.pidAlive = pidAlive
+	}
+	if cfg.procs == nil {
+		cfg.procs = proctab.Read
 	}
 	if cfg.waitTimer == nil {
 		cfg.waitTimer = time.After
@@ -250,7 +255,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		recent: map[[sha256.Size]byte]time.Time{}, senderSyncs: map[devicekey.ID]time.Time{},
 		approvals: map[string]*approval{}, warnLogged: map[string]time.Time{}, raised: map[string]raisedWarning{},
 		keyRetry: map[devicekey.ID]time.Time{}, files: newFileState(),
-		pushes: newDirtySet(), wakes: newDirtySet(), mcpPIDs: map[string]map[int]bool{}, turns: map[string]*turn{},
+		pushes: newDirtySet(), wakes: newDirtySet(), mcpPIDs: map[string]map[int]int64{}, turns: map[string]*turn{},
 		wakeWaiters: map[string][]chan WakeAnswer{},
 	}
 	cm.beforeResend = d.reuploadKey

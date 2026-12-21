@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/names"
@@ -36,6 +37,57 @@ const (
 func pidAlive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// alive reports whether process pid still exists as the one that started
+// at start; a start of 0 is not known and the PID alone decides.
+func (d *daemon) alive(pid int, start int64) bool {
+	return d.cfg.pidAlive(pid) && (start == 0 || proctab.Same(d.cfg.procs, pid, start))
+}
+
+// registerPeer is register for the falar mcp process peer: it and its
+// parent, the harness, come from the process table, never from the body.
+func (d *daemon) registerPeer(ctx context.Context, peer Cred, r Register) (LocalSession, error) {
+	invalid := userErr(http.StatusBadRequest, "invalid harness process ID")
+	self, err := d.cfg.procs(peer.PID)
+	if err != nil {
+		return LocalSession{}, invalid
+	}
+	harness := self
+	if !r.SelfBound {
+		if harness, err = d.cfg.procs(self.PPID); err != nil {
+			return LocalSession{}, invalid
+		}
+	}
+	r.HarnessPID, r.HarnessStart = harness.PID, harness.Start
+	r.MCPPID, r.MCPStart = self.PID, self.Start
+	return d.register(ctx, r)
+}
+
+// maxHookAncestors bounds the walk up from a hook; a harness runs a hook
+// through a shell or two, never deeper.
+const maxHookAncestors = 8
+
+// hookPeer is hookEvent for the hook process peer.
+func (d *daemon) hookPeer(ctx context.Context, peer Cred, e HookEvent) (HookAnswer, error) {
+	e.HarnessPID, e.HarnessStart = d.hookHarness(peer.PID)
+	return d.hookEvent(ctx, e)
+}
+
+// hookHarness finds the harness that runs the hook process peer: the
+// nearest process with a harness's name, else peer's parent. It returns 0
+// when neither can be read.
+func (d *daemon) hookHarness(peer int) (pid int, start int64) {
+	chain := proctab.Ancestors(d.cfg.procs, peer, 1+maxHookAncestors)
+	for _, p := range chain {
+		if proctab.HarnessName(p.Name) != "" {
+			return p.PID, p.Start
+		}
+	}
+	if len(chain) < 2 {
+		return 0, 0
+	}
+	return chain[1].PID, chain[1].Start
 }
 
 func newSessionID() (string, error) {
@@ -96,9 +148,9 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 		return LocalSession{}, userErr(http.StatusBadRequest, "invalid working directory")
 	}
 	byThread := harness == api.HarnessCodex && hid != ""
-	pid := r.HarnessPID
+	pid, start := r.HarnessPID, r.HarnessStart
 	if byThread {
-		pid = r.MCPPID
+		pid, start = r.MCPPID, r.MCPStart
 	}
 	d.sessMu.Lock()
 	s, push, err := func() (store.Session, bool, error) {
@@ -107,11 +159,11 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 		var err error
 		if byThread {
 			s, ok, err = d.store.LiveSessionByHarnessID(harness, hid)
-			if ok && (s.HarnessPID == 0 || !d.cfg.pidAlive(s.HarnessPID)) {
-				setHarnessPID(&s, pid)
+			if ok && (s.HarnessPID == 0 || !d.alive(s.HarnessPID, s.HarnessStart)) {
+				setHarnessPID(&s, pid, start)
 			}
 		} else {
-			s, ok, err = d.store.SessionByPID(pid)
+			s, ok, err = d.sessionByProc(pid, start)
 			if ok && s.HarnessSessionID == "" {
 				s.HarnessSessionID = hid
 			}
@@ -122,22 +174,28 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 		if ok {
 			wasActive := s.Status == api.StatusActive
 			s.LastActive, s.Status = d.nowSecond(), api.StatusActive
+			s.MCPPID, s.MCPStart = r.MCPPID, r.MCPStart
 			fillDir(&s, r.Workdir)
 			return s, !wasActive, d.store.UpsertSession(s)
 		}
 		if hid != "" {
-			if s, ok, err = d.reclaim(harness, hid, pid, r.Workdir); err != nil || ok {
-				return s, ok, err
+			if s, ok, err = d.reclaim(harness, hid, pid, start, r.Workdir); err != nil {
+				return s, false, err
 			}
 		}
-		s, err = d.newSession(harness, r.Workdir, pid, hid)
-		return s, err == nil, err
+		if !ok {
+			if s, err = d.newSession(harness, r.Workdir, pid, start, hid); err != nil {
+				return s, false, err
+			}
+		}
+		s.MCPPID, s.MCPStart = r.MCPPID, r.MCPStart
+		return s, true, d.store.UpsertSession(s)
 	}()
 	if err == nil && byThread && pid > 0 {
 		if d.mcpPIDs[s.ID] == nil {
-			d.mcpPIDs[s.ID] = map[int]bool{}
+			d.mcpPIDs[s.ID] = map[int]int64{}
 		}
-		d.mcpPIDs[s.ID][pid] = true
+		d.mcpPIDs[s.ID][pid] = start
 	}
 	d.sessMu.Unlock()
 	if err != nil {
@@ -149,8 +207,36 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 	return LocalSession{ID: s.ID, Name: s.Name}, nil
 }
 
+// sessionByProc returns the live session of the process pid that started
+// at start. A session of an earlier process with that PID is ended first,
+// and one stored without a start time takes this one. The caller holds
+// sessMu.
+func (d *daemon) sessionByProc(pid int, start int64) (store.Session, bool, error) {
+	s, ok, err := d.store.SessionByPID(pid)
+	if err != nil || !ok || start == 0 || s.HarnessStart == start {
+		return s, ok, err
+	}
+	if s.HarnessStart == 0 {
+		s.HarnessStart = start
+		return s, true, nil
+	}
+	if err := d.endStored(&s); err != nil {
+		return store.Session{}, false, err
+	}
+	d.pushes.add(s.ID)
+	return store.Session{}, false, nil
+}
+
+// endStored ends the live session s in the store; the caller holds sessMu
+// and reports the end to the relay.
+func (d *daemon) endStored(s *store.Session) error {
+	s.Status, s.EndedAt = api.StatusOffline, d.nowSecond()
+	delete(d.mcpPIDs, s.ID) // a PID left there may be reused
+	return d.store.UpsertSession(*s)
+}
+
 // newSession stores a new live session; the caller holds sessMu.
-func (d *daemon) newSession(harness, workdir string, pid int, harnessSessionID string) (store.Session, error) {
+func (d *daemon) newSession(harness, workdir string, pid int, start int64, harnessSessionID string) (store.Session, error) {
 	base, label := unknownWorkdir, defaultLabel
 	if b := filepath.Base(workdir); names.ValidName(b) == nil && b != "." && b != "/" {
 		base = b
@@ -172,7 +258,7 @@ func (d *daemon) newSession(harness, workdir string, pid int, harnessSessionID s
 	if name, err = d.claimName(name, dir, id); err != nil {
 		return store.Session{}, err
 	}
-	s := store.Session{ID: id, HarnessPID: pid, Harness: harness, Workdir: base, Name: name,
+	s := store.Session{ID: id, HarnessPID: pid, HarnessStart: start, Harness: harness, Workdir: base, Name: name,
 		Status: api.StatusActive, LastActive: d.nowSecond(), HarnessSessionID: harnessSessionID, Dir: dir}
 	return s, d.store.UpsertSession(s)
 }
@@ -265,17 +351,17 @@ func linkClaim(links []store.Link, name, dir string) (linked, mine bool) {
 // keeps its name unless another live session holds it or a link reserves
 // it (claimName), and takes its directory from workdir if it has none. The
 // caller holds sessMu.
-func (d *daemon) reclaim(harness, hid string, pid int, workdir string) (store.Session, bool, error) {
+func (d *daemon) reclaim(harness, hid string, pid int, start int64, workdir string) (store.Session, bool, error) {
 	s, ok, err := d.store.LiveSessionByHarnessID(harness, hid)
 	if err != nil {
 		return store.Session{}, false, err
 	}
-	if !ok || s.HarnessPID == 0 || d.cfg.pidAlive(s.HarnessPID) {
+	if !ok || s.HarnessPID == 0 || d.alive(s.HarnessPID, s.HarnessStart) {
 		if s, ok, err = d.store.EndedSessionByHarnessID(harness, hid); err != nil || !ok {
 			return store.Session{}, false, err
 		}
 	}
-	s.HarnessPID, s.PermissionMode, s.HookSeenAt = pid, modeUnknown, time.Time{}
+	s.HarnessPID, s.HarnessStart, s.PermissionMode, s.HookSeenAt = pid, start, modeUnknown, time.Time{}
 	s.EndedAt, s.Status, s.LastActive = time.Time{}, api.StatusActive, d.nowSecond()
 	fillDir(&s, workdir)
 	// A revival in another directory is a session of that directory, so a
@@ -303,30 +389,29 @@ func ownedDir(path string) bool {
 }
 
 // liveMCP returns a live falar mcp process that registered for the Codex
-// session id in this run, or 0, and forgets the dead ones. Any of them
+// session id in this run with its start time, or 0, and forgets the dead ones. Any of them
 // keeps the session live: the first to bind may be a subagent's. The
 // caller holds sessMu.
-func (d *daemon) liveMCP(id string) int {
-	live := 0
-	for pid := range d.mcpPIDs[id] {
+func (d *daemon) liveMCP(id string) (pid int, start int64) {
+	for p, st := range d.mcpPIDs[id] {
 		switch {
-		case !d.cfg.pidAlive(pid):
-			delete(d.mcpPIDs[id], pid)
-		case live == 0 || pid < live:
-			live = pid
+		case !d.alive(p, st):
+			delete(d.mcpPIDs[id], p)
+		case pid == 0 || p < pid:
+			pid, start = p, st
 		}
 	}
-	return live
+	return pid, start
 }
 
-// setHarnessPID binds s to the process pid. The permission mode and the
+// setHarnessPID binds s to the process pid that started at start. The permission mode and the
 // hooks seen belong to the harness process, so another process starts
 // without them; a first bind keeps them.
-func setHarnessPID(s *store.Session, pid int) {
-	if s.HarnessPID != 0 && s.HarnessPID != pid {
+func setHarnessPID(s *store.Session, pid int, start int64) {
+	if s.HarnessPID != 0 && (s.HarnessPID != pid || s.HarnessStart != start) {
 		s.PermissionMode, s.HookSeenAt = modeUnknown, time.Time{}
 	}
-	s.HarnessPID = pid
+	s.HarnessPID, s.HarnessStart = pid, start
 }
 
 // Hook values. A permission mode outside permissionModes is kept as
@@ -437,7 +522,7 @@ func (d *daemon) recordHook(e HookEvent) (s store.Session, push bool, err error)
 	if codex {
 		s, ok, err = d.store.LiveSessionByHarnessID(e.Harness, e.HarnessSessionID)
 	} else {
-		s, ok, err = d.store.SessionByPID(e.HarnessPID)
+		s, ok, err = d.sessionByProc(e.HarnessPID, e.HarnessStart)
 	}
 	if err != nil {
 		return s, false, err
@@ -445,9 +530,9 @@ func (d *daemon) recordHook(e HookEvent) (s store.Session, push bool, err error)
 	if !ok && e.Event == HookSessionEnd {
 		return s, false, errUnknownSession
 	}
-	pid := e.HarnessPID
+	pid, start := e.HarnessPID, e.HarnessStart
 	if codex {
-		pid = 0
+		pid, start = 0, 0
 	}
 	switch {
 	case ok:
@@ -456,13 +541,13 @@ func (d *daemon) recordHook(e HookEvent) (s store.Session, push bool, err error)
 			s.HarnessSessionID = e.HarnessSessionID
 		}
 	case codex || e.Event == HookSessionStart && e.Source == "resume":
-		if s, ok, err = d.reclaim(e.Harness, e.HarnessSessionID, pid, e.Workdir); err != nil {
+		if s, ok, err = d.reclaim(e.Harness, e.HarnessSessionID, pid, start, e.Workdir); err != nil {
 			return s, false, err
 		}
 		push = ok
 	}
 	if !ok {
-		if s, err = d.newSession(e.Harness, e.Workdir, pid, e.HarnessSessionID); err != nil {
+		if s, err = d.newSession(e.Harness, e.Workdir, pid, start, e.HarnessSessionID); err != nil {
 			return s, false, err
 		}
 		push = true
@@ -484,8 +569,7 @@ func (d *daemon) recordHook(e HookEvent) (s store.Session, push bool, err error)
 			s.PermissionMode = modeUnknown
 		}
 		if e.Event == HookSessionEnd && e.Reason != "clear" && e.Reason != "resume" {
-			s.Status, s.EndedAt, push = api.StatusOffline, now, true
-			delete(d.mcpPIDs, s.ID) // a PID left there may be reused
+			return s, true, d.endStored(&s)
 		}
 	}
 	return s, push, d.store.UpsertSession(s)
@@ -533,8 +617,18 @@ func (ds *dirtySet) drain(ctx context.Context, fn func(context.Context, string))
 // pushStored reports a session to the relay as stored now.
 func (d *daemon) pushStored(ctx context.Context, id string) {
 	if s, ok, err := d.store.Session(id); err == nil && ok {
+		if !s.EndedAt.IsZero() {
+			d.forgetTurn(id)
+		}
 		d.push(ctx, s)
 	}
+}
+
+// forgetTurn drops the turn state of an ended session.
+func (d *daemon) forgetTurn(id string) {
+	d.turnMu.Lock()
+	defer d.turnMu.Unlock()
+	delete(d.turns, id)
 }
 
 // push reports a session to the relay. A failure is retried by the next
@@ -638,9 +732,9 @@ func (d *daemon) checkSessions(ctx context.Context) {
 	now := d.nowSecond()
 	var changed []store.Session
 	for _, s := range live {
-		if s.Harness == api.HarnessCodex && (s.HarnessPID == 0 || !d.cfg.pidAlive(s.HarnessPID)) {
-			if pid := d.liveMCP(s.ID); pid != 0 {
-				s.HarnessPID = pid
+		if s.Harness == api.HarnessCodex && (s.HarnessPID == 0 || !d.alive(s.HarnessPID, s.HarnessStart)) {
+			if pid, start := d.liveMCP(s.ID); pid != 0 {
+				s.HarnessPID, s.HarnessStart = pid, start
 				if err := d.store.UpsertSession(s); err != nil {
 					d.log.Error("cannot update a session", "err", err)
 				}
@@ -650,7 +744,7 @@ func (d *daemon) checkSessions(ctx context.Context) {
 		switch {
 		case s.HarnessPID == 0 && now.Sub(cmp.Or(s.HookSeenAt, s.LastActive)) >= codexUnboundAge:
 			status = api.StatusOffline
-		case s.HarnessPID != 0 && !d.cfg.pidAlive(s.HarnessPID):
+		case s.HarnessPID != 0 && !d.alive(s.HarnessPID, s.HarnessStart):
 			status = api.StatusOffline
 		case now.Sub(s.LastActive) < activeWindow:
 			status = api.StatusActive
@@ -660,10 +754,11 @@ func (d *daemon) checkSessions(ctx context.Context) {
 		}
 		s.Status = status
 		if status == api.StatusOffline {
-			s.EndedAt = now
-			delete(d.mcpPIDs, s.ID)
+			err = d.endStored(&s)
+		} else {
+			err = d.store.UpsertSession(s)
 		}
-		if err := d.store.UpsertSession(s); err != nil {
+		if err != nil {
 			d.log.Error("cannot update a session", "err", err)
 			continue
 		}
@@ -672,9 +767,7 @@ func (d *daemon) checkSessions(ctx context.Context) {
 	d.sessMu.Unlock()
 	for _, s := range changed {
 		if !s.EndedAt.IsZero() {
-			d.turnMu.Lock()
-			delete(d.turns, s.ID)
-			d.turnMu.Unlock()
+			d.forgetTurn(s.ID)
 		}
 		d.push(ctx, s)
 	}

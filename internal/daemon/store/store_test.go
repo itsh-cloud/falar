@@ -367,6 +367,43 @@ func TestMigration4KeepsSessions(t *testing.T) {
 	}
 }
 
+func TestMigrationSessionStarts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := prepareFile(path); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path+dsnParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := len(migrations) - 1
+	qs := append(slices.Clone(migrations[:old]), fmt.Sprintf("PRAGMA user_version = %d", old),
+		fmt.Sprintf(`INSERT INTO sessions (id, harness_pid, harness, workdir, name, status, last_active)
+		VALUES ('sa', 7, 'claude-code', 'w', 'm/w', 'active', %d)`, unix(t0)))
+	for _, q := range qs {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	_ = db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	got, ok, err := s.Session("sa")
+	if err != nil || !ok || got.HarnessPID != 7 || got.HarnessStart != 0 || got.MCPPID != 0 || got.MCPStart != 0 {
+		t.Fatalf("migrated session: %+v %v %v", got, ok, err)
+	}
+	got.HarnessStart, got.MCPPID, got.MCPStart = 11, 22, 33
+	if err := s.UpsertSession(got); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := s.Session("sa"); err != nil || again != got {
+		t.Fatalf("stored session: %+v %v, want %+v", again, err, got)
+	}
+}
+
 func queue(t *testing.T, s *Store, to devicekey.ID, id string, at time.Time) uint64 {
 	t.Helper()
 	return queueLane(t, s, to, LaneText, id, at)

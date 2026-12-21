@@ -649,17 +649,23 @@ type Session struct {
 	// Dir is the directory the name came from, cleaned and with symlinks
 	// resolved; empty when it is not known.
 	Dir string
+	// MCPPID is the falar mcp that registered last. The start times tell
+	// a process from a later one with its PID; 0 is unknown.
+	HarnessStart int64
+	MCPPID       int
+	MCPStart     int64
 }
 
 const sessionCols = "id, harness_pid, harness, workdir, name, status, last_active, ended_at, " +
-	"harness_session_id, hook_seen_at, codex_home, permission_mode, dir"
+	"harness_session_id, hook_seen_at, codex_home, permission_mode, dir, harness_start, mcp_pid, mcp_start"
 
 func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var se Session
 	var last int64
 	var ended, hookSeen sql.NullInt64
 	if err := row.Scan(&se.ID, &se.HarnessPID, &se.Harness, &se.Workdir, &se.Name, &se.Status, &last, &ended,
-		&se.HarnessSessionID, &hookSeen, &se.CodexHome, &se.PermissionMode, &se.Dir); err != nil {
+		&se.HarnessSessionID, &hookSeen, &se.CodexHome, &se.PermissionMode, &se.Dir,
+		&se.HarnessStart, &se.MCPPID, &se.MCPStart); err != nil {
 		return Session{}, err
 	}
 	se.LastActive = fromUnix(last)
@@ -674,14 +680,16 @@ func nullTime(t time.Time) sql.NullInt64 {
 
 // UpsertSession creates or replaces the session with se.ID.
 func (s *Store) UpsertSession(se Session) error {
-	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET harness_pid = excluded.harness_pid, harness = excluded.harness,
 		workdir = excluded.workdir, name = excluded.name, status = excluded.status,
 		last_active = excluded.last_active, ended_at = excluded.ended_at,
 		harness_session_id = excluded.harness_session_id, hook_seen_at = excluded.hook_seen_at,
-		codex_home = excluded.codex_home, permission_mode = excluded.permission_mode, dir = excluded.dir`,
+		codex_home = excluded.codex_home, permission_mode = excluded.permission_mode, dir = excluded.dir,
+		harness_start = excluded.harness_start, mcp_pid = excluded.mcp_pid, mcp_start = excluded.mcp_start`,
 		se.ID, se.HarnessPID, se.Harness, se.Workdir, se.Name, se.Status, unix(se.LastActive), nullTime(se.EndedAt),
-		se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode, se.Dir)
+		se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode, se.Dir,
+		se.HarnessStart, se.MCPPID, se.MCPStart)
 }
 
 func (s *Store) oneSession(where string, args ...any) (Session, bool, error) {

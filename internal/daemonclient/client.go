@@ -128,8 +128,8 @@ func dial(path string, deadline time.Time) (*Client, error) {
 	return nil, ErrNoDaemon
 }
 
-// peerUID is daemon.PeerUID; tests replace it.
-var peerUID = daemon.PeerUID
+// peerCred is daemon.PeerCred; tests replace it.
+var peerCred = daemon.PeerCred
 
 // dialSocket connects to the unix socket at path and keeps the connection
 // only when a process of this user serves it.
@@ -139,7 +139,7 @@ func dialSocket(ctx context.Context, path string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if uid, err := peerUID(c); err != nil || uid != os.Getuid() {
+	if peer, err := peerCred(c); err != nil || peer.UID != os.Getuid() {
 		_ = c.Close()
 		return nil, ErrOtherUser
 	}

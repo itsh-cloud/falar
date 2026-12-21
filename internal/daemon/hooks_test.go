@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/devicekey"
@@ -570,10 +572,17 @@ func TestReadInStop(t *testing.T) {
 }
 
 func TestHookRoute(t *testing.T) {
-	tn := newNet(t, "alpha", "beta")
+	var harness atomic.Int64
+	tn := newNetWith(t, func(c *config) {
+		c.procs = func(pid int) (proctab.Proc, error) {
+			return procTable(proctab.Proc{PID: os.Getpid(), PPID: int(harness.Load()), Name: "falar"},
+				proctab.Proc{PID: int(harness.Load()), PPID: 1, Name: "claude", Start: 5})(pid)
+		}
+	}, "alpha", "beta")
 	a, b := tn.nodes[0], tn.nodes[1]
 	sock, _ := serveNode(t, a, nil)
 	h := newClaude(a)
+	harness.Store(int64(h.pid))
 	a.deliverIn(h.falar, "s-b", b.id, "x")
 	e := h.event(HookUserPromptSubmit)
 	e.Workdir = "/home/x/proj"

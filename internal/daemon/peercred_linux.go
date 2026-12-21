@@ -7,25 +7,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// PeerUID returns the uid of the process on the other end of a unix socket.
-func PeerUID(c net.Conn) (int, error) {
+// PeerCred returns the process on the other end of a unix socket.
+func PeerCred(c net.Conn) (Cred, error) {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
-		return 0, errors.New("daemon: not a unix socket")
+		return Cred{}, errors.New("daemon: not a unix socket")
 	}
 	raw, err := uc.SyscallConn()
 	if err != nil {
-		return 0, err
+		return Cred{}, err
 	}
 	var cred *unix.Ucred
 	var cerr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
 	}); err != nil {
-		return 0, err
+		return Cred{}, err
 	}
 	if cerr != nil {
-		return 0, cerr
+		return Cred{}, cerr
 	}
-	return int(cred.Uid), nil
+	return Cred{UID: int(cred.Uid), PID: int(cred.Pid)}, nil
 }
