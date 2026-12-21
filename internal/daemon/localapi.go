@@ -609,49 +609,56 @@ func (sv *server) serve(ctx context.Context, ln net.Listener, admin bool) error 
 
 var errNotSetUp = userErr(http.StatusServiceUnavailable, "%s", StateNotSetUp)
 
-func (sv *server) handler(admin bool) http.Handler {
-	mux := http.NewServeMux()
-	if admin {
-		mux.HandleFunc("GET /devices", route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]DeviceInfo, error) {
+// adminRoute is a route of admin.sock. It is refused to a caller an agent
+// may be running, as terminalCheck decides, unless open says why not.
+type adminRoute struct {
+	pattern string
+	open    string
+	handle  http.HandlerFunc
+}
+
+func (sv *server) adminRoutes() []adminRoute {
+	return []adminRoute{
+		{"GET /devices", "lists what every device sees", route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]DeviceInfo, error) {
 			return d.devices()
-		}))
-		mux.HandleFunc("POST /devices/rotations", route(sv, (*daemon).rotations))
-		mux.HandleFunc("POST /devices/activity", route(sv, (*daemon).activity))
-		mux.HandleFunc("GET /pairings", route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]api.PairingSummary, error) {
+		})},
+		{"POST /devices/rotations", "lists the public chain", route(sv, (*daemon).rotations)},
+		{"POST /devices/activity", "reads this device's own records", route(sv, (*daemon).activity)},
+		{"GET /pairings", "lists waiting devices without their codes", route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]api.PairingSummary, error) {
 			return d.pairings(ctx)
-		}))
-		mux.HandleFunc("POST /pairings/{id}/approve", routeID(sv, (*daemon).approve))
-		mux.HandleFunc("POST /pairings/{id}/confirm", routeID(sv, (*daemon).confirm))
-		mux.HandleFunc("POST /pairings/{id}/abort", routeID(sv, func(d *daemon, ctx context.Context, id string) (struct{}, error) {
+		})},
+		{"POST /pairings/{id}/approve", "", routeID(sv, (*daemon).approve)},
+		{"POST /pairings/{id}/confirm", "", routeID(sv, (*daemon).confirm)},
+		{"POST /pairings/{id}/abort", "", routeID(sv, func(d *daemon, ctx context.Context, id string) (struct{}, error) {
 			return struct{}{}, d.abortPairing(ctx, id)
-		}))
-		mux.HandleFunc("GET "+PathLinkSessions, route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]LinkSession, error) {
-			return d.linkSessions()
-		}))
-		mux.HandleFunc("POST "+PathLinkInvite, route(sv, (*daemon).inviteLink))
-		mux.HandleFunc("POST "+PathLinkRedeem, route(sv, (*daemon).redeemLink))
-		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepAccept, routeLink(sv, (*daemon).acceptLink))
-		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepScope, routeLink(sv, (*daemon).scopeLink))
-		mux.HandleFunc("POST "+PathLinks+"/{id}/"+LinkStepRevoke, routeID(sv, (*daemon).revokeLink))
-		mux.HandleFunc("POST /sessions/{id}/end", routeID(sv, (*daemon).endSession))
-		mux.HandleFunc("GET "+PathAccount, route(sv, func(d *daemon, ctx context.Context, _ struct{}) (api.Account, error) {
-			return d.accountInfo(ctx)
-		}))
-		mux.HandleFunc("POST "+PathWithdraw, route(sv, (*daemon).withdraw))
-		mux.HandleFunc("POST /devices/{id}/revoke", routeID(sv, func(d *daemon, ctx context.Context, id string) (Revoked, error) {
+		})},
+		{"POST /devices/{id}/revoke", "", routeID(sv, func(d *daemon, ctx context.Context, id string) (Revoked, error) {
 			dev, err := devicekey.ParseID(id)
 			if err != nil {
 				return Revoked{}, userErr(http.StatusBadRequest, "invalid device ID")
 			}
 			return d.revoke(ctx, dev)
-		}))
+		})},
+		{"GET " + PathLinkSessions, "lists the live sessions", route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]LinkSession, error) {
+			return d.linkSessions()
+		})},
+		{"POST " + PathLinkInvite, "", route(sv, (*daemon).inviteLink)},
+		{"POST " + PathLinkRedeem, "", route(sv, (*daemon).redeemLink)},
+		{"POST " + PathLinks + "/{id}/" + LinkStepAccept, "", routeLink(sv, (*daemon).acceptLink)},
+		{"POST " + PathLinks + "/{id}/" + LinkStepScope, "", routeLink(sv, (*daemon).scopeLink)},
+		{"POST " + PathLinks + "/{id}/" + LinkStepRevoke, "", routeID(sv, (*daemon).revokeLink)},
+		{"POST /sessions/{id}/end", "", routeID(sv, (*daemon).endSession)},
+		{"GET " + PathAccount, "reads the account", route(sv, func(d *daemon, ctx context.Context, _ struct{}) (api.Account, error) {
+			return d.accountInfo(ctx)
+		})},
+		{"POST " + PathWithdraw, "", route(sv, (*daemon).withdraw)},
 		// Served set up or not: every command asks before it confirms.
-		mux.HandleFunc("POST "+PathTerminalCheck, func(w http.ResponseWriter, r *http.Request) {
+		{"POST " + PathTerminalCheck, "is the check itself", func(w http.ResponseWriter, r *http.Request) {
 			sv.answer(w, struct{}{}, sv.terminalCheck(r.Context()))
-		})
+		}},
 		// Served set up or not: a login that moves the device's state
 		// aside stops the daemon first.
-		mux.HandleFunc("POST /shutdown", func(w http.ResponseWriter, _ *http.Request) {
+		{"POST /shutdown", "only stops the daemon, which login does before the device is set up", func(w http.ResponseWriter, _ *http.Request) {
 			if sv.shutdown == nil {
 				sv.fail(w, userErr(http.StatusNotFound, "this daemon cannot be shut down"))
 				return
@@ -661,7 +668,31 @@ func (sv *server) handler(admin bool) http.Handler {
 				f.Flush()
 			}
 			sv.shutdown()
-		})
+		}},
+	}
+}
+
+// userOnly runs h only for a caller terminalCheck does not refuse.
+func (sv *server) userOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := sv.terminalCheck(r.Context()); err != nil {
+			sv.fail(w, err)
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (sv *server) handler(admin bool) http.Handler {
+	mux := http.NewServeMux()
+	if admin {
+		for _, r := range sv.adminRoutes() {
+			h := r.handle
+			if r.open == "" {
+				h = sv.userOnly(h)
+			}
+			mux.HandleFunc(r.pattern, h)
+		}
 		return mux
 	}
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {

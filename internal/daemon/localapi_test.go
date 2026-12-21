@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/paths"
+	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/pairing"
 )
@@ -31,15 +32,29 @@ func socketClient(path string) *http.Client {
 	}}}
 }
 
-// serveNode serves n's daemon on two sockets in a fresh directory.
+// serveNode serves n's daemon on two sockets in a fresh directory, to
+// callers that are in a terminal of the user's own.
 func serveNode(t *testing.T, n *node, peer func(net.Conn) (Cred, error)) (daemonSock, adminSock string) {
 	t.Helper()
-	dir := t.TempDir()
 	sv := newServer(slog.New(slog.NewTextHandler(n.log, nil)))
 	if peer != nil {
 		sv.peerCred = peer
 	}
+	sv.procs = callerBelow("bash")
 	sv.core.Store(n.d)
+	return serveSockets(t, sv)
+}
+
+// callerBelow is a process table in which the test process, the caller of
+// every local request, runs in a terminal below process 800 named top.
+func callerBelow(top string) func(int) (proctab.Proc, error) {
+	return procTable(proctab.Proc{PID: os.Getpid(), PPID: 900, Name: "falar", TTY: 9},
+		proctab.Proc{PID: 900, PPID: 800, Name: "sh"}, proctab.Proc{PID: 800, PPID: 1, Name: top, Start: 7})
+}
+
+func serveSockets(t *testing.T, sv *server) (daemonSock, adminSock string) {
+	t.Helper()
+	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	for _, s := range []struct {

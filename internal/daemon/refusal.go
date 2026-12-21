@@ -13,7 +13,7 @@ import (
 const TextRefused = "only your user confirms this, in a terminal of their own; do not try another way"
 
 // PathTerminalCheck is the admin.sock route a command calls before it asks
-// for a confirmation on its terminal.
+// anything on its terminal. The routes that act check their own caller.
 const PathTerminalCheck = "/terminal/check"
 
 // maxAncestry bounds the walk up from a terminal command. A longer chain

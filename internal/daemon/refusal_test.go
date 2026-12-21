@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"falar.dev/falar/internal/proctab"
@@ -181,22 +183,8 @@ func TestTerminalCheckRoute(t *testing.T) {
 	serve := func(core *daemon, top string) (sock, admin string) {
 		sv := newServer(n.d.log)
 		sv.core.Store(core)
-		// The daemon and the caller are the test process.
-		sv.procs = procTable(proctab.Proc{PID: os.Getpid(), PPID: 900, Name: "falar", TTY: 9},
-			proctab.Proc{PID: 900, PPID: 800, Name: "sh"}, proctab.Proc{PID: 800, PPID: 1, Name: top, Start: 7})
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-		dir := t.TempDir()
-		socks := map[bool]string{}
-		for _, isAdmin := range []bool{false, true} {
-			socks[isAdmin] = filepath.Join(dir, map[bool]string{false: "d", true: "a"}[isAdmin])
-			ln, err := sv.listen(socks[isAdmin])
-			if err != nil {
-				t.Fatal(err)
-			}
-			go func() { _ = sv.serve(ctx, ln, isAdmin) }()
-		}
-		return socks[false], socks[true]
+		sv.procs = callerBelow(top)
+		return serveSockets(t, sv)
 	}
 	check := func(sock string) (int, string) { return call(t, sock, http.MethodPost, PathTerminalCheck, nil, nil) }
 
@@ -248,5 +236,90 @@ func TestSessionProcsListsEveryMCP(t *testing.T) {
 		if !found {
 			t.Errorf("falar mcp %d is not listed: %+v", pid, procs)
 		}
+	}
+}
+
+// openAdminRoutes are the admin routes any caller of the user may use.
+// Each only reads what is no secret of an operation, except the shutdown,
+// which a login needs before the device is set up.
+var openAdminRoutes = []string{
+	"GET /account", "GET /devices", "GET /links/sessions", "GET /pairings", "POST /devices/activity",
+	"POST /devices/rotations", "POST /shutdown", "POST /terminal/check",
+}
+
+// TestAdminRoutesRefuse walks every admin route: below a live harness each
+// answers the refusal before anything else, or is one of openAdminRoutes.
+func TestAdminRoutesRefuse(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
+	sv := newServer(n.d.log)
+	sv.core.Store(n.d)
+	sv.procs = callerBelow("node")
+	_, below := serveSockets(t, sv)
+	_, clean := serveNode(t, newNet(t, "beta").nodes[0], nil)
+	open := map[string]bool{}
+	for _, r := range sv.adminRoutes() {
+		if r.pattern == "POST /shutdown" {
+			open[r.pattern] = r.open != ""
+			continue // a success would end the test's daemon
+		}
+		method, path, _ := strings.Cut(r.pattern, " ")
+		path = strings.ReplaceAll(path, "{id}", "none")
+		if code, msg := call(t, below, method, path, struct{}{}, nil); code != http.StatusForbidden || msg != TextRefused {
+			open[r.pattern] = true
+			if r.open == "" {
+				t.Errorf("%s below a live harness: %d %s", r.pattern, code, msg)
+			}
+		} else if r.open != "" && r.pattern != "POST "+PathTerminalCheck {
+			t.Errorf("%s is open and was refused", r.pattern)
+		}
+		if code, msg := call(t, clean, method, path, struct{}{}, nil); code == 0 || msg == TextRefused {
+			t.Errorf("%s in the user's own terminal: %d %s", r.pattern, code, msg)
+		}
+	}
+	open["POST "+PathTerminalCheck] = true
+	if got := slices.Sorted(maps.Keys(open)); !slices.Equal(got, openAdminRoutes) {
+		t.Errorf("open routes %q, want %q", got, openAdminRoutes)
+	}
+}
+
+// TestRefusedRoutesDoNothing: a request straight to the socket from below
+// a live harness leaves the links and the device list as they were.
+func TestRefusedRoutesDoNothing(t *testing.T) {
+	p := newLinkPair(t, nil)
+	id := p.redeemed(false, false)
+	fp := storedLink(t, p.nb, id).Fingerprint
+	tn := newNet(t, "alpha", "gamma")
+	serve := func(n *node) string {
+		n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
+		sv := newServer(n.d.log)
+		sv.core.Store(n.d)
+		sv.procs = callerBelow("node")
+		_, admin := serveSockets(t, sv)
+		return admin
+	}
+	links, devices := serve(p.na), serve(tn.nodes[0])
+	head, _ := tn.head()
+	for _, c := range []struct {
+		sock, path string
+		body       any
+	}{
+		{links, PathLinkInvite, LinkInviteReq{Session: p.sa.ID, Dir: sessDir(p.na, p.sa.ID), Label: "another"}},
+		{links, LinkPath(id, LinkStepAccept), LinkAcceptReq{Fingerprint: fp}},
+		{links, LinkPath(id, LinkStepScope), LinkScope{Wake: true}},
+		{links, LinkPath(id, LinkStepRevoke), nil},
+		{links, PathWithdraw, api.Withdraw{}},
+		{devices, "/devices/" + tn.nodes[1].id.String() + "/revoke", nil},
+	} {
+		if code, msg := call(t, c.sock, http.MethodPost, c.path, c.body, nil); code != http.StatusForbidden || msg != TextRefused {
+			t.Errorf("%s: %d %s", c.path, code, msg)
+		}
+	}
+	all, err := p.na.d.store.XLinks()
+	if err != nil || len(all) != 1 || all[0].State != "redeemed" || all[0].Pending != nil || all[0].Wake {
+		t.Errorf("links after the refused requests: %+v %v", all, err)
+	}
+	if now, _ := tn.head(); now != head {
+		t.Error("a refused revoke changed the device list")
 	}
 }

@@ -219,6 +219,7 @@ func TestWithdrawRouteRelayFailures(t *testing.T) {
 // falar withdraw reads this answer as "not logged in".
 func TestAccountRoutesNotSetUp(t *testing.T) {
 	sv := newServer(slog.New(slog.DiscardHandler))
+	sv.procs = callerBelow("bash")
 	path := filepath.Join(t.TempDir(), "admin.sock")
 	ln, err := sv.listen(path)
 	if err != nil {
