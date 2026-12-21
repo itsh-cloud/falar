@@ -334,7 +334,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 }
 
 // revoke asks on the terminal before it revokes a device, so an agent
-// cannot revoke one and a no reaches nothing.
+// cannot revoke one, and a no sends no revocation.
 func (c *CLI) revoke(ctx context.Context, arg string) error {
 	term, err := c.terminal()
 	if err != nil {
