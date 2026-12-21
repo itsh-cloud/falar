@@ -50,14 +50,23 @@ func openPairings(ctx context.Context, a adminAPI) ([]api.PairingSummary, error)
 	return out, nil
 }
 
-// deviceName names a device in prose: its name and short ID, or the short
-// ID alone for a device not in the list.
+// deviceName names a device in prose: its quoted name and short ID, or
+// the short ID alone for a device not in the list.
 func deviceName(d daemon.DeviceInfo) string {
 	id := shortID(d.ID.String())
 	if d.Name == "" {
 		return id
 	}
-	return escape(d.Name) + " (" + id + ")"
+	return quote(d.Name) + " (" + id + ")"
+}
+
+// deviceArg is how a command names d: by its name when that names it
+// alone, else by its ID at the length n that tells it apart.
+func deviceArg(d daemon.DeviceInfo, devs []daemon.DeviceInfo, n int) string {
+	if got, err := resolveDevice(d.Name, devs, false); err == nil && got.ID == d.ID {
+		return shellArg(d.Name)
+	}
+	return short(d.ID.String(), n)
 }
 
 type deviceJSON struct {
@@ -165,7 +174,7 @@ func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 		if len(d.MissingRevokes) > 0 {
 			note = styledTxt(roleBad, "missed a removal")
 			missed = append(missed, fmt.Sprintf("%s has not shown a device removal made over an hour ago: it may be offline, "+
-				"or the relay may be holding the removal back. falar devices show %s has the details.", escape(d.Name), escape(shellArg(d.Name))))
+				"or the relay may be holding the removal back. falar devices show %s has the details.", quote(d.Name), escape(deviceArg(d, devs, n))))
 		}
 		tb.add(styledTxt(roleHi, short(d.ID.String(), n)), txt(d.Name), txt(c.when(d.AddedAt)), heard, note)
 	}
@@ -190,23 +199,23 @@ func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 	return nil
 }
 
-// printPending lists waiting devices by ID and time only: their names are
-// authenticated only once an approval has started.
+// printPending lists waiting devices by full ID and time only: their
+// names are authenticated only once an approval has started, and approve
+// takes their full ID.
 func (c *CLI) printPending(pend []api.PairingSummary) {
 	if len(pend) == 0 {
 		return
 	}
 	st := c.outStyles()
-	n := idLenOf(pend, func(p api.PairingSummary) string { return p.JoinerDevice.String() })
 	tb := newTable(column{head: "ID"}, column{head: "WAITING SINCE"})
 	for _, p := range pend {
-		tb.add(styledTxt(roleHi, short(p.JoinerDevice.String(), n)), txt(c.when(p.CreatedAt)))
+		tb.add(styledTxt(roleHi, p.JoinerDevice.String()), txt(c.when(p.CreatedAt)))
 	}
 	c.printf("%s\n%s\n", st.head("Waiting for approval"), tb.render(st))
 	if len(pend) > 1 {
 		c.printf("%s\n", st.warn("Several devices are waiting. Approve only the device you are setting up, by its ID."))
 	} else {
-		c.printf("Approve it with falar devices approve %s.\n", short(pend[0].JoinerDevice.String(), n))
+		c.printf("Approve it with falar devices approve %s.\n", pend[0].JoinerDevice.String())
 	}
 }
 
@@ -230,11 +239,10 @@ func (c *CLI) showDevice(ctx context.Context, arg string, asJSON bool) error {
 		c.printf("%s", b.render(c.outStyles()))
 		return nil
 	}
-	name := d.Name
+	b.add("Device", styledTxt(roleHi, d.Name))
 	if d.Self {
-		name += " (this device)"
+		b.add("", txt("this device"))
 	}
-	b.add("Device", styledTxt(roleHi, name))
 	b.add("ID", txt(d.ID.String()))
 	b.add("Added", added)
 	if !d.KeySince.IsZero() {
@@ -315,7 +323,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	st := c.outStyles()
 	c.printf("Code         %s\n", st.hi(escape(ap.SAS)))
 	c.printf("Device name  \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
-	c.printf("Device ID    %s\n", st.hi(shortID(ap.JoinerID.String())))
+	c.printf("Device ID    %s\n", st.hi(ap.JoinerID.String()))
 	c.printf("%s [y/N] ", st.ask("Has the new device accepted the code?"))
 	answer, err := c.readLine(ctx)
 	if err != nil || !strings.EqualFold(answer, "y") {
@@ -333,25 +341,38 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	return nil
 }
 
-// revoke asks on the terminal before it revokes a device, so an agent
-// cannot revoke one, and a no sends no revocation.
+// revoke asks on the terminal before it revokes a device: a caller
+// without a controlling terminal revokes nothing, and a no sends no
+// revocation. The ID is shown at the length that tells it apart in the
+// account, so a look-alike name cannot pass for another device.
 func (c *CLI) revoke(ctx context.Context, arg string) error {
 	term, err := c.terminal()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = term.Close() }()
-	a, d, err := c.adminDevice(ctx, arg, false)
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	devs, err := a.Devices(ctx)
+	if err != nil {
+		return err
+	}
+	d, err := resolveDevice(arg, devs, false)
 	if err != nil {
 		return err
 	}
 	st := termStyles(term)
-	named := fmt.Sprintf("%s (%s)", quote(d.Name), shortID(d.ID.String()))
-	term.Printf("Device %s\n", named)
+	named := fmt.Sprintf("%s (%s)", quote(d.Name), short(d.ID.String(), idLenOf(devs, func(d daemon.DeviceInfo) string { return d.ID.String() })))
+	term.Printf("Device %s, added %s\n", named, c.stamp(d.AddedAt))
 	if d.Self {
 		term.Printf("%s\n", st.warn("This is the device you are on: falar stops working here once it is revoked."))
 	}
-	ok, err := confirmOn(ctx, term, "Revoke this device?")
+	if err := term.Flush(); err != nil {
+		return err
+	}
+	ok, err := confirmOn(ctx, term, "Revoke device "+named+"?")
 	if err != nil {
 		return err
 	}

@@ -44,7 +44,7 @@ func TestDevicesGolden(t *testing.T) {
 
 	delete(h.env, "CLICOLOR_FORCE")
 	h.admin.pairings = h.admin.pairings[:1]
-	if _, out, _ := h.runSplit(nil, "devices"); !strings.HasSuffix(out, "Approve it with falar devices approve "+shortID(waitingA.String())+".\n") {
+	if _, out, _ := h.runSplit(nil, "devices"); !strings.HasSuffix(out, "Approve it with falar devices approve "+waitingA.String()+".\n") {
 		t.Fatalf("one waiting:\n%s", out)
 	}
 }
@@ -110,10 +110,10 @@ func TestRotationsActivityGolden(t *testing.T) {
 		t.Fatalf("json with entries: exit %d, %s", code, errOut)
 	}
 	h.admin.rotations, h.admin.activity.Days = nil, nil
-	if _, out, _ := h.runSplit(nil, "devices", "rotations", "desk"); out != "desk ("+shortID(deskID.String())+") has no key rotations.\n" {
+	if _, out, _ := h.runSplit(nil, "devices", "rotations", "desk"); out != "\"desk\" ("+shortID(deskID.String())+") has no key rotations.\n" {
 		t.Fatalf("no rotations:\n%s", out)
 	}
-	if _, out, _ := h.runSplit(nil, "devices", "activity", "desk"); out != "No envelopes with desk ("+shortID(deskID.String())+") are recorded.\n" {
+	if _, out, _ := h.runSplit(nil, "devices", "activity", "desk"); out != "No envelopes with \"desk\" ("+shortID(deskID.String())+") are recorded.\n" {
 		t.Fatalf("no activity:\n%s", out)
 	}
 	// A revoked device is named by its full ID.
@@ -125,26 +125,34 @@ func TestRotationsActivityGolden(t *testing.T) {
 
 func TestRevokeAsks(t *testing.T) {
 	h := devicesHarness(t)
-	desk := "Device \"desk\" (" + shortID(deskID.String()) + ")\n"
+	desk := "Device \"desk\" (" + shortID(deskID.String()) + "), added 2026-12-06 12:58\n"
+	ask := "Revoke device \"desk\" (" + shortID(deskID.String()) + ")? [y/N] "
 	for _, answer := range []string{"", "n"} {
 		h.term.answer(answer)
 		code, out := h.run(nil, "devices", "revoke", "desk")
-		if code != 1 || len(h.admin.revoked) != 0 || !strings.Contains(out, "nothing was changed") ||
-			h.term.output() != desk+"Revoke this device? [y/N] " {
+		if code != 1 || len(h.admin.revoked) != 0 || !strings.Contains(out, "nothing was changed") || h.term.output() != desk+ask {
 			t.Fatalf("answer %q: exit %d, revoked %v:\n%s\nterminal:\n%s", answer, code, h.admin.revoked, out, h.term.output())
 		}
+	}
+	// Type-ahead is dropped before the question.
+	h.term = &fakeTerm{typeahead: []string{"y"}}
+	if code, _ := h.run(nil, "devices", "revoke", "desk"); code != 1 || len(h.admin.revoked) != 0 {
+		t.Fatalf("type-ahead answered: exit %d, revoked %v", code, h.admin.revoked)
+	}
+	if got := h.term.events; len(got) != 2 || got[0] != "flush" || got[1] != "read" {
+		t.Fatalf("terminal events %v", got)
 	}
 	h.term.answer("y")
 	code, out := h.run(nil, "devices", "revoke", short(deskID.String(), 5))
 	if code != 0 || len(h.admin.revoked) != 1 || h.admin.revoked[0] != deskID ||
-		h.term.output() != desk+"Revoke this device? [y/N] Device \"desk\" ("+shortID(deskID.String())+") was revoked.\n" {
+		h.term.output() != desk+ask+"Device \"desk\" ("+shortID(deskID.String())+") was revoked.\n" {
 		t.Fatalf("exit %d, revoked %v:\n%s\nterminal:\n%s", code, h.admin.revoked, out, h.term.output())
 	}
 
 	h = devicesHarness(t)
 	h.term.answer("")
 	if code, _ := h.run(nil, "devices", "revoke", "laptop"); code != 1 || len(h.admin.revoked) != 0 ||
-		!strings.Contains(h.term.output(), "\nThis is the device you are on: falar stops working here once it is revoked.\nRevoke this device? ") {
+		!strings.Contains(h.term.output(), "\nThis is the device you are on: falar stops working here once it is revoked.\nRevoke device ") {
 		t.Fatalf("self: exit %d:\n%s", code, h.term.output())
 	}
 
@@ -156,29 +164,74 @@ func TestRevokeAsks(t *testing.T) {
 
 	// An ambiguous prefix names nothing and asks nothing.
 	h = devicesHarness(t)
-	twin := devicekey.ID{deskID[0], deskID[1], deskID[2], deskID[3], 0xff}
-	h.admin.devices = append(h.admin.devices, daemon.DeviceInfo{ID: twin, Name: "desk2", Kind: "device"})
+	twin := deskID
+	twin[6] = 0xff
+	h.admin.devices = append(h.admin.devices, daemon.DeviceInfo{ID: twin, Name: "desk2", Kind: "device", AddedAt: testNow})
 	code, out = h.run(nil, "devices", "revoke", short(deskID.String(), 5))
 	if code != 1 || len(h.admin.revoked) != 0 || h.term.output() != "" || !strings.Contains(out, " matches 2 devices:\n") {
 		t.Fatalf("ambiguous: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
 	}
+	// With a device whose ID shares the first 8 characters, the block and
+	// the question show as many as tell them apart.
+	h.term.answer("")
+	h.run(nil, "devices", "revoke", "desk2")
+	n := idLen(deskID.String(), twin.String())
+	if n <= shortLen || !strings.Contains(h.term.output(), "Device \"desk2\" ("+short(twin.String(), n)+"), added ") ||
+		!strings.Contains(h.term.output(), "Revoke device \"desk2\" ("+short(twin.String(), n)+")? ") {
+		t.Fatalf("long ID (%d):\n%s", n, h.term.output())
+	}
 }
 
-func TestApproveByPrefix(t *testing.T) {
+func TestApproveBinding(t *testing.T) {
 	h := devicesHarness(t)
 	h.admin.approving = daemon.Approving{SAS: "482913", JoinerName: "beta", JoinerID: waitingB}
-	code, out := h.run(strings.NewReader("y\n"), "devices", "approve", short(waitingB.String(), 4))
-	if code != 0 || len(h.admin.approved) != 1 || h.admin.approved[0] != "p2" {
-		t.Fatalf("exit %d, approved %v:\n%s", code, h.admin.approved, out)
+	for _, arg := range []string{short(waitingB.String(), 4), short(waitingB.String(), 15), "beta"} {
+		code, out := h.run(strings.NewReader("y\n"), "devices", "approve", arg)
+		if code != 1 || len(h.admin.approved) != 0 || !strings.Contains(out, "give the full ID the new device printed") {
+			t.Fatalf("%q: exit %d, approved %v:\n%s", arg, code, h.admin.approved, out)
+		}
 	}
+	for _, arg := range []string{short(waitingB.String(), 16), waitingB.String()} {
+		h = devicesHarness(t)
+		h.admin.approving = daemon.Approving{SAS: "482913", JoinerName: "beta", JoinerID: waitingB}
+		code, out := h.run(strings.NewReader("y\n"), "devices", "approve", arg)
+		if code != 0 || len(h.admin.approved) != 1 || h.admin.approved[0] != "p2" || !strings.Contains(out, "\nDevice ID    "+waitingB.String()+"\n") {
+			t.Fatalf("%q: exit %d, approved %v:\n%s", arg, code, h.admin.approved, out)
+		}
+	}
+	// Two waiting entries for one device ID are never told apart by order.
 	h = devicesHarness(t)
-	h.admin.pairings[1].JoinerDevice = devicekey.ID{waitingA[0], waitingA[1], waitingA[2], 0x01}
-	code, out = h.run(strings.NewReader("y\n"), "devices", "approve", short(waitingA.String(), 4))
-	if code != 1 || len(h.admin.approved) != 0 || !strings.Contains(out, " matches 2 waiting devices:\n") {
-		t.Fatalf("ambiguous: exit %d, approved %v:\n%s", code, h.admin.approved, out)
+	h.admin.pairings[1].JoinerDevice = waitingA
+	code, out := h.run(strings.NewReader("y\n"), "devices", "approve", waitingA.String())
+	if code != 1 || len(h.admin.approved) != 0 || !strings.Contains(out, "2 waiting devices have the ID ") {
+		t.Fatalf("same ID twice: exit %d, approved %v:\n%s", code, h.admin.approved, out)
 	}
-	// A waiting device is never named by a name.
-	if code, out := h.run(strings.NewReader("y\n"), "devices", "approve", "beta"); code != 1 || len(h.admin.approved) != 0 {
-		t.Fatalf("by name: exit %d:\n%s", code, out)
+	// Without an argument and several waiting, the full IDs are listed.
+	h = devicesHarness(t)
+	code, out = h.run(nil, "devices", "approve")
+	if code != 2 || !strings.Contains(out, "\n"+waitingA.String()+"  ") || !strings.Contains(out, "\n"+waitingB.String()+"  ") {
+		t.Fatalf("several: exit %d:\n%s", code, out)
+	}
+}
+
+// TestMissedRemovalNamesDevice: the footer's command names the device the
+// note is about, by its ID when its name names another one too.
+func TestMissedRemovalNamesDevice(t *testing.T) {
+	h := devicesHarness(t)
+	h.admin.devices = append(h.admin.devices, daemon.DeviceInfo{ID: devicekey.ID{0x31, 0x99}, Name: "Old Desk", Kind: "device"})
+	_, out, _ := h.runSplit(nil, "devices")
+	if !strings.Contains(out, "falar devices show "+shortID(oldID.String())+" has the details.") {
+		t.Fatalf("footer:\n%s", out)
+	}
+}
+
+func TestKeptTableIDLength(t *testing.T) {
+	c := &CLI{Now: func() time.Time { return testNow }, Location: time.UTC}
+	a, b := devicekey.ID{1, 2, 3, 4, 5, 6}, devicekey.ID{1, 2, 3, 4, 5, 7}
+	all := []chain.Entry{{ID: a, Name: "a"}, {ID: b, Name: "b"}}
+	n := idLen(a.String(), b.String())
+	got := c.keptTable(all, all[1:]).render(styles{})
+	if n <= shortLen || !strings.Contains(got, "\n"+short(b.String(), n)+"  b") {
+		t.Fatalf("length %d:\n%s", n, got)
 	}
 }

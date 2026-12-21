@@ -100,8 +100,9 @@ func init() {
 			usage: []string{"devices show DEVICE [--json]"}, flags: []flagSpec{jsonFlag}, minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.showDevice(ctx, p.pos[0], p.has("--json")) }},
 		{path: "devices approve", name: "devices approve [ID]", group: groupDevices, summary: "Approve a joining device by its 6-digit code",
-			details: "Approve a device waiting to join, after it shows the code. ID is the device ID or a unique\n" +
-				"prefix of it; it may be left out while only one device waits.",
+			details: "Approve a device waiting to join, after it shows the code. ID is the full device ID the\n" +
+				"new device printed, or its first 16 characters or more; it may be left out while only one\n" +
+				"device waits.",
 			maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error {
 				id := ""

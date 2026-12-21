@@ -182,7 +182,7 @@ func TestStyledDevices(t *testing.T) {
 		"\x1b[1m"+shortID(devicekey.ID{1}.String())+"\x1b[m",
 		"\x1b[33mnever\x1b[m",
 		"\x1b[31mmissed a removal\x1b[m",
-		"\x1b[31mdesk has not shown a device removal",
+		"\x1b[31m\"desk\" has not shown a device removal",
 		"\x1b[1mWaiting for approval\x1b[m",
 		"\x1b[33m! Several devices are waiting.")
 }

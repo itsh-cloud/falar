@@ -735,8 +735,8 @@ func TestLoginGenesisLostRaceJoins(t *testing.T) {
 	h := newHarness(t, r)
 	in := io.MultiReader(strings.NewReader("\n"), joinerInput(r, other, func(sas string) (string, string) { return sas + "\n", sas }))
 	code, out := h.run(in, "login", "--name", "laptop")
-	if code != 0 || !h.pinned() || !regexp.MustCompile(`(?m)^This device: laptop \(([a-z2-7]{8})\)\n`+
-		`On a device already in this account, run: falar devices approve ([a-z2-7]{8})$`).MatchString(out) {
+	if code != 0 || !h.pinned() || !regexp.MustCompile(`(?m)^This device: laptop \(([a-z2-7]{26})\)\n`+
+		`On a device already in this account, run: falar devices approve ([a-z2-7]{26})$`).MatchString(out) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	s := h.store()
@@ -935,7 +935,7 @@ func TestApproveRequiresIDWhenSeveralPending(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	for _, p := range h.admin.pairings {
-		if !strings.Contains(out, "\n"+shortID(p.JoinerDevice.String())+"  ") {
+		if !strings.Contains(out, "\n"+p.JoinerDevice.String()+"  ") {
 			t.Fatalf("the pending devices are not listed:\n%s", out)
 		}
 	}
@@ -1288,7 +1288,7 @@ func TestApproveDisplayOrder(t *testing.T) {
 		return -1
 	}
 	code6, name, id, ask := idx("Code         482913"), idx("Device name  \"\u2068delta\u2069\""),
-		idx("Device ID    "+shortID(h.admin.approving.JoinerID.String())), idx("Has the new device accepted the code? [y/N]")
+		idx("Device ID    "+h.admin.approving.JoinerID.String()), idx("Has the new device accepted the code? [y/N]")
 	if lines[code6] != "Code         482913" || code6 >= name || name >= id || id >= ask {
 		t.Fatalf("order code %d, name %d, id %d, question %d:\n%s", code6, name, id, ask, out)
 	}

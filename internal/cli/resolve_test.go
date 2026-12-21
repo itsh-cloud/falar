@@ -111,19 +111,48 @@ func TestResolveDeviceUnlisted(t *testing.T) {
 func TestResolvePendingByIDOnly(t *testing.T) {
 	a, b := mustDevID(t, "betaaaaaaaaaaaaaaaaaaaaaaa"), mustDevID(t, "betbaaaaaaaaaaaaaaaaaaaaaa")
 	pend := []api.PairingSummary{{ID: "p1", JoinerDevice: a}, {ID: "p2", JoinerDevice: b}}
-	if p, err := resolvePending("betb", pend); err != nil || p.ID != "p2" {
+	if p, err := resolvePending("betbaaaaaaaaaaaa", pend); err != nil || p.ID != "p2" {
 		t.Errorf("by prefix: %v %v", p.ID, err)
 	}
-	_, err := resolvePending("beta", pend)
-	if err != nil {
-		t.Errorf("beta is a's prefix only: %v", err)
+	if p, err := resolvePending(a.String(), pend); err != nil || p.ID != "p1" {
+		t.Errorf("by ID: %v %v", p.ID, err)
 	}
-	_, err = resolvePending("bet", pend)
-	if err == nil {
-		t.Error("too short prefix passed")
+	if _, err := resolvePending("betbaaaaaaaaaaa", pend); err == nil || !strings.Contains(err.Error(), "too short to name a waiting device") {
+		t.Errorf("15 characters: %v", err)
 	}
-	_, err = resolvePending("betaa", []api.PairingSummary{{JoinerDevice: a}, {JoinerDevice: mustDevID(t, "betaabaaaaaaaaaaaaaaaaaaaa")}})
-	if err == nil || err.Error() != "\"betaa\" matches 2 waiting devices:\n  betaaaaa\n  betaabaa\nGive more of the ID." {
+	_, err := resolvePending("betaaaaaaaaaaaaa", []api.PairingSummary{{JoinerDevice: a}, {JoinerDevice: mustDevID(t, "betaaaaaaaaaaaaaaaaaaaaaae")}})
+	if err == nil || !strings.HasPrefix(err.Error(), "\"betaaaaaaaaaaaaa\" matches 2 waiting devices:\n") {
 		t.Errorf("ambiguous: %v", err)
+	}
+}
+
+func TestResolveLookAlikeNames(t *testing.T) {
+	a, b := mustDevID(t, "oriaaaaaaaaaaaaaaaaaaaaaaa"), mustDevID(t, "orbaaaaaaaaaaaaaaaaaaaaaaa")
+	for _, other := range []string{"Desk", "desk\u0301", " desk\u00a0", "desk\ufe0f", "DESK\u20dd"} {
+		devs := []daemon.DeviceInfo{{ID: a, Name: "desk"}, {ID: b, Name: other}}
+		if _, err := resolveDevice("desk", devs, false); err == nil || !strings.Contains(err.Error(), "is the name of 2 devices:") {
+			t.Errorf("%q: %v", other, err)
+		}
+	}
+	devs := []daemon.DeviceInfo{{ID: a, Name: "my  desk"}}
+	if d, err := resolveDevice("My\u2003Desk", devs, false); err != nil || d.ID != a {
+		t.Errorf("folded match: %v", err)
+	}
+}
+
+// TestResolveIDIsNoName: an argument that is a whole ID never matches a
+// name.
+func TestResolveIDIsNoName(t *testing.T) {
+	a, b := mustDevID(t, "oriaaaaaaaaaaaaaaaaaaaaaaa"), mustDevID(t, "orbaaaaaaaaaaaaaaaaaaaaaaa")
+	if _, err := resolveDevice(b.String(), []daemon.DeviceInfo{{ID: a, Name: b.String()}}, false); err == nil {
+		t.Error("a device ID matched a device's name")
+	}
+	links := []daemon.LinkInfo{{ID: "11111111111111111111111111111111", Label: "22222222222222222222222222222222", State: daemon.LinkActive}}
+	if _, err := resolveLink("22222222222222222222222222222222", links); err == nil {
+		t.Error("a link ID matched a label")
+	}
+	live := []daemon.LinkSession{{ID: "33333333333333333333333333333333", Name: "44444444444444444444444444444444"}}
+	if _, err := resolveSession("44444444444444444444444444444444", live); err == nil {
+		t.Error("a session ID matched a name")
 	}
 }
