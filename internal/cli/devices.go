@@ -20,6 +20,21 @@ func (c *CLI) admin() (adminAPI, error) {
 	return c.Admin()
 }
 
+// adminDevice opens the admin socket and returns the device arg names;
+// unlisted is as for resolveDevice.
+func (c *CLI) adminDevice(ctx context.Context, arg string, unlisted bool) (adminAPI, daemon.DeviceInfo, error) {
+	a, err := c.admin()
+	if err != nil {
+		return nil, daemon.DeviceInfo{}, err
+	}
+	devs, err := a.Devices(ctx)
+	if err != nil {
+		return nil, daemon.DeviceInfo{}, err
+	}
+	d, err := resolveDevice(arg, devs, unlisted)
+	return a, d, err
+}
+
 // openPairings are the pairings waiting for an approval.
 func openPairings(ctx context.Context, a adminAPI) ([]api.PairingSummary, error) {
 	list, err := a.Pairings(ctx)
@@ -38,7 +53,7 @@ func openPairings(ctx context.Context, a adminAPI) ([]api.PairingSummary, error)
 // deviceName names a device in prose: its name and short ID, or the short
 // ID alone for a device not in the list.
 func deviceName(d daemon.DeviceInfo) string {
-	id := short(d.ID.String(), shortLen)
+	id := shortID(d.ID.String())
 	if d.Name == "" {
 		return id
 	}
@@ -85,6 +100,10 @@ func deviceToJSON(d daemon.DeviceInfo) deviceJSON {
 	return out
 }
 
+func recoveryToJSON(d daemon.DeviceInfo) recoveryJSON {
+	return recoveryJSON{ID: d.ID.String(), Kind: d.Kind, AddedAt: jsonTime(d.AddedAt), AddedSeq: d.AddedSeq}
+}
+
 func isRecovery(d daemon.DeviceInfo) bool { return d.Kind == string(chain.KindRecovery) }
 
 // listDevices lists the account's devices in chain order, then the
@@ -111,7 +130,8 @@ func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 		}{Devices: []deviceJSON{}}
 		for _, d := range devs {
 			if isRecovery(d) {
-				out.RecoveryKey = &recoveryJSON{ID: d.ID.String(), Kind: d.Kind, AddedAt: jsonTime(d.AddedAt), AddedSeq: d.AddedSeq}
+				rk := recoveryToJSON(d)
+				out.RecoveryKey = &rk
 				continue
 			}
 			out.Devices = append(out.Devices, deviceToJSON(d))
@@ -125,11 +145,7 @@ func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 		return c.writeJSON(out)
 	}
 	st := c.outStyles()
-	var ids []string
-	for _, d := range devs {
-		ids = append(ids, d.ID.String())
-	}
-	n := idLen(ids...)
+	n := idLenOf(devs, func(d daemon.DeviceInfo) string { return d.ID.String() })
 	tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "ADDED"}, column{head: "LAST HEARD"}, column{head: "NOTE"})
 	var recovery, missed []string
 	for _, d := range devs {
@@ -181,40 +197,28 @@ func (c *CLI) printPending(pend []api.PairingSummary) {
 		return
 	}
 	st := c.outStyles()
-	ids := make([]string, len(pend))
-	for i, p := range pend {
-		ids[i] = p.JoinerDevice.String()
-	}
-	n := idLen(ids...)
+	n := idLenOf(pend, func(p api.PairingSummary) string { return p.JoinerDevice.String() })
 	tb := newTable(column{head: "ID"}, column{head: "WAITING SINCE"})
-	for i, p := range pend {
-		tb.add(styledTxt(roleHi, short(ids[i], n)), txt(c.when(p.CreatedAt)))
+	for _, p := range pend {
+		tb.add(styledTxt(roleHi, short(p.JoinerDevice.String(), n)), txt(c.when(p.CreatedAt)))
 	}
 	c.printf("%s\n%s\n", st.head("Waiting for approval"), tb.render(st))
 	if len(pend) > 1 {
 		c.printf("%s\n", st.warn("Several devices are waiting. Approve only the device you are setting up, by its ID."))
 	} else {
-		c.printf("Approve it with falar devices approve %s.\n", short(ids[0], n))
+		c.printf("Approve it with falar devices approve %s.\n", short(pend[0].JoinerDevice.String(), n))
 	}
 }
 
 // showDevice shows one device with what the list leaves out.
 func (c *CLI) showDevice(ctx context.Context, arg string, asJSON bool) error {
-	a, err := c.admin()
-	if err != nil {
-		return err
-	}
-	devs, err := a.Devices(ctx)
-	if err != nil {
-		return err
-	}
-	d, err := resolveDevice(arg, devs, false)
+	_, d, err := c.adminDevice(ctx, arg, false)
 	if err != nil {
 		return err
 	}
 	if asJSON {
 		if isRecovery(d) {
-			return c.writeJSON(recoveryJSON{ID: d.ID.String(), Kind: d.Kind, AddedAt: jsonTime(d.AddedAt), AddedSeq: d.AddedSeq})
+			return c.writeJSON(recoveryToJSON(d))
 		}
 		return c.writeJSON(deviceToJSON(d))
 	}
@@ -237,10 +241,9 @@ func (c *CLI) showDevice(ctx context.Context, arg string, asJSON bool) error {
 		b.add("Key since", txt(c.when(d.KeySince)+", "+plural(d.Rotations, "rotation", "rotations")))
 	}
 	if !d.Self {
-		switch {
-		case d.SeenAt.IsZero():
+		if d.SeenAt.IsZero() {
 			b.add("Last heard", styledTxt(roleWarn, "never"))
-		default:
+		} else {
 			heard := fmt.Sprintf("%s, at device list version %d", c.when(d.SeenAt), d.Seq)
 			if seq, ok := c.chainSeq(ctx); ok {
 				heard += fmt.Sprintf("; this device is at version %d", seq)
@@ -312,7 +315,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	st := c.outStyles()
 	c.printf("Code         %s\n", st.hi(escape(ap.SAS)))
 	c.printf("Device name  \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
-	c.printf("Device ID    %s\n", st.hi(short(ap.JoinerID.String(), shortLen)))
+	c.printf("Device ID    %s\n", st.hi(shortID(ap.JoinerID.String())))
 	c.printf("%s [y/N] ", st.ask("Has the new device accepted the code?"))
 	answer, err := c.readLine(ctx)
 	if err != nil || !strings.EqualFold(answer, "y") {
@@ -326,7 +329,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	c.printf("%s\n", st.ok(fmt.Sprintf("Device %s (%s) was added.", quote(ap.JoinerName), short(done.DeviceID.String(), shortLen))))
+	c.printf("%s\n", st.ok(fmt.Sprintf("Device %s (%s) was added.", quote(ap.JoinerName), shortID(done.DeviceID.String()))))
 	return nil
 }
 
@@ -338,20 +341,12 @@ func (c *CLI) revoke(ctx context.Context, arg string) error {
 		return err
 	}
 	defer func() { _ = term.Close() }()
-	a, err := c.admin()
-	if err != nil {
-		return err
-	}
-	devs, err := a.Devices(ctx)
-	if err != nil {
-		return err
-	}
-	d, err := resolveDevice(arg, devs, false)
+	a, d, err := c.adminDevice(ctx, arg, false)
 	if err != nil {
 		return err
 	}
 	st := termStyles(term)
-	named := fmt.Sprintf("%s (%s)", quote(d.Name), short(d.ID.String(), shortLen))
+	named := fmt.Sprintf("%s (%s)", quote(d.Name), shortID(d.ID.String()))
 	term.Printf("Device %s\n", named)
 	if d.Self {
 		term.Printf("%s\n", st.warn("This is the device you are on: falar stops working here once it is revoked."))
@@ -465,7 +460,7 @@ func (c *CLI) rotations(ctx context.Context, arg string, asJSON bool) error {
 	}
 	c.printf("%s\n%s\n", b.render(st), tb.render(st))
 	c.printf("%s\n", st.dim("Link hashes show their first 32 hex digits; --json gives them in full."))
-	c.printf("Compare each version and link hash with falar devices rotations %s run on another device.\n", short(d.ID.String(), shortLen))
+	c.printf("Compare each version and link hash with falar devices rotations %s run on another device.\n", shortID(d.ID.String()))
 	return nil
 }
 
@@ -494,15 +489,7 @@ func (c *CLI) activity(ctx context.Context, p parsed) error {
 	if asJSON && req.Entries {
 		return usagef("--json does not go with --entries")
 	}
-	a, err := c.admin()
-	if err != nil {
-		return err
-	}
-	devs, err := a.Devices(ctx)
-	if err != nil {
-		return err
-	}
-	d, err := resolveDevice(p.pos[0], devs, true)
+	a, d, err := c.adminDevice(ctx, p.pos[0], true)
 	if err != nil {
 		return err
 	}
@@ -559,15 +546,7 @@ func (c *CLI) compareActivity(ctx context.Context, arg string) error {
 	if err != nil {
 		return fmt.Errorf("the input was refused, no verdict: %w", err)
 	}
-	a, err := c.admin()
-	if err != nil {
-		return err
-	}
-	devs, err := a.Devices(ctx)
-	if err != nil {
-		return err
-	}
-	d, err := resolveDevice(arg, devs, true)
+	a, d, err := c.adminDevice(ctx, arg, true)
 	if err != nil {
 		return err
 	}
@@ -579,7 +558,7 @@ func (c *CLI) compareActivity(ctx context.Context, arg string) error {
 	cmp, err := daemon.CompareActivity(mine, dev, block)
 	if errors.Is(err, daemon.ErrBlockDevices) {
 		return fmt.Errorf("the input was refused, no verdict: the block was printed by device %s for device %s, not by device %s for this device",
-			short(block.Device.String(), shortLen), short(block.Peer.String(), shortLen), deviceName(d))
+			shortID(block.Device.String()), shortID(block.Peer.String()), deviceName(d))
 	}
 	if err != nil {
 		return err

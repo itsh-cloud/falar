@@ -118,7 +118,7 @@ func (l *loginRun) recover(ctx context.Context, keep bool) error {
 			return err
 		}
 		l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("This device's ID %s is in the device list from an add this recovery did not make. "+
-			"It continues under the new ID %s, and the recovery revokes the old one.", short(r.from.String(), shortLen), short(l.dev.signer.ID().String(), shortLen))))
+			"It continues under the new ID %s, and the recovery revokes the old one.", shortID(r.from.String()), shortID(l.dev.signer.ID().String()))))
 		if err := l.session(ctx); err != nil {
 			return err
 		}
@@ -342,11 +342,11 @@ func (r *recovery) confirm(ctx context.Context, term terminal, plan []chain.Link
 	self := r.l.dev.signer.ID()
 	st := termStyles(term)
 	if r.keys != nil {
-		term.Printf("This device continues under the new ID %s.\n", st.hi(short(self.String(), shortLen)))
+		term.Printf("This device continues under the new ID %s.\n", st.hi(shortID(self.String())))
 	}
 	for _, id := range r.prev {
 		if _, active := r.st.Device(id); active {
-			term.Printf("This device's earlier ID %s is revoked.\n", st.hi(short(id.String(), shortLen)))
+			term.Printf("This device's earlier ID %s is revoked.\n", st.hi(shortID(id.String())))
 		}
 	}
 	if r.keep {
@@ -356,7 +356,7 @@ func (r *recovery) confirm(ctx context.Context, term terminal, plan []chain.Link
 			if slices.Contains(r.prev, e.ID) {
 				continue
 			}
-			tb.add(styledTxt(roleHi, short(e.ID.String(), shortLen)), txt(e.Name), txt(r.l.c.when(e.AddedAt)))
+			tb.add(styledTxt(roleHi, shortID(e.ID.String())), txt(e.Name), txt(r.l.c.when(e.AddedAt)))
 		}
 		term.Printf("%s", tb.render(st))
 		term.Printf("%s\n", st.warn("The relay's device list cannot be checked for being current: a device revoked since may be in it and stay. "+

@@ -293,7 +293,7 @@ func TestRejoinAtMachineLimit(t *testing.T) {
 			}
 			h.term.answer("y")
 			code, out := h.run(nil, "login", "--rejoin")
-			want := "if the account is at its machine limit, revoke this device's old ID " + short(oldID.String(), shortLen) + " from another device, then run falar login again"
+			want := "if the account is at its machine limit, revoke this device's old ID " + shortID(oldID.String()) + " from another device, then run falar login again"
 			if code != 1 || !strings.Contains(out, want) {
 				t.Fatalf("exit %d:\n%s", code, out)
 			}
@@ -415,8 +415,8 @@ func TestRejoinConfirmListsRevokes(t *testing.T) {
 		t.Fatal("declined rejoin succeeded")
 	}
 	term := h.term.output()
-	if !strings.Contains(term, "Its old ID "+short(oldID.String(), shortLen)+" is revoked") ||
-		!strings.Contains(term, "It also revokes "+short(x.String(), shortLen)+",") {
+	if !strings.Contains(term, "Its old ID "+shortID(oldID.String())+" is revoked") ||
+		!strings.Contains(term, "It also revokes "+shortID(x.String())+",") {
 		t.Fatalf("confirmation:\n%s", term)
 	}
 }
@@ -733,7 +733,7 @@ func TestRejoinRecoverChangesNothingFirst(t *testing.T) {
 		if code != 1 || !strings.Contains(out, "nothing was changed") {
 			t.Fatalf("exit %d:\n%s", code, out)
 		}
-		if !strings.Contains(h.term.output(), "earlier ID "+short(id.String(), shortLen)+" is revoked") {
+		if !strings.Contains(h.term.output(), "earlier ID "+shortID(id.String())+" is revoked") {
 			t.Fatalf("the old ID is not shown as revoked:\n%s", h.term.output())
 		}
 		unchanged(t, h, id)

@@ -155,9 +155,9 @@ func (l *loginRun) rejoinPinned(ctx context.Context, pin chain.Pin) error {
 	}
 	sty := termStyles(term)
 	term.Printf("%s\nIts old ID %s is revoked once the new device has joined.\n",
-		sty.warn("This device leaves its current identity and pairs again as a new device in the same account."), sty.hi(short(old.OldID.String(), shortLen)))
+		sty.warn("This device leaves its current identity and pairs again as a new device in the same account."), sty.hi(shortID(old.OldID.String())))
 	for _, id := range old.Revoke {
-		term.Printf("It also revokes %s, which an earlier identity of this device had not revoked yet.\n", sty.hi(short(id.String(), shortLen)))
+		term.Printf("It also revokes %s, which an earlier identity of this device had not revoked yet.\n", sty.hi(shortID(id.String())))
 	}
 	ok, err := confirmOn(ctx, term, "Continue?")
 	if err != nil || !ok {
@@ -294,7 +294,7 @@ func (l *loginRun) leaveIdentity(old *daemon.RejoinOld) error {
 
 func (l *loginRun) continuesAs() {
 	l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("This device continues as the new device %s. Restart the agent harness sessions running on it, "+
-		"so they reach the daemon under its new identity.", short(l.dev.signer.ID().String(), shortLen))))
+		"so they reach the daemon under its new identity.", shortID(l.dev.signer.ID().String()))))
 }
 
 // oldRecord builds the rejoin record of this device's identity in the
@@ -394,7 +394,7 @@ func (l *loginRun) newIdentity(ctx context.Context) error {
 		return err
 	}
 	l.c.printf("%s\n", l.c.outStyles().warn(fmt.Sprintf("The relay does not let this device pair under its ID %s. It continues under the new ID %s "+
-		"and revokes the old one once it has joined.", short(prev.String(), shortLen), short(l.dev.signer.ID().String(), shortLen))))
+		"and revokes the old one once it has joined.", shortID(prev.String()), shortID(l.dev.signer.ID().String()))))
 	return l.session(ctx)
 }
 

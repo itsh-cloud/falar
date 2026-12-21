@@ -46,7 +46,7 @@ func alarms(st daemon.Status) []alarm {
 	}
 	for _, id := range slices.SortedFunc(maps.Keys(s.Claims), func(a, b devicekey.ID) int { return cmp.Compare(a.String(), b.String()) }) {
 		out = append(out, alarm{kind: "claim", device: id.String(),
-			text: sentence("Device " + short(id.String(), shortLen) + ": " + s.Claims[id])})
+			text: sentence("Device " + shortID(id.String()) + ": " + s.Claims[id])})
 	}
 	return out
 }
@@ -91,8 +91,9 @@ func notWoken(s daemon.LocalSessionInfo) string {
 	return "its harness runs no falar hooks"
 }
 
-// stateText is the daemon's state as status shows it, with its role.
-func stateText(state string) (string, role, string) {
+// stateText is the daemon's state as status shows it, with its role, and
+// the key JSON gives it.
+func stateText(state string) (text string, r role, key string) {
 	switch state {
 	case daemon.StateRunning:
 		return "running", roleOK, "running"
@@ -217,10 +218,10 @@ func (c *CLI) status(ctx context.Context, asJSON bool) error {
 		return nil
 	}
 	if st.DeviceName != "" {
-		b.add("Device", txt(st.DeviceName+" ("+short(st.DeviceID.String(), shortLen)+")"))
+		b.add("Device", txt(st.DeviceName+" ("+shortID(st.DeviceID.String())+")"))
 	}
 	if st.Account != "" {
-		b.add("Account", txt(short(st.Account, shortLen)))
+		b.add("Account", txt(shortID(st.Account)))
 	}
 	if st.Connected {
 		b.add("Relay", styledTxt(roleOK, "connected ("+st.Transport+")"))
@@ -228,11 +229,7 @@ func (c *CLI) status(ctx context.Context, asJSON bool) error {
 		b.add("Relay", styledTxt(roleWarn, "not connected"))
 	}
 	b.add("Device list", txt(fmt.Sprintf("version %d", st.ChainSeq)))
-	unread := "none"
-	if st.Unread > 0 {
-		unread = plural(st.Unread, "message", "messages")
-	}
-	b.add("Unread", txt(unread))
+	b.add("Unread", txt(unreadText(st.Unread)))
 	links := "none"
 	if st.Links > 0 {
 		links = fmt.Sprintf("%d open", st.Links)
@@ -268,11 +265,7 @@ func (c *CLI) status(ctx context.Context, asJSON bool) error {
 		}
 	}
 	tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "REASON"})
-	var ids []string
-	for _, s := range st.Sessions {
-		ids = append(ids, s.ID)
-	}
-	n := idLen(ids...)
+	n := idLenOf(st.Sessions, func(s daemon.LocalSessionInfo) string { return s.ID })
 	inbox, quiet := false, 0
 	for _, s := range st.Sessions {
 		inbox = inbox || (s.Wake == daemon.WakeInbox && s.Harness == api.HarnessClaudeCode)

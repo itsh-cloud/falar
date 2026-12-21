@@ -44,7 +44,7 @@ func TestDevicesGolden(t *testing.T) {
 
 	delete(h.env, "CLICOLOR_FORCE")
 	h.admin.pairings = h.admin.pairings[:1]
-	if _, out, _ := h.runSplit(nil, "devices"); !strings.HasSuffix(out, "Approve it with falar devices approve "+short(waitingA.String(), shortLen)+".\n") {
+	if _, out, _ := h.runSplit(nil, "devices"); !strings.HasSuffix(out, "Approve it with falar devices approve "+shortID(waitingA.String())+".\n") {
 		t.Fatalf("one waiting:\n%s", out)
 	}
 }
@@ -110,22 +110,22 @@ func TestRotationsActivityGolden(t *testing.T) {
 		t.Fatalf("json with entries: exit %d, %s", code, errOut)
 	}
 	h.admin.rotations, h.admin.activity.Days = nil, nil
-	if _, out, _ := h.runSplit(nil, "devices", "rotations", "desk"); out != "desk ("+short(deskID.String(), shortLen)+") has no key rotations.\n" {
+	if _, out, _ := h.runSplit(nil, "devices", "rotations", "desk"); out != "desk ("+shortID(deskID.String())+") has no key rotations.\n" {
 		t.Fatalf("no rotations:\n%s", out)
 	}
-	if _, out, _ := h.runSplit(nil, "devices", "activity", "desk"); out != "No envelopes with desk ("+short(deskID.String(), shortLen)+") are recorded.\n" {
+	if _, out, _ := h.runSplit(nil, "devices", "activity", "desk"); out != "No envelopes with desk ("+shortID(deskID.String())+") are recorded.\n" {
 		t.Fatalf("no activity:\n%s", out)
 	}
 	// A revoked device is named by its full ID.
 	gone := devicekey.ID{0x55}
-	if code, out, errOut := h.runSplit(nil, "devices", "rotations", gone.String()); code != 0 || !strings.HasPrefix(out, short(gone.String(), shortLen)+" has") {
+	if code, out, errOut := h.runSplit(nil, "devices", "rotations", gone.String()); code != 0 || !strings.HasPrefix(out, shortID(gone.String())+" has") {
 		t.Fatalf("revoked device: exit %d, %s\n%s", code, errOut, out)
 	}
 }
 
 func TestRevokeAsks(t *testing.T) {
 	h := devicesHarness(t)
-	desk := "Device \"desk\" (" + short(deskID.String(), shortLen) + ")\n"
+	desk := "Device \"desk\" (" + shortID(deskID.String()) + ")\n"
 	for _, answer := range []string{"", "n"} {
 		h.term.answer(answer)
 		code, out := h.run(nil, "devices", "revoke", "desk")
@@ -137,7 +137,7 @@ func TestRevokeAsks(t *testing.T) {
 	h.term.answer("y")
 	code, out := h.run(nil, "devices", "revoke", short(deskID.String(), 5))
 	if code != 0 || len(h.admin.revoked) != 1 || h.admin.revoked[0] != deskID ||
-		h.term.output() != desk+"Revoke this device? [y/N] Device \"desk\" ("+short(deskID.String(), shortLen)+") was revoked.\n" {
+		h.term.output() != desk+"Revoke this device? [y/N] Device \"desk\" ("+shortID(deskID.String())+") was revoked.\n" {
 		t.Fatalf("exit %d, revoked %v:\n%s\nterminal:\n%s", code, h.admin.revoked, out, h.term.output())
 	}
 

@@ -771,14 +771,14 @@ func (l *loginRun) join(ctx context.Context) error {
 	}
 	id := l.dev.signer.ID()
 	st := l.c.outStyles()
-	l.c.printf("This device: %s (%s)\nOn a device already in this account, run: %s\n", st.hi(escape(l.dev.name)), st.hi(short(id.String(), shortLen)),
-		st.hi("falar devices approve "+short(id.String(), shortLen)))
+	l.c.printf("This device: %s (%s)\nOn a device already in this account, run: %s\n", st.hi(escape(l.dev.name)), st.hi(shortID(id.String())),
+		st.hi("falar devices approve "+shortID(id.String())))
 	if err := l.pair(ctx, jn, created); err != nil {
 		if aerr := l.rc.Abort(context.WithoutCancel(ctx), created.ID); aerr != nil && !isAnswer(aerr) {
 			_, _ = fmt.Fprintln(l.c.Err, l.c.errStyles().bad("falar: the pairing could not be aborted on the relay: "+escape(aerr.Error())))
 		}
 		if l.old != nil && (errors.Is(err, errPairingAborted) || errors.Is(err, errPairingExpired)) {
-			return fmt.Errorf("%w; if the account is at its machine limit, revoke this device's old ID %s from another device, then run falar login again", err, short(l.old.OldID.String(), shortLen))
+			return fmt.Errorf("%w; if the account is at its machine limit, revoke this device's old ID %s from another device, then run falar login again", err, shortID(l.old.OldID.String()))
 		}
 		return fmt.Errorf("%w; start again with falar login", err)
 	}
