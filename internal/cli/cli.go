@@ -49,6 +49,8 @@ type adminAPI interface {
 	Revoke(context.Context, devicekey.ID) (daemon.Revoked, error)
 	Rotations(context.Context, devicekey.ID) ([]daemon.RotationInfo, error)
 	Activity(context.Context, daemon.ActivityReq) (daemon.ActivityReport, error)
+	Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error)
+	LinkFingerprint(context.Context, string) (daemon.LinkFingerprint, error)
 	LinkSessions(context.Context) ([]daemon.LinkSession, error)
 	LinkInvite(context.Context, daemon.LinkInviteReq) (daemon.LinkInvite, error)
 	LinkRedeem(context.Context, daemon.LinkRedeemReq) (daemon.LinkInfo, error)
@@ -66,7 +68,6 @@ type daemonAPI interface {
 	Status(context.Context) (daemon.Status, error)
 	StatusDirs(context.Context) (daemon.Status, error)
 	PeersLastSeen(context.Context) ([]daemon.Peer, error)
-	Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error)
 }
 
 // CLI is one run of the falar command with its environment.

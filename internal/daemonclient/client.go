@@ -333,7 +333,8 @@ func (c *Client) Activity(ctx context.Context, r daemon.ActivityReq) (daemon.Act
 	return call[daemon.ActivityReport](ctx, c, http.MethodPost, "/devices/activity", r)
 }
 
-// Links lists the links of this device, or those r.Session holds.
+// Links lists the links of this device, or those r.Session holds; only the
+// admin socket gives fingerprints.
 func (c *Client) Links(ctx context.Context, r daemon.LinksReq) ([]daemon.LinkInfo, error) {
 	return call[[]daemon.LinkInfo](ctx, c, http.MethodPost, daemon.PathLinks, r)
 }
@@ -342,6 +343,12 @@ func (c *Client) Links(ctx context.Context, r daemon.LinksReq) ([]daemon.LinkInf
 // its terminal; the daemon refuses one an agent may be running.
 func (c *Client) TerminalCheck(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, daemon.PathTerminalCheck, nil, nil)
+}
+
+// LinkFingerprint reads the fingerprint of link, one this side redeemed, on
+// the admin socket.
+func (c *Client) LinkFingerprint(ctx context.Context, link string) (daemon.LinkFingerprint, error) {
+	return call[daemon.LinkFingerprint](ctx, c, http.MethodPost, daemon.LinkPath(link, daemon.LinkStepFingerprint), nil)
 }
 
 // LinkSessions lists the live sessions with their directories on the

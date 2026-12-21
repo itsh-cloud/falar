@@ -68,7 +68,9 @@ func init() {
 			run: func(c *CLI, ctx context.Context, p parsed) error {
 				return c.listLinks(ctx, p.has("--all"), p.has("--json"))
 			}},
-		{path: "link show", name: "link show LINK", group: groupSessions, summary: "Show one link, with its fingerprint",
+		{path: "link show", name: "link show LINK", group: groupSessions, summary: "Show one link",
+			details: "Show one link. Until a link you redeemed is active, its fingerprint shows only on the\n" +
+				"terminal, for you to read out to the person who sent the invite.",
 			usage: []string{"link show LINK [--json]"}, flags: []flagSpec{jsonFlag}, minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.showLink(ctx, p.pos[0], p.has("--json")) }},
 		{path: "link invite", name: "link invite SESSION", group: groupSessions, summary: "Create a one-time invite to link a session",
@@ -81,7 +83,9 @@ func init() {
 				"the label and what this side accepts are asked on the terminal.",
 			minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.linkRedeem(ctx, p.pos[0]) }},
-		{path: "link accept", name: "link accept LINK", group: groupSessions, summary: "Accept a redeemed link after comparing fingerprints",
+		{path: "link accept", name: "link accept LINK", group: groupSessions, summary: "Accept a redeemed link by its fingerprint",
+			details: "Accept LINK once the other side has redeemed your invite. Ask them for the fingerprint their\n" +
+				"terminal showed, over a second channel such as a call; it is typed on the terminal.",
 			minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.linkAccept(ctx, p.pos[0]) }},
 		{path: "link scope", name: "link scope LINK FLAGS", group: groupSessions,

@@ -3,7 +3,7 @@ ID           0123456789abcdef0123456789abcdef
 State        redeemed
 Role         this side sent the invite
 Session      laptop/web; no live session of that name runs in its directory
-Fingerprint  ABCDE-FGHJK-MNPQR-STVWX
+Fingerprint  shown on the other side's terminal; ask for it over a second channel such as a call
 Files in     no: the other side may send text only
 Files out    no: the other side accepts text only
 Wake         on: its messages wake the session when idle

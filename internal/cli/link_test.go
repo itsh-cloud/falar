@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"reflect"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
 )
 
 // linkStep is a request to one link's admin route.
@@ -27,6 +30,18 @@ func (f *fakeAdmin) LinkSessions(context.Context) ([]daemon.LinkSession, error) 
 	return f.sessions, nil
 }
 
+func (f *fakeAdmin) Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error) {
+	return f.links, nil
+}
+
+func (f *fakeAdmin) LinkFingerprint(_ context.Context, link string) (daemon.LinkFingerprint, error) {
+	fp, ok := f.fingerprints[link]
+	if f.terminalErr != nil || !ok {
+		return daemon.LinkFingerprint{}, errors.New("refused")
+	}
+	return daemon.LinkFingerprint{Fingerprint: fp}, nil
+}
+
 func (f *fakeAdmin) LinkInvite(_ context.Context, r daemon.LinkInviteReq) (daemon.LinkInvite, error) {
 	f.record(r)
 	return f.invite, nil
@@ -37,7 +52,7 @@ func (f *fakeAdmin) LinkRedeem(_ context.Context, r daemon.LinkRedeemReq) (daemo
 }
 func (f *fakeAdmin) LinkAccept(_ context.Context, link string, r daemon.LinkAcceptReq) (daemon.LinkInfo, error) {
 	f.record(linkStep{daemon.LinkStepAccept, link, r})
-	return f.linkInfo, nil
+	return f.linkInfo, f.acceptErr
 }
 func (f *fakeAdmin) LinkScope(_ context.Context, link string, s daemon.LinkScope) (daemon.LinkInfo, error) {
 	f.record(linkStep{daemon.LinkStepScope, link, s})
@@ -53,6 +68,11 @@ const (
 	linkFP = "ABCDE-FGHJK-MNPQR-STVWX"
 )
 
+// readOut is how the redeemer's terminal shows the fingerprint.
+const readOut = "Fingerprint: " + linkFP + "\n" +
+	"Read this fingerprint out to the person who sent you the invite, over a second channel such as a call; " +
+	"do not send it in the channel the invite came through.\n"
+
 var linkExpires = time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 
 // linkHarness has one live session, dev/proj with ID s1, and one link
@@ -62,9 +82,9 @@ func linkHarness(t *testing.T) *harness {
 	h := newHarness(t, nil)
 	h.daemon = &fakeDaemon{
 		st: daemon.Status{State: daemon.StateRunning, Version: Version, Sessions: []daemon.LocalSessionInfo{{ID: "s1", Name: "dev/proj"}}},
-		links: []daemon.LinkInfo{{ID: linkID, Label: "acme", Session: "dev/proj", Holder: "s1", Role: daemon.LinkRoleInviter,
-			State: daemon.LinkRedeemed, Fingerprint: linkFP, ExpiresAt: linkExpires}},
 	}
+	h.admin.links = []daemon.LinkInfo{{ID: linkID, Label: "acme", Session: "dev/proj", Holder: "s1", Role: daemon.LinkRoleInviter,
+		State: daemon.LinkRedeemed, ExpiresAt: linkExpires}}
 	h.admin.sessions = []daemon.LinkSession{{ID: "s1", Name: "dev/proj", Dir: "/w/clients/proj"}}
 	return h
 }
@@ -79,7 +99,7 @@ func TestLinkNeedsTerminal(t *testing.T) {
 		if code != 1 || !strings.Contains(out, errNoTerminal.Error()) {
 			t.Fatalf("%v: exit %d:\n%s", args, code, out)
 		}
-		if h.daemon.calls != 0 || len(h.admin.linkReqs) != 0 {
+		if h.daemon.calls != 0 || h.admin.terminalChecks != 0 || len(h.admin.linkReqs) != 0 {
 			t.Fatalf("%v: %d daemon calls, link requests %+v", args, h.daemon.calls, h.admin.linkReqs)
 		}
 	}
@@ -130,10 +150,8 @@ func TestLinkRedeem(t *testing.T) {
 		"Accept files over this link? [y/N] " +
 		"Let messages over this link wake an idle session? [y/N] " +
 		"Link session dev/proj in /w/clients/proj with the session that sent this invite? [y/N] " +
-		"Fingerprint: " + linkFP + "\n" +
-		"The link is active once the other side accepts it. To be sure nobody else used the invite, compare this fingerprint " +
-		"with theirs over a second channel, such as a call, not the one the invite came through.\n" +
-		"Link \"globex\" (01234567) is redeemed; files in no, wake on.\n"
+		"Link \"globex\" (01234567) is redeemed; files in no, wake on.\n" +
+		"The link is active once the other side accepts it.\n" + readOut
 	if got := h.term.output(); got != want {
 		t.Fatalf("terminal:\n%q\nwant\n%q", got, want)
 	}
@@ -157,18 +175,19 @@ func TestLinkRedeem(t *testing.T) {
 	}
 }
 
-func TestLinkAccept(t *testing.T) {
+func TestLinkAcceptTypesFingerprint(t *testing.T) {
 	h := linkHarness(t)
 	h.admin.linkInfo = daemon.LinkInfo{ID: linkID, Label: "acme", Session: "dev/proj", State: daemon.LinkActive}
-	h.term.answer("", "y", "y")
+	h.term.answer(" "+strings.ToLower(strings.ReplaceAll(linkFP, "-", " ")), "", "y", "y")
 	code, out := h.run(nil, "link", "accept", "acme")
 	if code != 0 || out != "" {
 		t.Fatalf("exit %d, output:\n%s", code, out)
 	}
 	want := "Link \"acme\", session dev/proj\n" +
-		"Fingerprint: " + linkFP + "\n" +
-		"Compare this fingerprint with the one the other side's terminal showed, over a second channel such as a call. " +
-		"If it differs, or they were told the invite was already used, do not accept: someone else redeemed it.\n" +
+		"Ask the person you sent the invite to for the fingerprint their terminal showed when they redeemed it, " +
+		"over a second channel such as a call, not the one the invite went through. If they have none, " +
+		"or were told the invite was already used, do not accept: someone else redeemed it.\n" +
+		"Type the fingerprint they read out: " +
 		"Accept files over this link? [y/N] " +
 		"Let messages over this link wake an idle session? [y/N] " +
 		"Accept the link? [y/N] "
@@ -181,24 +200,93 @@ func TestLinkAccept(t *testing.T) {
 	}
 
 	h = linkHarness(t)
-	h.term.answer("y", "y", "n")
+	h.term.answer(linkFP, "y", "y", "n")
 	if code, _ := h.run(nil, "link", "accept", linkID); code != 1 || len(h.admin.linkReqs) != 0 {
 		t.Fatalf("a no: exit %d, requests %+v", code, h.admin.linkReqs)
 	}
 
-	// A link that is not waiting for this side's acceptance shows nothing
-	// to compare.
+	// A link that is not waiting for this side's acceptance asks nothing.
+	for _, edit := range []func(*daemon.LinkInfo){
+		func(l *daemon.LinkInfo) { l.State = daemon.LinkInvited },
+		func(l *daemon.LinkInfo) { l.Role = daemon.LinkRoleRedeemer },
+	} {
+		h = linkHarness(t)
+		edit(&h.admin.links[0])
+		if code, out := h.run(nil, "link", "accept", "acme"); code != 1 || !strings.Contains(out, `link "acme" is not waiting to be accepted`) ||
+			h.term.output() != "" {
+			t.Fatalf("%+v: exit %d:\n%s", h.admin.links[0], code, out)
+		}
+	}
+}
+
+func TestLinkAcceptBadFingerprintSendsNothing(t *testing.T) {
+	for _, typed := range []string{"ABCDE", "", "y", linkFP + "-Z"} {
+		h := linkHarness(t)
+		h.term.answer(typed, "y", "y", "y")
+		code, out := h.run(nil, "link", "accept", "acme")
+		if code != 1 || len(h.admin.linkReqs) != 0 || strings.Contains(h.term.output(), "[y/N]") ||
+			!strings.Contains(out, "that is not a fingerprint: it has 20 letters and digits, in 4 groups of 5; nothing was changed") {
+			t.Fatalf("%q: exit %d, requests %+v:\n%s\nterminal:\n%s", typed, code, h.admin.linkReqs, out, h.term.output())
+		}
+	}
+}
+
+func TestLinkAcceptMismatchShowsInterception(t *testing.T) {
+	const text = "the fingerprint you typed is not this link's: someone other than the person you sent the invite to may hold the invite; do not accept the link"
+	h := linkHarness(t)
+	h.admin.acceptErr = &daemonclient.Error{Status: http.StatusConflict, Text: text}
+	h.term.answer(linkFP, "", "", "y")
+	if code, out := h.run(nil, "link", "accept", "acme"); code != 1 || out != "falar: "+text+"\n" {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+func TestLinkShowFingerprint(t *testing.T) {
+	setup := func() *harness {
+		h := linkHarness(t)
+		h.admin.links[0].Role = daemon.LinkRoleRedeemer
+		h.admin.fingerprints = map[string]string{linkID: linkFP}
+		return h
+	}
+	const hidden = "\nFingerprint  shown only to you: run falar link show in a terminal of your own\n"
+	h := setup()
+	code, out := h.run(nil, "link", "show", "acme")
+	if code != 0 || h.term.output() != readOut || strings.Contains(out, linkFP) ||
+		!strings.Contains(out, "\nFingerprint  shown above, on your terminal only\n") {
+		t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+
+	h = setup()
+	h.noTerm = true
+	if code, out := h.run(nil, "link", "show", "acme"); code != 0 || !strings.Contains(out, hidden) {
+		t.Fatalf("no terminal: exit %d:\n%s", code, out)
+	}
+	h = setup()
+	h.admin.terminalErr = &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}
+	if code, out := h.run(nil, "link", "show", "acme"); code != 0 || !strings.Contains(out, hidden) || h.term.output() != "" {
+		t.Fatalf("refused: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	h = setup()
+	if code, out := h.run(nil, "link", "show", "acme", "--json"); code != 0 || !strings.Contains(out, `"fingerprint": null`) || h.term.output() != "" {
+		t.Fatalf("json: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+
+	// The inviter's side has none to show.
 	h = linkHarness(t)
-	h.daemon.links[0].State, h.daemon.links[0].Fingerprint = daemon.LinkInvited, ""
-	if code, out := h.run(nil, "link", "accept", "acme"); code != 1 || !strings.Contains(out, `link "acme" is not waiting to be accepted`) ||
-		strings.Contains(h.term.output(), "Fingerprint") {
-		t.Fatalf("an invited link: exit %d:\n%s", code, out)
+	h.admin.fingerprints = map[string]string{linkID: linkFP}
+	if code, out := h.run(nil, "link", "show", "acme"); code != 0 || strings.Contains(out, linkFP) || h.term.output() != "" ||
+		!strings.Contains(out, "\nFingerprint  shown on the other side's terminal; ask for it over a second channel such as a call\n") {
+		t.Fatalf("inviter: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	h.admin.links[0].State = daemon.LinkInvited
+	if _, out := h.run(nil, "link", "show", "acme"); !strings.Contains(out, "\nFingerprint  none yet; the other side's terminal shows it when they redeem the invite\n") {
+		t.Fatalf("invited:\n%s", out)
 	}
 }
 
 func TestLinkScopeRevoke(t *testing.T) {
 	h := linkHarness(t)
-	h.daemon.links[0].State = daemon.LinkActive
+	h.admin.links[0].State = daemon.LinkActive
 	h.term.answer("y")
 	if code, out := h.run(nil, "link", "scope", "acme", "--wake", "on"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -224,12 +312,12 @@ func TestLinkScopeRevoke(t *testing.T) {
 	// --files changes the files scope and keeps the wake, and the other way
 	// round.
 	h = linkHarness(t)
-	h.daemon.links[0].Wake = true
+	h.admin.links[0].Wake = true
 	h.term.answer("y")
 	if code, out := h.run(nil, "link", "scope", "acme", "--files", "on"); code != 0 || !strings.HasPrefix(h.term.output(), "Change link \"acme\": files on? [y/N] ") {
 		t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
 	}
-	h.daemon.links[0].FilesIn = true
+	h.admin.links[0].FilesIn = true
 	h.term.answer("y")
 	if code, out := h.run(nil, "link", "scope", "acme", "--wake", "off", "--files", "off"); code != 0 ||
 		!strings.HasPrefix(h.term.output(), "Change link \"acme\": files off, wake off? [y/N] ") {
@@ -246,7 +334,7 @@ func TestLinkScopeRevoke(t *testing.T) {
 	// IDs match as given, so a label that is another link's ID in upper
 	// case names its own link only.
 	h = linkHarness(t)
-	h.daemon.links = append(h.daemon.links, daemon.LinkInfo{ID: "ffffffffffffffffffffffffffffffff", Label: strings.ToUpper(linkID)})
+	h.admin.links = append(h.admin.links, daemon.LinkInfo{ID: "ffffffffffffffffffffffffffffffff", Label: strings.ToUpper(linkID)})
 	h.term.answer("y")
 	if code, out := h.run(nil, "link", "revoke", strings.ToUpper(linkID)); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -274,7 +362,7 @@ func TestLinkScopeRevoke(t *testing.T) {
 
 func TestLinkRevokeDropsUnread(t *testing.T) {
 	h := linkHarness(t)
-	h.daemon.links[0].State, h.daemon.links[0].Unread = daemon.LinkActive, 3
+	h.admin.links[0].State, h.admin.links[0].Unread = daemon.LinkActive, 3
 	h.term.answer("y")
 	if code, out := h.run(nil, "link", "revoke", "acme"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -287,7 +375,7 @@ func TestLinkRevokeDropsUnread(t *testing.T) {
 
 func TestLinkList(t *testing.T) {
 	h := newHarness(t, nil)
-	h.daemon = &fakeDaemon{links: fixtureLinks()}
+	h.admin.links = fixtureLinks()
 	for name, args := range map[string][]string{
 		"link": {"link"}, "link-all": {"link", "list", "--all"}, "link-show": {"link", "show", "acme"},
 		"link-show-ended": {"link", "show", "ffff"}, "link-show-active": {"link", "show", "bridge"},
@@ -316,11 +404,11 @@ func TestLinkList(t *testing.T) {
 	checkJSON(t, out)
 
 	delete(h.env, "CLICOLOR_FORCE")
-	h.daemon.links = h.daemon.links[2:3]
+	h.admin.links = h.admin.links[2:3]
 	if _, out, _ := h.runSplit(nil, "link"); out != "No links that have not ended.\n1 ended link hidden; falar link list --all shows it\n" {
 		t.Fatalf("only ended links:\n%s", out)
 	}
-	h.daemon.links = nil
+	h.admin.links = nil
 	if code, out := h.run(nil, "link"); code != 0 || out != "No links.\n" {
 		t.Fatalf("no links: exit %d:\n%s", code, out)
 	}
@@ -339,7 +427,7 @@ func mustRead(t *testing.T, path string) string {
 // label that is also another link's ID prefix.
 func TestLinkByPrefix(t *testing.T) {
 	h := linkHarness(t)
-	h.daemon.links[0].State = daemon.LinkActive
+	h.admin.links[0].State = daemon.LinkActive
 	h.term.answer("y")
 	if code, out := h.run(nil, "link", "revoke", "0123"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -349,14 +437,14 @@ func TestLinkByPrefix(t *testing.T) {
 	}
 
 	h = linkHarness(t)
-	h.daemon.links = append(h.daemon.links, daemon.LinkInfo{ID: "abcd0000000000000000000000000000", Label: "0123", State: daemon.LinkActive})
+	h.admin.links = append(h.admin.links, daemon.LinkInfo{ID: "abcd0000000000000000000000000000", Label: "0123", State: daemon.LinkActive})
 	code, out := h.run(nil, "link", "revoke", "0123")
 	if code != 1 || len(h.admin.linkReqs) != 0 ||
 		!strings.Contains(out, `"0123" is the label of link abcd0000 and an ID prefix of link 01234567; give the full ID`) {
 		t.Fatalf("label and prefix: exit %d, requests %+v:\n%s", code, h.admin.linkReqs, out)
 	}
 	h = linkHarness(t)
-	h.daemon.links = append(h.daemon.links, daemon.LinkInfo{ID: "0123456799999999999999999999999f", Label: "other"})
+	h.admin.links = append(h.admin.links, daemon.LinkInfo{ID: "0123456799999999999999999999999f", Label: "other"})
 	code, out = h.run(nil, "link", "revoke", "01234567")
 	if code != 1 || !strings.Contains(out, "\"01234567\" matches 2 links:\n  012345678  acme\n  012345679  other\nGive more of the ID.\n") {
 		t.Fatalf("ambiguous prefix: exit %d:\n%s", code, out)

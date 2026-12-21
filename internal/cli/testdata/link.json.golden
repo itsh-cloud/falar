@@ -22,7 +22,7 @@
       "role": "inviter",
       "session": "laptop/web",
       "held_by": null,
-      "fingerprint": "ABCDE-FGHJK-MNPQR-STVWX",
+      "fingerprint": null,
       "files_in": false,
       "files_out": false,
       "wake_enabled": true,

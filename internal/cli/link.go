@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/protocol/xlink"
 )
 
 // errNothingChanged answers a no at a confirmation.
@@ -36,11 +37,11 @@ func linkToJSON(l daemon.LinkInfo) linkJSON {
 }
 
 func (c *CLI) links(ctx context.Context) ([]daemon.LinkInfo, error) {
-	d, err := c.daemonClient()
+	a, err := c.admin()
 	if err != nil {
 		return nil, err
 	}
-	return d.Links(ctx, daemon.LinksReq{})
+	return a.Links(ctx, daemon.LinksReq{})
 }
 
 // listLinks lists the links of this device; ended ones only with all.
@@ -114,7 +115,37 @@ func linkArg(l daemon.LinkInfo, list []daemon.LinkInfo) string {
 	return l.ID
 }
 
-// showLink shows one link with everything the list leaves out.
+// redeemerAdvice follows the fingerprint on the redeemer's terminal.
+const redeemerAdvice = "Read this fingerprint out to the person who sent you the invite, over a second channel such as a call; " +
+	"do not send it in the channel the invite came through."
+
+func printFingerprint(term terminal, fp string) {
+	st := termStyles(term)
+	term.Printf("Fingerprint: %s\n%s\n", st.hi(escape(fp)), st.warn(redeemerAdvice))
+}
+
+// showFingerprint shows the fingerprint of a link this side redeemed on
+// the terminal, and reports whether it could.
+func (c *CLI) showFingerprint(ctx context.Context, link string) bool {
+	term, err := c.userTerminal(ctx)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = term.Close() }()
+	a, err := c.admin()
+	if err != nil {
+		return false
+	}
+	fp, err := a.LinkFingerprint(ctx, link)
+	if err != nil {
+		return false
+	}
+	printFingerprint(term, fp.Fingerprint)
+	return true
+}
+
+// showLink shows one link with everything the list leaves out. A
+// fingerprint the user still has to read out goes to the terminal only.
 func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
 	l, err := c.findLink(ctx, arg)
 	if err != nil {
@@ -143,10 +174,18 @@ func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
 	default:
 		b.add("Session", txt(l.Session))
 	}
-	if l.Fingerprint != "" {
+	switch {
+	case l.State == daemon.LinkActive:
 		b.add("Fingerprint", txt(l.Fingerprint))
-	} else if l.State != daemon.LinkEnded {
-		b.add("Fingerprint", txt("none yet; it is set when the invite is redeemed"))
+	case l.State == daemon.LinkEnded:
+	case l.State == daemon.LinkInvited:
+		b.add("Fingerprint", txt("none yet; the other side's terminal shows it when they redeem the invite"))
+	case l.Role == daemon.LinkRoleInviter:
+		b.add("Fingerprint", txt("shown on the other side's terminal; ask for it over a second channel such as a call"))
+	case c.showFingerprint(ctx, l.ID):
+		b.add("Fingerprint", txt("shown above, on your terminal only"))
+	default:
+		b.add("Fingerprint", txt("shown only to you: run falar link show in a terminal of your own"))
 	}
 	if l.FilesIn {
 		b.add("Files in", txt("yes: the other side may send files here"))
@@ -307,15 +346,13 @@ func (c *CLI) linkRedeem(ctx context.Context, session string) error {
 		return err
 	}
 	st := termStyles(term)
-	term.Printf("Fingerprint: %s\n", st.hi(escape(l.Fingerprint)))
-	term.Printf("%s\n", st.warn("The link is active once the other side accepts it. To be sure nobody else used the invite, "+
-		"compare this fingerprint with theirs over a second channel, such as a call, not the one the invite came through."))
-	term.Printf("%s\n", st.ok(linkResult(l)))
+	term.Printf("%s\nThe link is active once the other side accepts it.\n", st.ok(linkResult(l)))
+	printFingerprint(term, l.Fingerprint)
 	return nil
 }
 
-// linkAccept sends the fingerprint it showed, so the daemon refuses the
-// acceptance when its pinned redemption gives another one.
+// linkAccept sends the fingerprint the person typed; this side never shows
+// its own, and the daemon refuses one its pinned redemption does not give.
 func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 	term, err := c.userTerminal(ctx)
 	if err != nil {
@@ -326,14 +363,23 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	if l.Role != daemon.LinkRoleInviter || l.State != daemon.LinkRedeemed || l.Fingerprint == "" {
+	if l.Role != daemon.LinkRoleInviter || l.State != daemon.LinkRedeemed {
 		return fmt.Errorf("link %s is not waiting to be accepted", quote(l.Label))
 	}
 	st := termStyles(term)
-	term.Printf("Link %s, session %s\nFingerprint: %s\n", quote(l.Label), escape(l.Session), st.hi(escape(l.Fingerprint)))
-	term.Printf("%s\n", st.warn("Compare this fingerprint with the one the other side's terminal showed, over a second channel such as a call. "+
-		"If it differs, or they were told the invite was already used, do not accept: someone else redeemed it."))
-	req := daemon.LinkAcceptReq{Fingerprint: l.Fingerprint}
+	term.Printf("Link %s, session %s\n", quote(l.Label), escape(l.Session))
+	term.Printf("%s\n", st.warn("Ask the person you sent the invite to for the fingerprint their terminal showed when they redeemed it, "+
+		"over a second channel such as a call, not the one the invite went through. If they have none, or were told the invite was already used, "+
+		"do not accept: someone else redeemed it."))
+	typed, err := askOn(ctx, term, "Type the fingerprint they read out: ")
+	if err != nil {
+		return err
+	}
+	fp, err := xlink.ParseFingerprint(typed)
+	if err != nil {
+		return errors.New("that is not a fingerprint: it has 20 letters and digits, in 4 groups of 5; nothing was changed")
+	}
+	req := daemon.LinkAcceptReq{Fingerprint: fp}
 	if req.Files, req.Wake, err = askScope(ctx, term); err != nil {
 		return err
 	}
