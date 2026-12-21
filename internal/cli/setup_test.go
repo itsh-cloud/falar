@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,6 +92,10 @@ func (h *harness) setupDirs() (string, string) {
 	return filepath.Join(h.dirs.Data, "integrations", "claude-code"), filepath.Join(h.dirs.Data, "integrations", "codex")
 }
 
+// xdgDirs is whether setup passes the XDG variables on to the harnesses,
+// which it does on Linux only.
+const xdgDirs = runtime.GOOS == "linux"
+
 func TestSetupRunsCommands(t *testing.T) {
 	h := newSetupHarness(t)
 	code, out := h.run(nil, "setup")
@@ -109,7 +115,10 @@ func TestSetupRunsCommands(t *testing.T) {
 	if got := h.rec.take(); !slices.Equal(got, want) {
 		t.Fatalf("commands %q, want %q", got, want)
 	}
-	cmd := "/usr/bin/env XDG_DATA_HOME='" + filepath.Dir(h.dirs.Data) + "' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='' '/opt/falar/bin/falar' hook "
+	cmd := "'/opt/falar/bin/falar' hook "
+	if xdgDirs {
+		cmd = "/usr/bin/env XDG_DATA_HOME='" + filepath.Dir(h.dirs.Data) + "' XDG_CONFIG_HOME='' XDG_RUNTIME_DIR='' " + cmd
+	}
 	note := `Codex asks you to review falar's hooks the next time it starts. Choose "Review hooks" and check that they run these commands:` + "\n" +
 		"  " + cmd + "session-start --harness codex\n" +
 		"  " + cmd + "user-prompt-submit --harness codex\n" +
@@ -490,8 +499,11 @@ func TestSetupOthers(t *testing.T) {
 		t.Fatalf("snippet %q: %v", snippet, err)
 	}
 	s := cfg.MCPServers["falar"]
-	if s.Command != "/opt/falar/bin/falar" || !slices.Equal(s.Args, []string{"mcp"}) || s.Env["XDG_DATA_HOME"] != filepath.Dir(h.dirs.Data) ||
-		s.Env["XDG_RUNTIME_DIR"] != "" || len(s.Env) != 3 {
+	var env map[string]string
+	if xdgDirs {
+		env = map[string]string{"XDG_DATA_HOME": filepath.Dir(h.dirs.Data), "XDG_CONFIG_HOME": "", "XDG_RUNTIME_DIR": ""}
+	}
+	if s.Command != "/opt/falar/bin/falar" || !slices.Equal(s.Args, []string{"mcp"}) || !maps.Equal(s.Env, env) {
 		t.Fatalf("server %+v", s)
 	}
 	if code, out := h.run(nil, "setup", "--bogus"); code != 2 {
@@ -573,7 +585,11 @@ func TestSetupQuotesPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := strings.Join([]string{xdgData, "", "/run/user/it's", "hook", "stop", "--harness", "codex"}, "\n") + "\n"
+		env := []string{"", "", ""}
+		if xdgDirs {
+			env = []string{xdgData, "", "/run/user/it's"}
+		}
+		want := strings.Join(append(env, "hook", "stop", "--harness", "codex"), "\n") + "\n"
 		if string(got) != want {
 			t.Fatalf("%s ran %q", shell, got)
 		}
@@ -591,7 +607,11 @@ func TestSetupQuotesPaths(t *testing.T) {
 	if b, err = os.ReadFile(filepath.Join(codexDir, "falar", ".mcp.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(b, &mcp); err != nil || mcp.MCPServers["falar"].Command != falar || mcp.MCPServers["falar"].Env["XDG_DATA_HOME"] != xdgData {
+	wantData := ""
+	if xdgDirs {
+		wantData = xdgData
+	}
+	if err := json.Unmarshal(b, &mcp); err != nil || mcp.MCPServers["falar"].Command != falar || mcp.MCPServers["falar"].Env["XDG_DATA_HOME"] != wantData {
 		t.Fatalf(".mcp.json %s: %v", b, err)
 	}
 }
