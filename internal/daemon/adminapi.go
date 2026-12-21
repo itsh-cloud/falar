@@ -88,10 +88,17 @@ func (d *daemon) devices() ([]DeviceInfo, error) {
 			revokes = append(revokes, b)
 		}
 	}
+	creators := map[devicekey.ID]devicekey.ID{}
+	for _, k := range st.Enrollments() {
+		creators[k.ID] = k.CreatedBy
+	}
 	var out []DeviceInfo
 	for _, e := range st.Devices() {
 		info := DeviceInfo{ID: e.ID, Name: e.Name, Kind: string(e.Kind), Restricted: e.Restricted,
 			AddedSeq: e.AddedSeq, AddedAt: e.AddedAt, Self: e.ID == d.self, Rotations: len(st.Rotations(e.ID))}
+		if e.Restricted {
+			info.EnrolledBy = creators[e.AddedBy]
+		}
 		if e.Kind == chain.KindDevice {
 			info.KeySince = e.KeySince
 		}

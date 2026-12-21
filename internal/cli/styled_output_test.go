@@ -50,7 +50,8 @@ func TestStyledOutputEscapesHostileText(t *testing.T) {
 	dev := devicekey.ID{1}.String()
 	for _, args := range [][]string{{"devices"}, {"devices", "approve"}, {"sessions"}, {"status"}, {"link", "list"}, {"link", "show", hostile},
 		{"devices", "show", dev}, {"devices", "rotations", dev}, {"devices", "activity", dev}} {
-		_, out := h.run(strings.NewReader("n\n"), args...)
+		_, out := h.run(nil, args...)
+		out += h.term.output()
 		checkNoRawControls(t, strings.Join(args, " "), out)
 		if !strings.Contains(out, want) || !strings.Contains(out, "\x1b[") {
 			t.Errorf("%s: not styled or not escaped:\n%q", args, out)

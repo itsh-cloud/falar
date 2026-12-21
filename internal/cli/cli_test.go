@@ -950,7 +950,7 @@ func approveSetup(t *testing.T, n int) *harness {
 
 func TestApproveRequiresIDWhenSeveralPending(t *testing.T) {
 	h := approveSetup(t, 2)
-	code, out := h.run(strings.NewReader("y\n"), "devices", "approve")
+	code, out := h.run(nil, "devices", "approve")
 	if code != 2 || len(h.admin.approved) != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -963,7 +963,8 @@ func TestApproveRequiresIDWhenSeveralPending(t *testing.T) {
 		t.Fatalf("no hint:\n%s", out)
 	}
 	second := h.admin.pairings[1]
-	code, out = h.run(strings.NewReader("y\n"), "devices", "approve", second.JoinerDevice.String())
+	h.term.answer("y")
+	code, out = h.run(nil, "devices", "approve", second.JoinerDevice.String())
 	if code != 0 || len(h.admin.approved) != 1 || h.admin.approved[0] != second.ID || len(h.admin.confirmed) != 1 {
 		t.Fatalf("exit %d, approved %v:\n%s", code, h.admin.approved, out)
 	}
@@ -1285,7 +1286,7 @@ func TestJoinerReadsPaced(t *testing.T) {
 func TestCLIErrorsEscaped(t *testing.T) {
 	h := approveSetup(t, 1)
 	h.admin.abortErr = errors.New("abort failed \x1b[2J\x1b]0;title\x07")
-	code, out := h.run(strings.NewReader("n\n"), "devices", "approve")
+	code, out := h.run(nil, "devices", "approve")
 	if code != 1 || !strings.Contains(out, "could not be aborted") || strings.ContainsAny(out, "\x1b\x07") {
 		t.Fatalf("exit %d, output %q", code, out)
 	}
@@ -1293,10 +1294,11 @@ func TestCLIErrorsEscaped(t *testing.T) {
 
 func TestApproveDisplayOrder(t *testing.T) {
 	h := approveSetup(t, 1)
-	code, out := h.run(strings.NewReader("y\n"), "devices", "approve")
-	if code != 0 {
+	h.term.answer("y")
+	if code, out := h.run(nil, "devices", "approve"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
+	out := h.term.output()
 	lines := strings.Split(out, "\n")
 	idx := func(prefix string) int {
 		for i, l := range lines {
@@ -1318,9 +1320,10 @@ func TestApproveDisplayOrder(t *testing.T) {
 }
 
 func TestApproveAbortsOnNo(t *testing.T) {
-	for _, answer := range []string{"n\n", "yes please\n", ""} {
+	for _, answer := range []string{"n", "yes please", ""} {
 		h := approveSetup(t, 1)
-		code, out := h.run(strings.NewReader(answer), "devices", "approve")
+		h.term.answer(answer)
+		code, out := h.run(nil, "devices", "approve")
 		if code != 1 || len(h.admin.confirmed) != 0 || len(h.admin.aborted) != 1 {
 			t.Fatalf("answer %q: exit %d, confirmed %v, aborted %v:\n%s", answer, code, h.admin.confirmed, h.admin.aborted, out)
 		}

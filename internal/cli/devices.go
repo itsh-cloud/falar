@@ -288,8 +288,14 @@ func (c *CLI) chainSeq(ctx context.Context) (uint64, bool) {
 }
 
 // approve approves the pairing of device id, showing the code before the
-// name and asking whether the new device accepted the code.
+// name and asking whether the new device accepted the code. The pairing is
+// touched only from the controlling terminal, and only that shows the code.
 func (c *CLI) approve(ctx context.Context, id string) error {
+	term, err := c.userTerminal(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = term.Close() }()
 	a, err := c.admin()
 	if err != nil {
 		return err
@@ -320,14 +326,16 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 		_ = a.Abort(ctx, pick.ID)
 		return errors.New("the device that answered is not the device that asked to join; the pairing was aborted")
 	}
-	st := c.outStyles()
-	c.printf("Code         %s\n", st.hi(escape(ap.SAS)))
-	c.printf("Device name  \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
-	c.printf("Device ID    %s\n", st.hi(ap.JoinerID.String()))
-	c.printf("%s [y/N] ", st.ask("Has the new device accepted the code?"))
-	answer, err := c.readLine(ctx)
-	if err != nil || !strings.EqualFold(answer, "y") {
-		c.printf("\n")
+	st := termStyles(term)
+	term.Printf("Code         %s\n", st.hi(escape(ap.SAS)))
+	term.Printf("Device name  \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
+	term.Printf("Device ID    %s\n", st.hi(ap.JoinerID.String()))
+	accepted := false
+	if err = term.Flush(); err == nil {
+		accepted, err = confirmOn(ctx, term, "Has the new device accepted the code?")
+	}
+	if err != nil || !accepted {
+		term.Printf("\n")
 		if aerr := a.Abort(context.WithoutCancel(ctx), pick.ID); aerr != nil {
 			return fmt.Errorf("the approval was cancelled, but the pairing could not be aborted: %w", aerr)
 		}
@@ -337,7 +345,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	c.printf("%s\n", st.ok(fmt.Sprintf("Device %s (%s) was added.", quote(ap.JoinerName), shortID(done.DeviceID.String()))))
+	term.Printf("%s\n", st.ok(fmt.Sprintf("Device %s (%s) was added.", quote(ap.JoinerName), shortID(done.DeviceID.String()))))
 	return nil
 }
 
@@ -364,10 +372,23 @@ func (c *CLI) revoke(ctx context.Context, arg string) error {
 		return err
 	}
 	st := termStyles(term)
-	named := fmt.Sprintf("%s (%s)", quote(d.Name), short(d.ID.String(), idLenOf(devs, func(d daemon.DeviceInfo) string { return d.ID.String() })))
+	n := idLenOf(devs, func(d daemon.DeviceInfo) string { return d.ID.String() })
+	name := func(d daemon.DeviceInfo) string {
+		return fmt.Sprintf("%s (%s)", quote(d.Name), short(d.ID.String(), n))
+	}
+	named := name(d)
 	term.Printf("Device %s, added %s\n", named, c.stamp(d.AddedAt))
 	if d.Self {
 		term.Printf("%s\n", st.warn("This is the device you are on: falar stops working here once it is revoked."))
+	}
+	var enrolled []string
+	for _, e := range devs {
+		if e.EnrolledBy == d.ID {
+			enrolled = append(enrolled, "  "+name(e)+"\n")
+		}
+	}
+	if len(enrolled) > 0 {
+		term.Printf("%s\n%s", st.warn("Devices added through its enrollment keys stay active after the revoke:"), strings.Join(enrolled, ""))
 	}
 	if err := term.Flush(); err != nil {
 		return err

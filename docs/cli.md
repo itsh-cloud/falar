@@ -20,7 +20,7 @@ The `falar` commands print human output, and lists and detail views print JSON w
 
 - Human output shows the first 8 characters of an ID: lowercase hex for sessions, links and accounts, lowercase base32 for devices. Where 8 characters do not tell the IDs of one listing apart, the listing shows more.
 - `falar devices show` and `falar link show` give the full ID, and so do `falar login` on the joining device, `falar devices approve` and the list of devices waiting for approval, since approve needs the full ID or 16 or more characters of it.
-- `falar devices revoke` shows the device's ID at the length that tells it apart from every other device of the account, with the time it was added.
+- `falar devices revoke` shows the device's ID at the length that tells it apart from every other device of the account, with the time it was added, and lists the devices added through its enrollment keys, which stay active.
 - A device's place in the device chain is its device list version, the seq of the chain link that made the change.
 
 ## Naming sessions, links and devices
