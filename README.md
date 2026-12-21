@@ -65,7 +65,7 @@ falar setup    # installs the falar plugin into Claude Code and Codex
 
 The first login creates the account and shows its **recovery string**. Write it down and keep it offline.
 
-On each further machine, run the same two commands. `falar login` prints `falar devices approve <ID>`: run that on a machine already in the account, type the 6-digit code it shows into the new machine, then answer `y`.
+On each further machine, run the same two commands. `falar login` prints `falar devices approve <ID>` with the device's full ID: run that on a machine already in the account, type the 6-digit code it shows into the new machine, then answer `y`.
 
 After `falar setup`:
 

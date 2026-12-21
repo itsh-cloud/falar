@@ -337,6 +337,17 @@ func (r *recovery) build(rec *devicekey.Signer) ([]chain.Link, error) {
 	return plan, nil
 }
 
+// keptTable lists the devices a recovery keeps, each ID at the length
+// that tells it apart among all of the account's devices.
+func (c *CLI) keptTable(all, kept []chain.Entry) *table {
+	n := idLenOf(all, func(e chain.Entry) string { return e.ID.String() })
+	tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "ADDED"})
+	for _, e := range kept {
+		tb.add(styledTxt(roleHi, short(e.ID.String(), n)), txt(e.Name), txt(c.when(e.AddedAt)))
+	}
+	return tb
+}
+
 // confirm lists what the recovery changes and asks on the terminal.
 func (r *recovery) confirm(ctx context.Context, term terminal, plan []chain.Link) error {
 	self := r.l.dev.signer.ID()
@@ -351,14 +362,13 @@ func (r *recovery) confirm(ctx context.Context, term terminal, plan []chain.Link
 	}
 	if r.keep {
 		term.Printf("%s\n", st.head("The account's other devices stay in it:"))
-		tb := newTable(column{head: "ID"}, column{head: "NAME"}, column{head: "ADDED"})
+		var kept []chain.Entry
 		for _, e := range otherDevices(r.st, self) {
-			if slices.Contains(r.prev, e.ID) {
-				continue
+			if !slices.Contains(r.prev, e.ID) {
+				kept = append(kept, e)
 			}
-			tb.add(styledTxt(roleHi, shortID(e.ID.String())), txt(e.Name), txt(r.l.c.when(e.AddedAt)))
 		}
-		term.Printf("%s", tb.render(st))
+		term.Printf("%s", r.l.c.keptTable(r.st.Devices(), kept).render(st))
 		term.Printf("%s\n", st.warn("The relay's device list cannot be checked for being current: a device revoked since may be in it and stay. "+
 			"Keep the devices only when you know each of them."))
 	} else {

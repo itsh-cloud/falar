@@ -771,8 +771,8 @@ func (l *loginRun) join(ctx context.Context) error {
 	}
 	id := l.dev.signer.ID()
 	st := l.c.outStyles()
-	l.c.printf("This device: %s (%s)\nOn a device already in this account, run: %s\n", st.hi(escape(l.dev.name)), st.hi(shortID(id.String())),
-		st.hi("falar devices approve "+shortID(id.String())))
+	l.c.printf("This device: %s (%s)\nOn a device already in this account, run: %s\n", st.hi(escape(l.dev.name)), st.hi(id.String()),
+		st.hi("falar devices approve "+id.String()))
 	if err := l.pair(ctx, jn, created); err != nil {
 		if aerr := l.rc.Abort(context.WithoutCancel(ctx), created.ID); aerr != nil && !isAnswer(aerr) {
 			_, _ = fmt.Fprintln(l.c.Err, l.c.errStyles().bad("falar: the pairing could not be aborted on the relay: "+escape(aerr.Error())))

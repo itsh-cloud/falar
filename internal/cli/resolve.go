@@ -3,14 +3,21 @@ package cli
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/xlink"
 )
 
 // minPrefix is the shortest ID prefix an argument may give.
 const minPrefix = 4
+
+// minPendingPrefix is the shortest prefix that names a device waiting for
+// approval. Its ID is the joining device's only binding to the approval,
+// so a few characters an attacker's device can match are not enough.
+const minPendingPrefix = 16
 
 // candidate is a thing an argument can name: by its full ID, by its name
 // when named is set, or by a prefix of its ID that no other one shares.
@@ -19,14 +26,30 @@ type candidate struct {
 	named    bool
 }
 
-// kind is what candidates are, for messages.
-type kind struct{ one, many, name string }
+// kind is what candidates are, for messages. isID tells an argument that
+// is a whole ID of this kind; such an argument is never a name or a prefix.
+type kind struct {
+	one, many, name string
+	minPrefix       int
+	isID            func(string) bool
+}
+
+func isDeviceID(s string) bool {
+	_, err := devicekey.ParseID(s)
+	return err == nil
+}
+
+func isLinkID(s string) bool {
+	_, err := xlink.ParseID(s)
+	return err == nil
+}
 
 var (
-	kindDevice  = kind{"device", "devices", "name"}
-	kindWaiting = kind{"waiting device", "waiting devices", ""}
-	kindLink    = kind{"link", "links", "label"}
-	kindSession = kind{"live session on this device", "live sessions on this device", "name"}
+	kindDevice  = kind{one: "device", many: "devices", name: "name", minPrefix: minPrefix, isID: isDeviceID}
+	kindWaiting = kind{one: "waiting device", many: "waiting devices", minPrefix: minPendingPrefix, isID: isDeviceID}
+	kindLink    = kind{one: "link", many: "links", name: "label", minPrefix: minPrefix, isID: isLinkID}
+	kindSession = kind{one: "live session on this device", many: "live sessions on this device", name: "name", minPrefix: minPrefix,
+		isID: api.ValidID}
 )
 
 // listError is an error of several lines; Run escapes each on its own.
@@ -34,22 +57,59 @@ type listError struct{ lines []string }
 
 func (e *listError) Error() string { return strings.Join(e.lines, "\n") }
 
-// resolve returns the index of the item arg names. A full ID wins, then a
-// name, then an ID prefix (IDs are lowercase and matched as given). Two
-// names alike, two IDs with the prefix, or a name and another item's
-// prefix are an error that lists them; no item is never picked by order.
-func resolve(arg string, k kind, items []candidate) (int, error) {
-	for i, it := range items {
-		if it.id == arg {
-			return i, nil
+// foldName is the form names are matched in, so names that only look
+// alike are the same name: trimmed, each run of Unicode spaces one ASCII
+// space, without combining and enclosing marks (variation selectors are
+// among them), case folded by the caller with strings.EqualFold.
+func foldName(s string) string {
+	var b strings.Builder
+	space := false
+	for _, r := range strings.TrimFunc(s, unicode.IsSpace) {
+		switch {
+		case unicode.IsSpace(r):
+			space = true
+		case unicode.In(r, unicode.Mn, unicode.Me):
+		default:
+			if space {
+				b.WriteByte(' ')
+				space = false
+			}
+			b.WriteRune(r)
 		}
 	}
-	var byName, byPrefix []int
+	return b.String()
+}
+
+// sameName reports whether two names match in their folded form.
+func sameName(a, b string) bool { return strings.EqualFold(foldName(a), foldName(b)) }
+
+// resolve returns the index of the item arg names. An argument that is a
+// whole ID matches only that ID. Otherwise a name matches in its folded
+// form, else an ID prefix (IDs are lowercase and matched as given). Two
+// items with the ID or the name, two IDs with the prefix, or a name and
+// another item's prefix are an error that lists them; no item is ever
+// picked by its place in the list.
+func resolve(arg string, k kind, items []candidate) (int, error) {
+	var byID, byName, byPrefix []int
 	for i, it := range items {
-		if it.named && it.name == arg {
+		if it.id == arg {
+			byID = append(byID, i)
+		}
+	}
+	switch {
+	case len(byID) > 1:
+		return -1, listMatches(fmt.Sprintf("%d %s have the ID %s:", len(byID), k.many, quote(arg)),
+			"They cannot be told apart, so none was picked.", items, byID)
+	case len(byID) == 1:
+		return byID[0], nil
+	case k.isID(arg):
+		return -1, fmt.Errorf("no %s matches %s", k.one, quote(arg))
+	}
+	for i, it := range items {
+		if it.named && sameName(it.name, arg) {
 			byName = append(byName, i)
 		}
-		if len(arg) >= minPrefix && strings.HasPrefix(it.id, arg) {
+		if len(arg) >= k.minPrefix && strings.HasPrefix(it.id, arg) {
 			byPrefix = append(byPrefix, i)
 		}
 	}
@@ -69,8 +129,8 @@ func resolve(arg string, k kind, items []candidate) (int, error) {
 		return byPrefix[0], nil
 	case len(byPrefix) > 1:
 		return -1, listMatches(fmt.Sprintf("%s matches %d %s:", quote(arg), len(byPrefix), k.many), "Give more of the ID.", items, byPrefix)
-	case len(arg) < minPrefix:
-		return -1, fmt.Errorf("no %s matches %s; an ID prefix needs %d or more characters", k.one, quote(arg), minPrefix)
+	case len(arg) < k.minPrefix:
+		return -1, fmt.Errorf("no %s matches %s; an ID prefix needs %d or more characters", k.one, quote(arg), k.minPrefix)
 	}
 	return -1, fmt.Errorf("no %s matches %s", k.one, quote(arg))
 }
@@ -107,9 +167,14 @@ func resolveDevice(arg string, devs []daemon.DeviceInfo, unlisted bool) (daemon.
 	return daemon.DeviceInfo{}, err
 }
 
-// resolvePending returns the waiting device arg names, by its ID only:
-// the name of a device waiting to join is not authenticated yet.
+// resolvePending returns the waiting device arg names, by its full ID or
+// a long prefix of it only: the name of a device waiting to join is not
+// authenticated yet.
 func resolvePending(arg string, pend []api.PairingSummary) (api.PairingSummary, error) {
+	if !isDeviceID(arg) && len(arg) < minPendingPrefix {
+		return api.PairingSummary{}, fmt.Errorf("%s is too short to name a waiting device: give the full ID the new device printed "+
+			"after \"falar devices approve\"", quote(arg))
+	}
 	items := make([]candidate, len(pend))
 	for i, p := range pend {
 		items[i] = candidate{id: p.JoinerDevice.String()}
