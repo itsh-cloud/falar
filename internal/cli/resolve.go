@@ -57,18 +57,20 @@ type listError struct{ lines []string }
 
 func (e *listError) Error() string { return strings.Join(e.lines, "\n") }
 
-// foldName is the form names are matched in, so names that only look
-// alike are the same name: trimmed, each run of Unicode spaces one ASCII
-// space, without combining and enclosing marks (variation selectors are
-// among them), case folded by the caller with strings.EqualFold.
+// foldName is the form names are matched in, so names that differ only in
+// these count as the same name: trimmed, each run of Unicode spaces and
+// braille blanks one ASCII space, without combining and enclosing marks
+// (variation selectors are among them) and default-ignorable fillers, case
+// folded by the caller with strings.EqualFold.
 func foldName(s string) string {
 	var b strings.Builder
 	space := false
-	for _, r := range strings.TrimFunc(s, unicode.IsSpace) {
+	for _, r := range s {
 		switch {
-		case unicode.IsSpace(r):
-			space = true
-		case unicode.In(r, unicode.Mn, unicode.Me):
+		case unicode.IsSpace(r) || r == '\u2800':
+			space = b.Len() > 0
+		case unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Default_Ignorable_Code_Point):
+			continue
 		default:
 			if space {
 				b.WriteByte(' ')

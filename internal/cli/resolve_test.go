@@ -134,6 +134,12 @@ func TestResolveLookAlikeNames(t *testing.T) {
 			t.Errorf("%q: %v", other, err)
 		}
 	}
+	for _, other := range []string{"laptop\u3164", "laptop\U000E0080", "laptop\u2800", "\ufe00 laptop"} {
+		devs := []daemon.DeviceInfo{{ID: a, Name: "laptop"}, {ID: b, Name: other}}
+		if _, err := resolveDevice("laptop", devs, false); err == nil || !strings.Contains(err.Error(), "is the name of 2 devices:") {
+			t.Errorf("%q: %v", other, err)
+		}
+	}
 	devs := []daemon.DeviceInfo{{ID: a, Name: "my  desk"}}
 	if d, err := resolveDevice("My\u2003Desk", devs, false); err != nil || d.ID != a {
 		t.Errorf("folded match: %v", err)
