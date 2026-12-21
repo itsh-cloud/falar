@@ -86,9 +86,19 @@ type fakeAdmin struct {
 	withdrawals  []api.Withdraw
 	withdrawErr  error
 	onWithdraw   func() // runs as each withdrawal arrives
+
+	// terminalErr answers TerminalCheck, which terminalChecks counts.
+	terminalErr    error
+	terminalChecks int
 }
 
 func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }
+func (f *fakeAdmin) TerminalCheck(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.terminalChecks++
+	return f.terminalErr
+}
 func (f *fakeAdmin) Pairings(context.Context) ([]api.PairingSummary, error) {
 	return f.pairings, f.pairingsErr
 }
@@ -157,6 +167,7 @@ type harness struct {
 	http      *http.Client     // the CLI's HTTP client; nil is a plain one
 	onOutput  func(all string) // sees the command's output after each write
 	shutdowns int
+	spawns    int
 	hook      *fakeHook
 	ppid      int
 	procs     map[int]proc // the process table falar hook walks
@@ -318,6 +329,7 @@ func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Wri
 		HTTP:        hc,
 		Hostname:    func() (string, error) { return "host", nil },
 		StartDaemon: func() error { h.starts++; return nil },
+		SpawnDaemon: func() error { h.spawns++; return nil },
 		Admin:       func() (adminAPI, error) { return h.admin, nil },
 		Daemon:      func() (daemonAPI, error) { return h.daemon, nil },
 		Terminal: func() (terminal, error) {

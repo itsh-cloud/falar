@@ -41,6 +41,9 @@ Known limits:
 - Any unrestricted device can revoke every other device. A thief who acts first can lock the owner out of the account.
 - The reference client keeps its keys in a file readable only by its OS user (mode 0600), so every process running as that user, agents included, can read them. On macOS a keychain item can be limited to one signed binary, which the reference client does not use yet. On Linux the desktop keyrings hand an item to any process of the same user, so they protect the keys no better than the file.
 - Any process running as the same OS user can approve and revoke devices and withdraw the account through the client daemon's admin socket, which checks only that its peer runs as that user; so can anyone holding a copy of a device token, against the relay directly. A withdrawal deletes the account only after a grace period, and a login by the owner within it cancels the deletion, unless a login to the account already cancelled one less than 30 days before; the operator can lift that on the owner's request by mail (section 14.15).
+- The refusal of terminal confirmations (section 15.1) is a heuristic. An agent can detach from its harness, or use the admin socket directly. One whose harness is not known by name can also end its own session with `falar sessions end`, to the same effect.
+- A session registered from under a shared parent, such as a tmux server, makes the refusal fire in every terminal below that parent until the session ends. Its user can end it with `falar sessions end`.
+- Where the process table hides other users' processes, a terminal below such a process, for example a login over SSH whose parent belongs to root, is refused.
 - Anything that sends two withdrawals from the owner's devices within 30 days of a cancellation, such as a program, another person on the machine or a copied device token, makes the second one final: the account is then deleted 48 to 72 hours after the receipt, unless the owner writes in and the operator lifts the mark (section 14.15).
 - A stranger who knows a withdrawn user's address can keep the account suspended, its data kept, until the latest deletion time, 14 days after receipt, by causing dropped login codes or refused starts for that mailbox (section 14.15).
 - A sustained pause of cancellations or a backlog of receipts can let the deletion run at the latest time without the owner having been able to cancel it.
@@ -1202,6 +1205,15 @@ Cross-account links (section 16) add routes to both sockets, each within the 8 K
 - `daemon.sock`: `POST /links` takes `session`, omitted when empty, and answers a list of links: every link for an empty session, else the links that session holds. Each entry gives the link's `id`, `label`, linked session name (`session`), the live session holding it (`holder`, omitted when none), `role`, `state`, `files_in`, `wake`, `files_out` (whether the other side accepts files), and, each omitted when empty, `fingerprint`, `expires_at`, `ended` (the end's text) and `unread` (the link's messages still unread). `POST /send` takes `link`, a label or link ID, instead of `to`, and the status counts the links that have not ended in `links`.
 - `admin.sock`: `GET /links/sessions` (each live session of this device with its `id`, `name` and `dir`, the full working directory, empty while unknown), `POST /links/invite` (`session`, `dir` as the terminal showed it, `label`; answers the link's `id`, the `invite` string and `expires_at`), `POST /links/redeem` (`session`, `dir`, `invite`, `label`, `files`, `wake`), `POST /links/{id}/accept` (`fingerprint` as the terminal showed it, `files`, `wake`), `POST /links/{id}/scope` (`files`, `wake`) and `POST /links/{id}/revoke`, each but the invite answering the link's entry. Only `falar link` calls them, after confirming each step on the controlling terminal (section 16.7).
 
+`admin.sock` also serves `POST /terminal/check`, without a body and also on a device that is not set up. A command calls it before it asks for a confirmation only the user may give: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar withdraw`, and `falar devices approve` and `revoke`. The daemon walks from the calling process, taken from the connection, up to the process whose parent is 0 or 1, and answers 403 with `only your user confirms this, in a terminal of their own; do not try another way` when
+
+- the caller has no controlling terminal, one of these processes cannot be read, or there are more than 256;
+- one of them carries the name of a known harness (`claude` or `codex`);
+- one of them is the harness or a `falar mcp` of a live session (same process ID and, where both are known, same start time);
+- the caller's controlling terminal is that of a live session's harness.
+
+The last two ignore PID 1 and the user's service manager, a process named `systemd` whose parent is PID 1, which an orphaned `falar mcp` can record as its harness. The commands refuse on any other answer too, a daemon without the route included.
+
 The account routes of `admin.sock` relay the routes of section 14.15 with the same bodies: `GET /account` answers `Account`, and `POST /account/withdraw` takes `Withdraw` and answers `Withdrawn`. A token the relay refuses answers 401, and a device that is not set up 503. A withdrawal the relay refused with an error code other than `internal` answers 502; any other failure once the request was sent answers 504, since the relay may have received it, and `falar withdraw` then says so instead of reporting that nothing changed. Only `falar withdraw` calls them, after confirming on the controlling terminal. After a withdrawal the daemon records its token as refused and stops its relay connection, as when the relay refuses the token.
 
 ### 15.2 Correlation
@@ -1308,7 +1320,7 @@ falar (not the user): N unread message(s) from other agent sessions are waiting.
 
 ### 15.6 Daemon environment
 
-The daemon outlives the harness that started it, so it gets only these variables of its starter's environment: `HOME`, `USER`, `LOGNAME`, `PATH`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR`, `XDG_*`, `FALAR_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` in either case. The commands it runs get the same. It changes to its data directory at start.
+A command that finds no daemon runs `falar daemon --spawn`, which starts `falar daemon` in a session of its own and exits at once, so the daemon is never a child of a harness. The daemon outlives the harness that started it, so it gets only these variables of its starter's environment: `HOME`, `USER`, `LOGNAME`, `PATH`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR`, `XDG_*`, `FALAR_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` in either case. The commands it runs get the same. It changes to its data directory at start.
 
 ### 15.7 Setup
 
@@ -1618,6 +1630,6 @@ The relay sends `xlink` with `link_id`: to the inviter's device on a redemption,
 - A link message is a prompt to an agent that may have a shell. The framing and the no-wake default are the only protections.
 - Nothing on the sending side limits what the local agent sends over a link: whatever it can read, it can send.
 - The relay can end links, withhold announcements (sends then fail once the peer's key is 8 days old) and see link metadata (section 2).
-- Any process running as the same OS user can set links up through the admin socket, as it can approve devices (section 2).
+- Any process running as the same OS user can set links up through the admin socket, as it can approve devices, and the refusal of confirmations below a live session is a heuristic (section 2).
 - A session started in the link's directory can take a linked name once its holder has ended. That is the same trust as between sessions of one device.
 - Re-pairing or recovering a device ends its links, since its old device ID is revoked.

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
@@ -512,6 +513,7 @@ type ErrorBody struct {
 type server struct {
 	uid      int
 	peerCred func(net.Conn) (Cred, error)
+	procs    func(int) (proctab.Proc, error)
 	log      *slog.Logger
 	core     atomic.Pointer[daemon]
 	// shutdown ends the daemon process; nil where nothing may end it.
@@ -519,7 +521,7 @@ type server struct {
 }
 
 func newServer(log *slog.Logger) *server {
-	return &server{uid: os.Getuid(), peerCred: PeerCred, log: log}
+	return &server{uid: os.Getuid(), peerCred: PeerCred, procs: proctab.Read, log: log}
 }
 
 // listen opens a unix socket at path with mode 0600. Callers hold the
@@ -636,6 +638,10 @@ func (sv *server) handler(admin bool) http.Handler {
 			}
 			return d.revoke(ctx, dev)
 		}))
+		// Served set up or not: every command asks before it confirms.
+		mux.HandleFunc("POST "+PathTerminalCheck, func(w http.ResponseWriter, r *http.Request) {
+			sv.answer(w, struct{}{}, sv.terminalCheck(r.Context()))
+		})
 		// Served set up or not: a login that moves the device's state
 		// aside stops the daemon first.
 		mux.HandleFunc("POST /shutdown", func(w http.ResponseWriter, _ *http.Request) {

@@ -1,0 +1,78 @@
+package cli
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
+)
+
+// terminalCommands are the commands only the user may confirm, each with a
+// harness it would work in.
+func terminalCommands(t *testing.T) map[string]*harness {
+	withdrawing := withdrawHarness(t, "ada@example.org")
+	return map[string]*harness{
+		"link invite s1":            linkHarness(t),
+		"link redeem s1":            linkHarness(t),
+		"link accept acme":          linkHarness(t),
+		"link scope acme --wake on": linkHarness(t),
+		"link revoke acme":          linkHarness(t),
+		"withdraw":                  withdrawing,
+		"devices revoke desk":       devicesHarness(t),
+	}
+}
+
+// untouched fails unless the refused command asked and changed nothing.
+func untouched(t *testing.T, cmd string, h *harness) {
+	t.Helper()
+	a := h.admin
+	if len(a.linkReqs)+len(a.withdrawals)+len(a.approved)+len(a.confirmed)+len(a.revoked)+a.accountReads != 0 {
+		t.Errorf("%s: requests reached the daemon: %+v", cmd, a)
+	}
+	if h.term.lines+h.term.secrets != 0 || h.term.output() != "" {
+		t.Errorf("%s: the terminal was used:\n%s", cmd, h.term.output())
+	}
+}
+
+func TestTerminalCommandsRefused(t *testing.T) {
+	for cmd, h := range terminalCommands(t) {
+		h.admin.terminalErr = &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}
+		h.term.answer("y", "y", "y", "y", "y")
+		code, out := h.run(strings.NewReader("y\ny\n"), strings.Fields(cmd)...)
+		if code != 1 || out != "falar: "+daemon.TextRefused+"\n" {
+			t.Errorf("%s: exit %d:\n%s", cmd, code, out)
+		}
+		if h.admin.terminalChecks != 1 {
+			t.Errorf("%s: %d terminal checks", cmd, h.admin.terminalChecks)
+		}
+		untouched(t, cmd, h)
+	}
+}
+
+func TestOldDaemonRefuses(t *testing.T) {
+	for cmd, h := range terminalCommands(t) {
+		h.admin.terminalErr = daemonclient.ErrOldDaemon
+		h.term.answer("y", "y", "y", "y", "y")
+		code, _ := h.run(nil, strings.Fields(cmd)...)
+		if code != 1 || len(h.admin.linkReqs)+len(h.admin.withdrawals)+len(h.admin.approved)+len(h.admin.revoked) != 0 || h.term.lines != 0 {
+			t.Errorf("%s: exit %d, %d questions, %+v", cmd, code, h.term.lines, h.admin)
+		}
+	}
+	h := linkHarness(t)
+	h.admin.terminalErr = daemonclient.ErrOldDaemon
+	if _, out := h.run(nil, "link", "invite", "s1"); !strings.Contains(out, "older than this command; restart it by running falar setup again") {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
+func TestDaemonSpawnDetaches(t *testing.T) {
+	h := newHarness(t, nil)
+	if code, out := h.run(nil, "daemon", "--spawn"); code != 0 || out != "" || h.spawns != 1 {
+		t.Fatalf("exit %d, %d spawns:\n%s", code, h.spawns, out)
+	}
+	if code, _ := h.run(nil, "daemon", "x"); code != 2 || h.spawns != 1 {
+		t.Fatalf("falar daemon x: exit %d, %d spawns", code, h.spawns)
+	}
+}

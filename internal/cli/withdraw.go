@@ -61,6 +61,10 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		return err
 	}
 	unsent := func(err error) error {
+		var de *daemonclient.Error
+		if errors.As(err, &de) && de.Status == http.StatusForbidden {
+			return err
+		}
 		if notLoggedIn(err) {
 			term.Printf("%s\n", st.bad(withdrawNotLoggedIn))
 		} else {
@@ -68,6 +72,9 @@ func (c *CLI) withdraw(ctx context.Context) error {
 				"You can also withdraw by email to hello@falar.dev."))
 		}
 		return errShown
+	}
+	if err := c.checkTerminal(ctx); err != nil {
+		return unsent(err)
 	}
 	a, err := c.admin()
 	if err != nil {

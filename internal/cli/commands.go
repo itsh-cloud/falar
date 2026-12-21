@@ -170,7 +170,14 @@ func init() {
 			}},
 
 		{path: "daemon", group: groupInternal, summary: "Run the per-machine daemon; other commands start it",
-			run: func(c *CLI, ctx context.Context, _ parsed) error { return daemon.Run(ctx, c.Dirs) }},
+			usage: []string{"daemon [--spawn]"},
+			flags: []flagSpec{{"--spawn", "", "Start the daemon in the background and exit"}},
+			run: func(c *CLI, ctx context.Context, p parsed) error {
+				if p.has("--spawn") {
+					return c.SpawnDaemon()
+				}
+				return daemon.Run(ctx, c.Dirs)
+			}},
 		{path: "mcp", group: groupInternal, summary: "Serve the MCP tools on stdio",
 			run: func(c *CLI, ctx context.Context, _ parsed) error { return mcpserver.Run(ctx, c.Dirs) }},
 		{path: "hook", name: "hook EVENT --harness HARNESS", group: groupInternal, summary: "Handle one harness hook",
