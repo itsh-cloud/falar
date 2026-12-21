@@ -28,7 +28,7 @@ The `falar` commands print human output, and lists and detail views print JSON w
 `DEVICE`, `LINK` and `SESSION` take, in this order:
 
 1. a full ID. An argument that has the form of a full ID is only ever taken as an ID, never as a name;
-2. a name: a device's name, the label of a link that has not ended, or a session's name. Names match regardless of case, of combining marks and variation selectors, and of the kind and number of spaces, so names that only look alike count as the same name;
+2. a name: a device's name, the label of a link that has not ended, or a session's name. Names match regardless of case, of combining marks, variation selectors and invisible fillers, and of the kind and number of spaces; names that differ only in these count as the same name;
 3. a prefix of the ID, 4 or more characters long, that no other one shares. IDs are matched as given, in lowercase.
 
 A device waiting for approval (`falar devices approve ID`) is named only by its full ID or a prefix of at least 16 characters, since its name is not authenticated yet and the ID is what binds the approval to the device you set up: give the ID the new device printed. `falar devices rotations` and `falar devices activity` also take the full ID of a device no longer in the list.
