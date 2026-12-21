@@ -38,4 +38,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
+      # macOS's default TMPDIR is too long for the tests' unix socket paths.
       - run: go test -race ./...
+        env:
+          TMPDIR: /tmp

@@ -200,11 +200,15 @@ func TestStyledSetup(t *testing.T) {
 	if got := unstyled(styled); got != plain {
 		t.Fatalf("styled output reads:\n%s\nplain:\n%s", got, plain)
 	}
+	hook := "\n  '/opt/falar/bin/falar' hook "
+	if xdgDirs {
+		hook = "\n  /usr/bin/env "
+	}
 	checkHas(t, "setup", styled,
 		"\x1b[32m✓ Claude Code: installed the falar plugin.\x1b[m",
 		"\x1b[33m! Restart running Claude Code sessions",
 		"\x1b[33m! Codex support is experimental.",
-		"\n  /usr/bin/env ",
+		hook,
 		"\x1b[1mFor other MCP clients, add this server to their configuration:\x1b[m\n\x1b[2m{\x1b[m")
 }
 
