@@ -37,7 +37,9 @@ type fakeDaemon struct {
 	linkReqs []daemon.LinksReq
 	sent     []daemon.SentMessage // answers falar_sent instead of the fixed list
 	warnings []daemon.Warning
-	peers    []daemon.Peer // answers falar_sessions instead of the fixed list
+	peers    []daemon.Peer  // answers falar_sessions instead of the fixed list
+	status   *daemon.Status // answers falar_status instead of the fixed one
+	peersErr error
 }
 
 func (f *fakeDaemon) Links(_ context.Context, r daemon.LinksReq) ([]daemon.LinkInfo, error) {
@@ -61,8 +63,8 @@ func (f *fakeDaemon) registers() []daemon.Register {
 }
 
 func (f *fakeDaemon) PeersLastSeen(context.Context) ([]daemon.Peer, error) {
-	if f.peers != nil {
-		return slices.Clone(f.peers), nil
+	if f.peers != nil || f.peersErr != nil {
+		return slices.Clone(f.peers), f.peersErr
 	}
 	return []daemon.Peer{{ID: "s1", Name: "beta/api", Machine: "beta", DeviceID: devicekey.ID{2}, Harness: api.HarnessCodex, Status: api.StatusActive}}, nil
 }
@@ -94,6 +96,9 @@ func (f *fakeDaemon) Wait(ctx context.Context, r daemon.WaitReq) (daemon.ReadRes
 }
 
 func (f *fakeDaemon) Status(context.Context) (daemon.Status, error) {
+	if f.status != nil {
+		return *f.status, nil
+	}
 	return daemon.Status{State: daemon.StateRunning, DeviceName: "alpha", Connected: true, Transport: "ws",
 		Stops: daemon.Stops{Self: true}, Warnings: f.warnings, MoreWarnings: 6}, nil
 }
@@ -219,7 +224,7 @@ func TestSendForwards(t *testing.T) {
 	}
 	var st statusOut
 	callTool(t, cs, "falar_status", nil, &st)
-	if st.DeviceName != "alpha" || st.Session != "alpha/reviewer" || len(st.Alarms) != 1 || !slices.Equal(st.Warnings, []string{"6 more warnings"}) {
+	if st.DeviceName != "alpha" || st.Session != "alpha/reviewer" || len(st.Alarms) != 1 || !slices.Equal(st.Warnings, []string{"6 more warnings are stored but not shown; no falar command lists them."}) {
 		t.Fatalf("status %+v", st)
 	}
 }
@@ -336,6 +341,24 @@ func TestDaemonErrorIsToolError(t *testing.T) {
 	res = callTool(t, cs, "falar_send", map[string]any{"to": "x", "text": "y"}, nil)
 	if tc, _ := res.Content[0].(*mcp.TextContent); !res.IsError || strings.Contains(tc.Text, "/run/") {
 		t.Fatalf("a transport error reached the agent as is: %+v", res.Content[0])
+	}
+}
+
+// A tool error says who has to act: only the user logs a device in.
+func TestLoginErrorsAskTheUser(t *testing.T) {
+	f := &fakeDaemon{}
+	cs := connect(t, f)
+	for _, state := range []string{daemon.StateNotSetUp, daemon.StateTokenRevoked} {
+		f.sendErr = &daemonclient.Error{Status: 503, Text: state}
+		res := callTool(t, cs, "falar_send", map[string]any{"to": "x", "text": "y"}, nil)
+		if !res.IsError || !strings.Contains(toolText(res), "Ask the user to run falar login in a terminal.") {
+			t.Errorf("%q: %q", state, toolText(res))
+		}
+	}
+	f.sendErr = errors.New("connection refused")
+	res := callTool(t, cs, "falar_send", map[string]any{"to": "x", "text": "y"}, nil)
+	if !strings.Contains(toolText(res), "ask the user to run falar status") {
+		t.Errorf("unreachable: %q", toolText(res))
 	}
 }
 
@@ -626,7 +649,7 @@ func TestNoLinkSetupTool(t *testing.T) {
 	}
 	var st statusOut
 	callTool(t, cs, "falar_status", nil, &st)
-	if len(st.Warnings) != 2 || !strings.HasPrefix(st.Warnings[0], "a gap (2 times") || strings.Contains(strings.Join(st.Warnings, " "), "falar link") {
+	if len(st.Warnings) != 2 || !strings.HasPrefix(st.Warnings[0], "A gap. (2 times") || strings.Contains(strings.Join(st.Warnings, " "), "falar link") {
 		t.Fatalf("warnings %q", st.Warnings)
 	}
 }

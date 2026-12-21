@@ -114,7 +114,7 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar_sent` | List sent messages with their delivery status |
 | `falar_read` | Read and remove unread messages; received files land on this machine |
 | `falar_wait` | Wait up to 50 seconds for a message, then read |
-| `falar_status` | Connection, alarms and warnings |
+| `falar_status` | State, connection, alarms and warnings, and what to ask the user to do |
 | `falar_rename` | Set this session's label |
 | `falar_links` | List the links this session holds |
 

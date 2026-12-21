@@ -31,10 +31,6 @@ const (
 	originLink    = "another falar account"
 )
 
-// kindLinkPending is left out of falar_status: its text tells the user how
-// to accept a link, and only people set links up.
-const kindLinkPending = "link_pending"
-
 // offlineShown is how long after its last contact falar_sessions still
 // lists an offline session unasked.
 const offlineShown = 7 * 24 * time.Hour
@@ -202,6 +198,7 @@ type readOut struct {
 
 type statusOut struct {
 	State      string   `json:"state"`
+	Detail     string   `json:"detail"`
 	Session    string   `json:"session"`
 	Account    string   `json:"account"`
 	DeviceID   string   `json:"device_id"`
@@ -267,7 +264,9 @@ func addTools(s *mcp.Server, t *tools) {
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_wait",
 		Description: "Wait up to 50 seconds for a falar message, then return the unread messages like falar_read."}, t.wait)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_status",
-		Description: "Show the state of falar on this machine: connection, alarms and warnings."}, t.status)
+		Description: "Show the state of falar on this machine: state is running, not_set_up, token_refused or unknown, and detail says what that means for you; " +
+			"then the connection, alarms (any alarm pauses all messages) and warnings, newest first. " +
+			"What they ask of the user is for the user to do or decide: pass it on, and do not do it yourself."}, t.status)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_rename",
 		Description: "Set this session's label. Its name becomes this machine's name, a slash and the label; other sessions can address it by that name or by its ID."}, t.rename)
 }
@@ -276,9 +275,13 @@ func addTools(s *mcp.Server, t *tools) {
 func toolErr(err error) error {
 	var e *daemonclient.Error
 	if errors.As(err, &e) {
+		if e.Text == daemon.StateNotSetUp || e.Text == daemon.StateTokenRevoked {
+			_, detail := stateDetail(e.Text)
+			return errors.New(detail)
+		}
 		return errors.New(e.Text)
 	}
-	return errors.New("the falar daemon is not reachable; run falar status in a terminal")
+	return errors.New("the falar daemon is not reachable, so no messages can be sent or read; ask the user to run falar status in a terminal")
 }
 
 // unread returns the count and notice every output carries.
@@ -469,55 +472,6 @@ func (t *tools) wait(ctx context.Context, req *mcp.CallToolRequest, in waitIn) (
 		return nil, readOut{}, toolErr(err)
 	}
 	return nil, readResult(res), nil
-}
-
-func (t *tools) status(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, statusOut, error) {
-	if err := t.bind(ctx, req); err != nil {
-		return nil, statusOut{}, err
-	}
-	st, err := t.c.Status(ctx)
-	if err != nil {
-		return nil, statusOut{}, toolErr(err)
-	}
-	out := statusOut{State: st.State, Session: t.session().Name, Account: st.Account, DeviceName: st.DeviceName,
-		Transport: st.Transport, Connected: st.Connected, ChainSeq: st.ChainSeq, Alarms: alarms(st.Stops), Warnings: []string{}}
-	if st.DeviceID != ([16]byte{}) {
-		out.DeviceID = st.DeviceID.String()
-	}
-	for _, w := range st.Warnings {
-		if w.Kind == kindLinkPending {
-			continue
-		}
-		out.Warnings = append(out.Warnings, fmt.Sprintf("%s (%d times, last %s)", w.Detail, w.Count, w.LastAt.UTC().Format(time.RFC3339)))
-	}
-	if st.MoreWarnings > 0 {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("%d more warnings", st.MoreWarnings))
-	}
-	out.Unread, out.Notice = t.unread(ctx)
-	return nil, out, nil
-}
-
-// alarms describes the stop states in client-side sentences.
-func alarms(s daemon.Stops) []string {
-	out := []string{}
-	if s.Genesis {
-		out = append(out, "The relay serves another device chain for this account, as after an account reset. Messages are paused. Ask the user to check the account's devices.")
-	}
-	if s.Fork {
-		out = append(out, "A fork of the device chain is proven: the relay misbehaved or a device key was misused. "+
-			"Messages are paused until the user pairs this device again. Ask the user to do so in a terminal.")
-	}
-	if s.Self {
-		out = append(out, "A chain link signed with this device's key is not in its own record, so the key may be in someone else's hands. "+
-			"Messages are paused until the user pairs this device again. Ask the user to do so in a terminal.")
-	}
-	if s.Relay != "" {
-		out = append(out, "The relay's device chain does not match this device's: "+s.Relay+". Messages are paused.")
-	}
-	for id, reason := range s.Claims {
-		out = append(out, fmt.Sprintf("Device %s %s. Messages are paused.", id, reason))
-	}
-	return out
 }
 
 func (t *tools) rename(ctx context.Context, req *mcp.CallToolRequest, in renameIn) (*mcp.CallToolResult, renameOut, error) {
