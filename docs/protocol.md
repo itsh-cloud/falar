@@ -1200,6 +1200,8 @@ Every process ID the daemon keeps for a session comes from the kernel, never fro
 
 `wake` is how the session is woken: `inbox` (through its `falar mcp`, section 15.5), `codex_queue` (through `codex queue`), `paused` (its wake budget is used up), `bypass` (its permission mode is bypass or unknown), or `none`.
 
+`GET /devices` on `admin.sock` lists the entries of the verified chain. A device that an enrollment key added, while that key is active, has the ID of the entry that created the key as `enrolled_by`, so a revoke can name the devices that stay active after it (section 10.9).
+
 Cross-account links (section 16) add routes to both sockets, each within the 8 KiB request limit:
 
 - `daemon.sock`: `POST /links` takes `session`, omitted when empty, and answers a list of links: every link for an empty session, else the links that session holds. Each entry gives the link's `id`, `label`, linked session name (`session`), the live session holding it (`holder`, omitted when none), `role`, `state`, `files_in`, `wake`, `files_out` (whether the other side accepts files), and, each omitted when empty, `fingerprint`, `expires_at`, `ended` (the end's text) and `unread` (the link's messages still unread). `POST /send` takes `link`, a label or link ID, instead of `to`, and the status counts the links that have not ended in `links`.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -186,7 +187,7 @@ func TestApproveBinding(t *testing.T) {
 	h := devicesHarness(t)
 	h.admin.approving = daemon.Approving{SAS: "482913", JoinerName: "beta", JoinerID: waitingB}
 	for _, arg := range []string{short(waitingB.String(), 4), short(waitingB.String(), 15), "beta"} {
-		code, out := h.run(strings.NewReader("y\n"), "devices", "approve", arg)
+		code, out := h.run(nil, "devices", "approve", arg)
 		if code != 1 || len(h.admin.approved) != 0 || !strings.Contains(out, "give the full ID the new device printed") {
 			t.Fatalf("%q: exit %d, approved %v:\n%s", arg, code, h.admin.approved, out)
 		}
@@ -194,15 +195,17 @@ func TestApproveBinding(t *testing.T) {
 	for _, arg := range []string{short(waitingB.String(), 16), waitingB.String()} {
 		h = devicesHarness(t)
 		h.admin.approving = daemon.Approving{SAS: "482913", JoinerName: "beta", JoinerID: waitingB}
-		code, out := h.run(strings.NewReader("y\n"), "devices", "approve", arg)
-		if code != 0 || len(h.admin.approved) != 1 || h.admin.approved[0] != "p2" || !strings.Contains(out, "\nDevice ID    "+waitingB.String()+"\n") {
+		h.term.answer("y")
+		code, out := h.run(nil, "devices", "approve", arg)
+		if code != 0 || len(h.admin.approved) != 1 || h.admin.approved[0] != "p2" ||
+			!strings.Contains(h.term.output(), "\nDevice ID    "+waitingB.String()+"\n") {
 			t.Fatalf("%q: exit %d, approved %v:\n%s", arg, code, h.admin.approved, out)
 		}
 	}
 	// Two waiting entries for one device ID are never told apart by order.
 	h = devicesHarness(t)
 	h.admin.pairings[1].JoinerDevice = waitingA
-	code, out := h.run(strings.NewReader("y\n"), "devices", "approve", waitingA.String())
+	code, out := h.run(nil, "devices", "approve", waitingA.String())
 	if code != 1 || len(h.admin.approved) != 0 || !strings.Contains(out, "2 waiting devices have the ID ") {
 		t.Fatalf("same ID twice: exit %d, approved %v:\n%s", code, h.admin.approved, out)
 	}
@@ -211,6 +214,64 @@ func TestApproveBinding(t *testing.T) {
 	code, out = h.run(nil, "devices", "approve")
 	if code != 2 || !strings.Contains(out, "\n"+waitingA.String()+"  ") || !strings.Contains(out, "\n"+waitingB.String()+"  ") {
 		t.Fatalf("several: exit %d:\n%s", code, out)
+	}
+}
+
+func TestApproveReadsTerminalOnly(t *testing.T) {
+	const id = "p1"
+	setup := func() *harness {
+		h := devicesHarness(t)
+		h.admin.pairings = h.admin.pairings[:1]
+		h.admin.approving = daemon.Approving{SAS: "482913", JoinerName: "beta", JoinerID: waitingA}
+		return h
+	}
+	want := "Code         482913\nDevice name  \"\u2068beta\u2069\"\nDevice ID    " + waitingA.String() +
+		"\nHas the new device accepted the code? [y/N] "
+	h := setup()
+	h.term.typeahead = []string{"y"}
+	code, out := h.run(strings.NewReader("y\ny\n"), "devices", "approve")
+	if code != 1 || len(h.admin.confirmed) != 0 || !slices.Equal(h.admin.aborted, []string{id}) || !strings.Contains(out, "the approval was cancelled") {
+		t.Fatalf("a y on standard input: exit %d, confirmed %v, aborted %v:\n%s", code, h.admin.confirmed, h.admin.aborted, out)
+	}
+	if got := h.term.output(); got != want+"\n" || strings.Contains(out, "482913") {
+		t.Fatalf("terminal:\n%q\nwant\n%q\noutput:\n%s", got, want, out)
+	}
+
+	h = setup()
+	h.term.answer("y")
+	code, out = h.run(nil, "devices", "approve")
+	if code != 0 || out != "" || !slices.Equal(h.admin.confirmed, []string{id}) || len(h.admin.aborted) != 0 {
+		t.Fatalf("a y on the terminal: exit %d, confirmed %v:\n%s", code, h.admin.confirmed, out)
+	}
+	if got := h.term.output(); got != want+"Device \"beta\" ("+shortID(waitingA.String())+") was added.\n" {
+		t.Fatalf("terminal:\n%q", got)
+	}
+}
+
+func TestApproveNeedsTerminal(t *testing.T) {
+	h := devicesHarness(t)
+	h.noTerm = true
+	code, out := h.run(strings.NewReader("y\n"), "devices", "approve", waitingA.String())
+	if code != 1 || !strings.Contains(out, errNoTerminal.Error()) || len(h.admin.approved)+len(h.admin.aborted) != 0 {
+		t.Fatalf("exit %d, approved %v:\n%s", code, h.admin.approved, out)
+	}
+}
+
+func TestRevokeListsEnrolled(t *testing.T) {
+	h := devicesHarness(t)
+	for i, d := range h.admin.devices {
+		if d.ID == phoneID {
+			h.admin.devices[i].EnrolledBy = deskID
+		}
+	}
+	h.term.answer("")
+	code, _ := h.run(nil, "devices", "revoke", "desk")
+	desk := "\"desk\" (" + shortID(deskID.String()) + ")"
+	want := "Device " + desk + ", added 2026-12-06 12:58\n" +
+		"Devices added through its enrollment keys stay active after the revoke:\n  \"phone\" (" + shortID(phoneID.String()) + ")\n" +
+		"Revoke device " + desk + "? [y/N] "
+	if code != 1 || len(h.admin.revoked) != 0 || h.term.output() != want {
+		t.Fatalf("exit %d, terminal:\n%q\nwant\n%q", code, h.term.output(), want)
 	}
 }
 

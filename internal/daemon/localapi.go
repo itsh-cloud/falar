@@ -412,7 +412,8 @@ type RenameReq struct {
 // are the newest position this device took from the entry's verified
 // envelopes; SeenAt is zero when none arrived. MissingRevokes lists the
 // revoke links the entry's position is still below an hour after their
-// time.
+// time. EnrolledBy is, for a device an active enrollment key added, the
+// entry that created the key.
 type DeviceInfo struct {
 	ID             devicekey.ID `json:"id"`
 	Name           string       `json:"name"`
@@ -427,6 +428,7 @@ type DeviceInfo struct {
 	Seq            uint64       `json:"seq"`
 	AckAt          time.Time    `json:"ack_at,omitzero"`
 	MissingRevokes []uint64     `json:"missing_revokes,omitempty"`
+	EnrolledBy     devicekey.ID `json:"enrolled_by,omitzero"`
 }
 
 // RotationsReq is admin POST /devices/rotations.

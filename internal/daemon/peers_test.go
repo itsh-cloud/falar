@@ -849,6 +849,45 @@ func TestSilentPeer(t *testing.T) {
 	}
 }
 
+// TestDevicesEnrolledBy: a device an enrollment key added names the device
+// that created the key.
+func TestDevicesEnrolledBy(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	key, joiner := newSigner(t), newSigner(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, step := range []struct {
+		by   *devicekey.Signer
+		body chain.Body
+	}{
+		{b.signer, chain.Body{Type: chain.TypeEnroll, Enroll: &chain.Enrollment{Key: key.PublicKey(), ExpiresAt: now.Add(time.Hour), MaxDevices: 1}}},
+		{key, addBody(t, joiner, "ci")},
+	} {
+		l, err := chain.Append(tn.relay.chainState(), step.by, step.body, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.relay.appendLink(l, true)
+		eventually(t, "alpha to apply the link", func() bool { return a.d.chain.State().Head() == l.Hash() })
+	}
+	devs, err := a.d.devices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range devs {
+		want := devicekey.ID{}
+		if d.ID == joiner.ID() {
+			want = b.id
+		}
+		if d.EnrolledBy != want {
+			t.Errorf("%s is enrolled by %s, want %s", d.Name, d.EnrolledBy, want)
+		}
+	}
+	if len(devs) != 4 {
+		t.Fatalf("devices %+v", devs)
+	}
+}
+
 func TestMissingRevokeFlag(t *testing.T) {
 	clk := &testClock{}
 	tn := detectNet(t, clk, time.Hour, "alpha", "beta", "gamma")

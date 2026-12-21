@@ -16,14 +16,15 @@ func terminalCommands(t *testing.T) map[string]*harness {
 	ending := newHarness(t, nil)
 	ending.daemon = &fakeDaemon{st: fixtureStatus()}
 	return map[string]*harness{
-		"sessions end laptop/api":   ending,
-		"link invite s1":            linkHarness(t),
-		"link redeem s1":            linkHarness(t),
-		"link accept acme":          linkHarness(t),
-		"link scope acme --wake on": linkHarness(t),
-		"link revoke acme":          linkHarness(t),
-		"withdraw":                  withdrawing,
-		"devices revoke desk":       devicesHarness(t),
+		"sessions end laptop/api":              ending,
+		"link invite s1":                       linkHarness(t),
+		"link redeem s1":                       linkHarness(t),
+		"link accept acme":                     linkHarness(t),
+		"link scope acme --wake on":            linkHarness(t),
+		"link revoke acme":                     linkHarness(t),
+		"withdraw":                             withdrawing,
+		"devices approve " + waitingA.String(): devicesHarness(t),
+		"devices revoke desk":                  devicesHarness(t),
 	}
 }
 
