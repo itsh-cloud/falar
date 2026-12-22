@@ -727,6 +727,7 @@ var readRules = []string{
 	"mcp__plugin_falar_falar__falar_sessions",
 	"mcp__plugin_falar_falar__falar_status",
 	"mcp__plugin_falar_falar__falar_sent",
+	"mcp__plugin_falar_falar__falar_links",
 }
 
 // allowJSON is a settings file whose permissions.allow holds rules, as
@@ -748,7 +749,7 @@ func allowTexts(path, tools string, rules []string) (question, added, note, noTe
 		"Claude Code: removed the allow rules for falar's read tools from " + path + ".\n"
 }
 
-const allTools = "falar_read, falar_wait, falar_sessions, falar_status and falar_sent"
+const allTools = "falar_read, falar_wait, falar_sessions, falar_status, falar_sent and falar_links"
 
 func TestSetupAllowRule(t *testing.T) {
 	h := newSetupHarness(t)
@@ -774,7 +775,7 @@ func TestSetupAllowRule(t *testing.T) {
 	claudeDir, _ := h.setupDirs()
 	h.listed(claudeDir, "")
 
-	// All five rules, a blanket rule, or a deny or ask rule for falar
+	// All six rules, a blanket rule, or a deny or ask rule for falar
 	// asks nothing.
 	for _, perms := range []string{
 		`{"allow":["` + strings.Join(readRules, `","`) + `"]}`,
@@ -801,12 +802,12 @@ func TestSetupAllowRule(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(`{"permissions":{"allow":["mcp__plugin_falar_falar__falar_wait","mcp__plugin_falar_falar__falar_sent"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	some, _, _, _, _ := allowTexts(settings, "falar_read, falar_sessions and falar_status", nil)
+	some, _, _, _, _ := allowTexts(settings, "falar_read, falar_sessions, falar_status and falar_links", nil)
 	h.term.answer("y")
 	if code, out := h.run(nil, "setup"); code != 0 || !strings.Contains(out, added) || h.term.output() != some {
 		t.Fatalf("exit %d:\n%s\nterminal %q", code, out, h.term.output())
 	}
-	if b, err := os.ReadFile(settings); err != nil || string(b) != allowJSON(readRules[1], readRules[4], readRules[0], readRules[2], readRules[3]) {
+	if b, err := os.ReadFile(settings); err != nil || string(b) != allowJSON(readRules[1], readRules[4], readRules[0], readRules[2], readRules[3], readRules[5]) {
 		t.Fatalf("settings %q %v", b, err)
 	}
 
@@ -839,7 +840,7 @@ func TestSetupAllowRule(t *testing.T) {
 	}
 	h.noTerm = false
 
-	// --remove takes exactly the five rules out again; the list stays.
+	// --remove takes exactly the six rules out again; the list stays.
 	b := `{"permissions":{"allow":["mcp__plugin_falar_falar__*","` + strings.Join(readRules, `","`) + `"]}}`
 	if err := os.WriteFile(settings, []byte(b), 0o600); err != nil {
 		t.Fatal(err)

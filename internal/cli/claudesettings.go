@@ -21,7 +21,7 @@ import (
 // allow rules for, since auto mode's classifier may block them and a
 // plugin cannot ship rules. The tools that send or rename stay under
 // Claude Code's own review.
-var readTools = []string{"falar_read", "falar_wait", "falar_sessions", "falar_status", "falar_sent"}
+var readTools = []string{"falar_read", "falar_wait", "falar_sessions", "falar_status", "falar_sent", "falar_links"}
 
 // serverRule is the rule for all of falar's tools, and with "__" the
 // prefix of the rules for single ones.
