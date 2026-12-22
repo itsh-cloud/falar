@@ -25,14 +25,9 @@ const (
 	MinWaitingPrefix = 16
 )
 
-const (
-	// TextRevokeSelf comes before the user revokes the device they are on.
-	TextRevokeSelf = "This is the device you are on: falar stops working here once it is revoked."
-
-	// TextOtherJoiner ends an approval whose reveal names another device
-	// than the pairing did.
-	TextOtherJoiner = "the device that answered is not the device that asked to join; the pairing was aborted"
-)
+// TextOtherJoiner ends an approval whose reveal names another device than
+// the pairing did.
+const TextOtherJoiner = "the device that answered is not the device that asked to join; the pairing was aborted"
 
 var (
 	// errNoApproval answers every refused prepare of a device approval, so
