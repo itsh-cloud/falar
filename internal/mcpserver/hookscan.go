@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -45,121 +44,90 @@ const (
 	maxScanFile    = 2 << 20
 )
 
-// errHook ends a scan: there is a hook, or something that may hide one.
-var errHook = errors.New("a hook may answer the dialog")
-
 func (h hookScan) found() bool {
-	s := scanner{hookScan: h, seen: map[string]bool{}, plugins: map[string]bool{}}
-	return s.scan() != nil
+	s := scanner{hookScan: h, visited: map[string]bool{}, plugins: map[string]bool{}}
+	s.scan()
+	return s.hook
 }
 
+// scanner is a scan under way. Once hook is set, what is left of the scan
+// reads no more files.
 type scanner struct {
 	hookScan
-	seen    map[string]bool
+	hook    bool // there is a hook, or something that may hide one
+	visited map[string]bool
 	bases   []string        // Dirs and the directories above them
-	added   []string        // directories the settings or the command line add
+	dirs    []string        // the directories whose .claude is to be scanned
 	plugins map[string]bool // by plugin ID, whether any settings switch it on
 }
 
-func (s *scanner) scan() error {
+// require takes it for a hook when ok is false.
+func (s *scanner) require(ok bool) { s.hook = s.hook || !ok }
+
+// note takes err for a hook unless it says that there is no file. A link
+// that leads nowhere or in a circle leads to none.
+func (s *scanner) note(err error) {
+	s.require(err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP))
+}
+
+func (s *scanner) scan() {
 	for _, dir := range s.Dirs {
 		for ; !slices.Contains(s.bases, dir); dir = filepath.Dir(dir) {
 			s.bases = append(s.bases, dir)
-		}
-	}
-	for _, f := range s.Managed {
-		if err := absent(s.settingsFile(f)); err != nil {
-			return err
+			s.mainCheckout(dir)
 		}
 	}
 	for _, path := range s.ManagedOther {
-		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-			return errHook
-		}
+		_, err := os.Lstat(path)
+		s.require(errors.Is(err, fs.ErrNotExist))
 	}
-	if err := s.cmdline(); err != nil {
-		return err
+	for _, path := range s.Managed {
+		s.file(path, s.settings)
 	}
-	if err := s.configDir(s.ConfigDir); err != nil {
-		return err
-	}
-	dirs := append(slices.Clone(s.bases), s.ManagedDir)
-	for _, dir := range s.bases {
-		main, err := s.mainCheckout(dir)
-		if err != nil {
-			return err
-		}
-		if main != "" {
-			dirs = append(dirs, main)
-		}
-	}
-	for _, dir := range dirs {
-		if err := s.configDir(filepath.Join(dir, ".claude")); err != nil {
-			return err
-		}
-	}
-	for len(s.added) > 0 {
-		dir := s.added[0]
-		s.added = s.added[1:]
-		if err := s.configDir(filepath.Join(dir, ".claude")); err != nil {
-			return err
-		}
+	s.cmdline()
+	s.configDir(s.ConfigDir)
+	s.dirs = append(s.dirs, s.bases...)
+	s.dirs = append(s.dirs, s.ManagedDir)
+	for ; len(s.dirs) > 0; s.dirs = s.dirs[1:] { // settings add to it
+		s.configDir(filepath.Join(s.dirs[0], ".claude"))
 	}
 	for _, dir := range []string{s.ConfigDir, filepath.Join(s.Home, ".claude")} {
-		if err := s.each(filepath.Join(dir, "plugins", "synced"), s.pluginsIn); err != nil {
-			return err
-		}
+		s.each("synced plugins", filepath.Join(dir, "plugins", "synced"), s.pluginsIn, nil)
 	}
-	return s.installed()
-}
-
-// absent drops the error of a file that does not exist.
-func absent(err error) error {
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
+	s.installed()
 }
 
 // configDir scans a user's, a project's or an added directory's
 // configuration: settings, skills, commands and agents.
-func (s *scanner) configDir(dir string) error {
-	if s.seen[dir] {
-		return nil
+func (s *scanner) configDir(dir string) {
+	dir = s.visit("config", dir)
+	if dir == "" {
+		return
 	}
-	s.seen[dir] = true
-	return errors.Join(
-		absent(s.settingsFile(filepath.Join(dir, "settings.json"))),
-		absent(s.settingsFile(filepath.Join(dir, "settings.local.json"))),
-		s.skillsIn(filepath.Join(dir, "skills")),
-		s.markdownIn(filepath.Join(dir, "commands")),
-		s.markdownIn(filepath.Join(dir, "agents")))
+	s.file(filepath.Join(dir, "settings.json"), s.settings)
+	s.file(filepath.Join(dir, "settings.local.json"), s.settings)
+	s.skillsIn(filepath.Join(dir, "skills"))
+	s.markdownIn(filepath.Join(dir, "commands"))
+	s.markdownIn(filepath.Join(dir, "agents"))
 }
 
-// mainCheckout returns the main checkout of the git worktree at dir, whose
-// configuration Claude Code can load too, or "" when dir is none.
-func (s *scanner) mainCheckout(dir string) (string, error) {
-	fi, err := os.Stat(filepath.Join(dir, ".git"))
-	if err != nil || fi.IsDir() {
-		return "", absent(err)
+// mainCheckout notes the main checkout of the git worktree at dir, whose
+// configuration Claude Code can load too.
+func (s *scanner) mainCheckout(dir string) {
+	git := filepath.Join(dir, ".git")
+	if fi, err := os.Stat(git); err == nil && fi.IsDir() {
+		return
 	}
-	b, err := s.read(filepath.Join(dir, ".git"))
-	if err != nil {
-		return "", err
-	}
-	gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
-	if !ok {
-		return "", errHook
-	}
-	gitDir = from(dir, gitDir)
-	b, err = s.read(filepath.Join(gitDir, "commondir"))
-	if err != nil { // a submodule has none
-		return "", absent(err)
-	}
-	if common := from(gitDir, strings.TrimSpace(string(b))); filepath.Base(common) == ".git" {
-		return filepath.Dir(common), nil
-	}
-	return "", nil
+	s.file(git, func(b []byte) {
+		gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+		s.require(ok)
+		gitDir = from(dir, gitDir)
+		s.file(filepath.Join(gitDir, "commondir"), func(b []byte) { // a submodule has none
+			if common := from(gitDir, strings.TrimSpace(string(b))); filepath.Base(common) == ".git" {
+				s.dirs = append(s.dirs, filepath.Dir(common))
+			}
+		})
+	})
 }
 
 // from is path, which starts at dir when it is relative.
@@ -172,534 +140,366 @@ func from(dir, path string) string {
 
 // cmdline scans what the options of the harness bring in. Other options
 // bring no hooks. A file one names has to be there.
-func (s *scanner) cmdline() error {
+func (s *scanner) cmdline() {
 	for i, arg := range s.Cmdline {
 		name, value, joined := strings.Cut(arg, "=")
 		if !joined && i+1 < len(s.Cmdline) {
 			value = s.Cmdline[i+1]
 		}
 		path := from(s.HarnessDir, value)
-		var err error
 		switch name {
 		case "--settings":
 			if strings.HasPrefix(strings.TrimSpace(value), "{") {
-				err = s.settings([]byte(value))
+				s.settings([]byte(value))
 			} else {
-				err = s.settingsFile(path)
+				_, err := os.Stat(path)
+				s.require(err == nil)
+				s.file(path, s.settings)
 			}
 		case "--agents":
-			_, err = parseHooks([]byte(value))
+			s.hooks([]byte(value))
 		case "--plugin-dir": // one plugin, or a directory of them
-			if err = s.plugin(path, nil); err == nil {
-				err = s.pluginsIn(path)
-			}
+			s.plugin(path)
+			s.pluginsIn(path)
 		case "--plugin-url":
-			err = errHook
+			s.hook = true
 		case "--add-dir":
-			err = s.addDir(value, s.HarnessDir)
-			for j := i + 2; err == nil && !joined && j < len(s.Cmdline) && !strings.HasPrefix(s.Cmdline[j], "-"); j++ {
-				err = s.addDir(s.Cmdline[j], s.HarnessDir)
+			s.addDir(value, s.HarnessDir)
+			for j := i + 2; !joined && j < len(s.Cmdline) && !strings.HasPrefix(s.Cmdline[j], "-"); j++ {
+				s.addDir(s.Cmdline[j], s.HarnessDir)
 			}
-		}
-		if err != nil {
-			return err
 		}
 	}
-	return nil
 }
 
 // installed scans the installed plugins but those the settings only switch
 // off: one they do not name can start by default or for another plugin.
-func (s *scanner) installed() error {
+func (s *scanner) installed() {
 	var list struct {
 		Plugins map[string][]struct {
 			InstallPath string `json:"installPath"`
 		} `json:"plugins"`
 	}
 	dir := filepath.Join(s.ConfigDir, "plugins")
-	if err := absent(s.json(filepath.Join(dir, "installed_plugins.json"), &list)); err != nil {
-		return err
-	}
+	s.json(filepath.Join(dir, "installed_plugins.json"), &list)
 	for id, on := range s.plugins {
 		// The other origins are scanned where their plugins are; built-in
 		// plugins are Claude Code's own.
 		_, origin, _ := strings.Cut(id, "@")
-		if on && len(list.Plugins[id]) == 0 && !slices.Contains([]string{"builtin", "inline", "skills-dir", "synced"}, origin) {
-			return errHook
-		}
+		s.require(!on || len(list.Plugins[id]) > 0 || slices.Contains([]string{"builtin", "inline", "skills-dir", "synced"}, origin))
 	}
-	entries, err := s.marketplaces(dir)
-	if err != nil {
-		return err
-	}
+	entries := s.marketplaces(dir)
 	for id, installs := range list.Plugins {
 		on, named := s.plugins[id]
 		if named && !on {
 			continue
 		}
 		for _, in := range installs {
-			if !filepath.IsAbs(in.InstallPath) {
-				return errHook
-			}
-			if _, err := os.Stat(in.InstallPath); err != nil && !named && errors.Is(err, fs.ErrNotExist) {
+			s.require(filepath.IsAbs(in.InstallPath))
+			if _, err := os.Stat(in.InstallPath); !named && errors.Is(err, fs.ErrNotExist) {
 				continue // there is nothing to load
 			}
-			entry := entries[id]
-			if entry == nil {
-				return errHook
+			// Of two entries either could be the one in use.
+			s.require(len(entries[id]) == 1)
+			for _, entry := range entries[id] {
+				s.components(in.InstallPath, entry)
 			}
-			if err := s.plugin(in.InstallPath, entry); err != nil {
-				return err
-			}
+			s.plugin(in.InstallPath)
 		}
 	}
-	return nil
 }
 
 // marketplaces returns the entries of the known marketplaces by plugin ID.
-// An entry can bring hooks the plugin's own files do not have. An ID that
-// occurs twice has a nil entry, since either could be the one in use.
-func (s *scanner) marketplaces(dir string) (map[string]map[string]any, error) {
-	entries := map[string]map[string]any{}
+// An entry can bring hooks the plugin's own files do not have.
+func (s *scanner) marketplaces(dir string) map[string][]map[string]any {
+	entries := map[string][]map[string]any{}
 	for _, file := range []string{"known_marketplaces.json", "known_marketplaces_claudeai.json"} {
 		var known map[string]struct {
 			InstallLocation string `json:"installLocation"`
 		}
-		if err := absent(s.json(filepath.Join(dir, file), &known)); err != nil {
-			return nil, err
-		}
+		s.json(filepath.Join(dir, file), &known)
 		for name, k := range known {
 			path := k.InstallLocation
-			fi, err := os.Stat(path)
-			if err == nil && fi.IsDir() {
+			if fi, err := os.Stat(path); err == nil && fi.IsDir() {
 				path = filepath.Join(path, ".claude-plugin", "marketplace.json")
 			}
 			var m struct {
 				Plugins []map[string]any `json:"plugins"`
 			}
 			// One that cannot be read leaves its plugins without an entry.
-			if !filepath.IsAbs(path) || s.json(path, &m) != nil {
+			b, err := s.read(path)
+			if err != nil || !filepath.IsAbs(path) || json.Unmarshal(b, &m) != nil {
 				continue
 			}
 			for _, p := range m.Plugins {
 				plugin, _ := p["name"].(string)
 				id := plugin + "@" + name
-				if _, twice := entries[id]; twice {
-					p = nil
-				}
-				entries[id] = p
+				entries[id] = append(entries[id], p)
 			}
 		}
 	}
-	return entries, nil
-}
-
-func (s *scanner) settingsFile(path string) error {
-	b, err := s.read(path)
-	if err != nil {
-		return err
-	}
-	return s.settings(b)
+	return entries
 }
 
 // settings scans one settings object and notes the plugins and directories
 // it names. A policyHelper is a program that prints further settings.
-func (s *scanner) settings(b []byte) error {
-	v, err := parseHooks(b)
-	if err != nil {
-		return err
-	}
-	if _, ok := v["policyHelper"]; ok {
-		return errHook
-	}
-	plugins, ok := object(v["enabledPlugins"])
-	if !ok {
-		return errHook
-	}
-	for id, on := range plugins {
+func (s *scanner) settings(b []byte) {
+	v := s.parse(b)
+	_, helper := v["policyHelper"]
+	s.require(!helper)
+	for id, on := range member[map[string]any](s, v, "enabledPlugins") {
 		s.plugins[id] = s.plugins[id] || on != false
 	}
-	permissions, ok := object(v["permissions"])
-	if !ok {
-		return errHook
-	}
-	dirs, isList := permissions["additionalDirectories"].([]any)
-	if permissions["additionalDirectories"] != nil && !isList {
-		return errHook
-	}
-	for _, d := range dirs {
+	permissions := member[map[string]any](s, v, "permissions")
+	for _, d := range member[[]any](s, permissions, "additionalDirectories") {
 		dir, ok := d.(string)
-		if !ok {
-			return errHook
-		}
+		s.require(ok)
 		// A relative one starts at the project's root, which is a base.
-		if err := s.addDir(dir, s.bases...); err != nil {
-			return err
-		}
+		s.addDir(dir, s.bases...)
 	}
-	return nil
+}
+
+// member is m[name], or empty when there is none. One of another type
+// counts as a hook.
+func member[T any](s *scanner, m map[string]any, name string) T {
+	v, ok := m[name].(T)
+	s.require(ok || m[name] == nil)
+	return v
 }
 
 // addDir notes the directory dir, which a relative path names from each of
 // bases. There has to be one.
-func (s *scanner) addDir(dir string, bases ...string) error {
+func (s *scanner) addDir(dir string, bases ...string) {
 	if dir == "~" || strings.HasPrefix(dir, "~/") {
 		dir = filepath.Join(s.Home, dir[1:])
 	}
-	n := len(s.added)
+	exists := false
 	for _, base := range bases {
 		path := from(base, dir)
 		if fi, err := os.Stat(path); err == nil && fi.IsDir() {
-			s.added = append(s.added, path)
+			s.dirs = append(s.dirs, path)
+			exists = true
 		}
 	}
-	if len(s.added) == n {
-		return errHook
-	}
-	return nil
-}
-
-// object is v as an object; an absent one is empty.
-func object(v any) (map[string]any, bool) {
-	m, ok := v.(map[string]any)
-	return m, ok || v == nil
-}
-
-// each calls scan for each directory in dir, which need not exist.
-func (s *scanner) each(dir string, scan func(string) error) error {
-	if _, err := stat(dir); err != nil {
-		return absent(err)
-	}
-	entries, err := s.list(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		path := filepath.Join(dir, e.Name())
-		ok, err := isDir(path, e)
-		if err == nil && ok {
-			err = scan(path)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *scanner) pluginsIn(dir string) error {
-	return s.each(dir, func(plugin string) error { return s.plugin(plugin, nil) })
+	s.require(exists)
 }
 
 // skillsIn scans the skills in dir. Those in synced come from claude.ai and
 // lie one directory deeper.
-func (s *scanner) skillsIn(dir string) error {
-	dir, err := s.visit("skills ", dir)
-	if err != nil || dir == "" {
-		return err
-	}
-	return s.each(dir, func(skill string) error {
+func (s *scanner) skillsIn(dir string) {
+	s.each("skills", dir, func(skill string) {
+		s.skill(skill)
 		if strings.EqualFold(filepath.Base(skill), "synced") {
-			return s.each(skill, s.skillsIn)
+			s.each("synced skills", skill, s.skillsIn, nil)
 		}
-		return s.skill(skill)
-	})
+	}, nil)
 }
 
 // skill scans the skill in dir, which is also a plugin when it has a
 // manifest.
-func (s *scanner) skill(dir string) error {
-	if err := absent(s.markdown(filepath.Join(dir, "SKILL.md"))); err != nil {
-		return err
+func (s *scanner) skill(dir string) {
+	s.file(filepath.Join(dir, "SKILL.md"), s.markdown)
+	if _, err := os.Lstat(filepath.Join(dir, ".claude-plugin")); !errors.Is(err, fs.ErrNotExist) {
+		s.plugin(dir)
 	}
-	if _, err := os.Lstat(filepath.Join(dir, ".claude-plugin")); err != nil {
-		return absent(err)
-	}
-	return s.plugin(dir, nil)
 }
 
-// plugin scans the plugin in dir, with its marketplace entry when it has
-// one. Hooks in a plugin's agents are not loaded.
-func (s *scanner) plugin(dir string, entry map[string]any) error {
-	if _, err := os.Stat(dir); err != nil {
-		return errHook
-	}
-	root, err := s.visit("plugin ", dir)
-	if err != nil {
-		return err
-	}
-	if root == "" {
-		return s.components(dir, entry)
+func (s *scanner) pluginsIn(dir string) {
+	s.each("plugins", dir, s.plugin, nil)
+}
+
+// plugin scans the plugin in dir, which has to be there. Hooks in a
+// plugin's agents are not loaded.
+func (s *scanner) plugin(dir string) {
+	_, err := os.Stat(dir)
+	s.require(err == nil)
+	dir = s.visit("plugin", dir)
+	if dir == "" {
+		return
 	}
 	var manifest map[string]any
-	b, err := s.read(filepath.Join(root, ".claude-plugin", "plugin.json"))
-	if err == nil {
-		err = json.Unmarshal(b, &manifest)
-	}
-	if err = absent(err); err != nil {
-		return err
-	}
-	return errors.Join(
-		absent(s.hooksFile(filepath.Join(root, "hooks", "hooks.json"))),
-		absent(s.markdown(filepath.Join(root, "SKILL.md"))),
-		s.each(filepath.Join(root, "skills"), s.skill),
-		s.markdownIn(filepath.Join(root, "commands")),
-		s.components(root, manifest),
-		s.components(root, entry))
+	s.json(filepath.Join(dir, ".claude-plugin", "plugin.json"), &manifest)
+	s.components(dir, manifest)
+	s.file(filepath.Join(dir, "hooks", "hooks.json"), s.hooks)
+	s.file(filepath.Join(dir, "SKILL.md"), s.markdown)
+	s.skillsIn(filepath.Join(dir, "skills"))
+	s.markdownIn(filepath.Join(dir, "commands"))
 }
 
 // components scans the hooks, skills and commands a manifest or a
 // marketplace entry names.
-func (s *scanner) components(root string, m map[string]any) error {
+func (s *scanner) components(root string, m map[string]any) {
 	for _, item := range items(m["hooks"]) {
-		if path, ok := item.(string); ok {
-			if err := s.component(root, path, s.hooksFile, nil); err != nil {
-				return err
-			}
-		} else if inline, ok := item.(map[string]any); !ok || mayAnswer(inline) {
-			return errHook
+		if inline, ok := item.(map[string]any); ok {
+			s.require(!mayAnswer(inline))
+		} else {
+			s.component(root, item, s.hooks, nil)
 		}
 	}
 	for _, item := range items(m["skills"]) {
-		path, ok := item.(string)
-		if !ok {
-			return errHook
-		}
-		err := s.component(root, path, nil, func(dir string) error { return errors.Join(s.skill(dir), s.each(dir, s.skill)) })
-		if err != nil {
-			return err
-		}
+		s.component(root, item, nil, func(dir string) { s.skill(dir); s.skillsIn(dir) })
 	}
 	commands := items(m["commands"])
 	if named, ok := m["commands"].(map[string]any); ok {
 		commands = nil
 		for _, c := range named {
 			c, _ := c.(map[string]any)
-			content, inline := c["content"].(string)
-			if inline && frontmatterHook([]byte(content)) {
-				return errHook
-			}
-			if !inline {
+			if content, ok := c["content"].(string); ok {
+				s.markdown([]byte(content))
+			} else {
 				commands = append(commands, c["source"])
 			}
 		}
 	}
 	for _, item := range commands {
-		path, ok := item.(string)
-		if !ok {
-			return errHook
-		}
-		if err := s.component(root, path, s.markdown, s.markdownIn); err != nil {
-			return err
-		}
+		s.component(root, item, s.markdown, s.markdownIn)
 	}
-	return nil
 }
 
 // items is v as a list: an absent value has none, a single one is its own.
 func items(v any) []any {
-	if l, ok := v.([]any); ok {
-		return l
+	l, ok := v.([]any)
+	if !ok && v != nil {
+		l = []any{v}
 	}
-	if v == nil {
-		return nil
-	}
-	return []any{v}
+	return l
 }
 
-// component scans the file or directory path names in the plugin at root.
-func (s *scanner) component(root, path string, file, dir func(string) error) error {
-	if !filepath.IsLocal(path) {
-		return errHook
-	}
+// component scans what the path item names in the plugin at root: a file
+// with file, a directory with dir.
+func (s *scanner) component(root string, item any, file func([]byte), dir func(string)) {
+	path, ok := item.(string)
+	s.require(ok && filepath.IsLocal(path))
 	path = filepath.Join(root, path)
 	fi, err := os.Stat(path)
 	switch {
 	case err == nil && fi.IsDir() && dir != nil:
-		return dir(path)
+		dir(path)
 	case err == nil && !fi.IsDir() && file != nil:
-		return file(path)
+		s.file(path, file)
+	default:
+		s.hook = true
 	}
-	return errHook
 }
 
 // markdownIn scans the markdown files in dir and below it.
-func (s *scanner) markdownIn(dir string) error {
-	for todo := []string{dir}; len(todo) > 0; {
-		dir, err := s.visit("markdown ", todo[0])
-		todo = todo[1:]
-		if err != nil {
-			return err
+func (s *scanner) markdownIn(dir string) {
+	s.each("markdown", dir, s.markdownIn, func(path string) {
+		if strings.EqualFold(filepath.Ext(path), ".md") {
+			s.file(path, s.markdown)
 		}
-		if dir == "" {
-			continue
-		}
-		entries, err := s.list(dir)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			path := filepath.Join(dir, e.Name())
-			ok, err := isDir(path, e)
-			if err == nil && ok {
-				todo = append(todo, path)
-			} else if err == nil && strings.EqualFold(filepath.Ext(path), ".md") {
-				err = absent(s.markdown(path))
-			}
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	})
 }
 
-func (s *scanner) markdown(path string) error {
-	b, err := s.read(path)
-	if err == nil && frontmatterHook(b) {
-		err = errHook
+// each calls onDir for each directory in dir and onFile, unless it is nil,
+// for each other entry. It follows links.
+func (s *scanner) each(purpose, dir string, onDir, onFile func(path string)) {
+	dir = s.visit(purpose, dir)
+	if dir == "" {
+		return
 	}
-	return err
-}
-
-func (s *scanner) hooksFile(path string) error {
-	b, err := s.read(path)
-	if err == nil {
-		_, err = parseHooks(b)
+	entries, err := os.ReadDir(dir)
+	s.MaxEntries -= len(entries)
+	s.require(err == nil && s.MaxEntries >= 0)
+	for _, e := range entries {
+		if s.hook {
+			return
+		}
+		path := filepath.Join(dir, e.Name())
+		fi, err := os.Stat(path)
+		switch {
+		case err != nil:
+			s.note(err)
+		case fi.IsDir():
+			onDir(path)
+		case onFile != nil:
+			onFile(path)
+		}
 	}
-	return err
-}
-
-// stat follows links. One that leads nowhere or in a circle leads to no
-// file.
-func stat(path string) (fs.FileInfo, error) {
-	fi, err := os.Stat(path)
-	if errors.Is(err, syscall.ELOOP) {
-		err = fs.ErrNotExist
-	}
-	return fi, err
-}
-
-// isDir reports whether the entry e at path is a directory or a link to
-// one.
-func isDir(path string, e fs.DirEntry) (bool, error) {
-	if e.Type()&fs.ModeSymlink == 0 {
-		return e.IsDir(), nil
-	}
-	fi, err := stat(path)
-	return err == nil && fi.IsDir(), absent(err)
 }
 
 // visit returns the directory dir leads to, or "" when there is none or
 // this scan has visited it for the same purpose, which ends loops of links.
-func (s *scanner) visit(purpose, dir string) (string, error) {
-	if _, err := stat(dir); err != nil {
-		return "", absent(err)
+func (s *scanner) visit(purpose, dir string) string {
+	_, err := os.Stat(dir)
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
 	}
-	dir, err := filepath.EvalSymlinks(dir)
-	if err != nil || s.seen[purpose+dir] {
-		return "", err
+	s.note(err)
+	key := purpose + " " + dir
+	if err != nil || s.visited[key] {
+		return ""
 	}
-	s.seen[purpose+dir] = true
-	return dir, nil
-}
-
-// list returns the entries of dir while the budget lasts.
-func (s *scanner) list(dir string) ([]fs.DirEntry, error) {
-	f, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	entries, err := f.ReadDir(s.MaxEntries + 1)
-	if err != nil && err != io.EOF {
-		return nil, err
-	}
-	if s.MaxEntries -= len(entries); s.MaxEntries < 0 {
-		return nil, errHook
-	}
-	return entries, nil
+	s.visited[key] = true
+	return dir
 }
 
 // read returns the file at path while the budget lasts.
 func (s *scanner) read(path string) ([]byte, error) {
-	fi, err := stat(path)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	s.MaxEntries--
 	s.MaxBytes -= fi.Size()
-	if !fi.Mode().IsRegular() || fi.Size() > maxScanFile || s.MaxEntries < 0 || s.MaxBytes < 0 {
-		return nil, errHook
+	if s.hook || !fi.Mode().IsRegular() || fi.Size() > maxScanFile || s.MaxEntries < 0 || s.MaxBytes < 0 {
+		return nil, errors.New("no regular file, or no budget for it")
 	}
 	return os.ReadFile(path)
 }
 
-func (s *scanner) json(path string, v any) error {
+// file calls scan with the content of the file at path, if there is one.
+func (s *scanner) file(path string, scan func([]byte)) {
 	b, err := s.read(path)
 	if err != nil {
-		return err
+		s.note(err)
+		return
 	}
-	return json.Unmarshal(b, v)
+	scan(b)
 }
 
-// parseHooks reads the JSON object b, which must hold no hook that answers
-// dialogs.
-func parseHooks(b []byte) (map[string]any, error) {
-	var v map[string]any
-	if err := json.Unmarshal(b, &v); err != nil {
-		return nil, err
-	}
-	if v == nil || mayAnswer(v) {
-		return nil, errHook
-	}
-	return v, nil
+// json decodes the file at path into v, if there is one.
+func (s *scanner) json(path string, v any) {
+	s.file(path, func(b []byte) { s.require(json.Unmarshal(b, v) == nil) })
 }
+
+// parse reads the JSON object b, which must hold no hook that answers
+// dialogs.
+func (s *scanner) parse(b []byte) map[string]any {
+	var v map[string]any
+	err := json.Unmarshal(b, &v)
+	s.require(err == nil && v != nil && !mayAnswer(v))
+	return v
+}
+
+func (s *scanner) hooks(b []byte) { s.parse(b) }
+
+// answersDialogs matches a member named for an event that sees a dialog or
+// its answer, as json.Marshal writes it. A Notification hook sees neither.
+var answersDialogs = regexp.MustCompile(`"Elicitation(Result)?":`)
 
 // mayAnswer reports whether the settings or hooks v name a hook that
 // answers dialogs, or modules, whose code can add one.
 func mayAnswer(v map[string]any) bool {
 	_, modules := v["modules"]
-	return modules || answersDialogs(v)
+	b, err := json.Marshal(v) // without the escapes the file may have used
+	return modules || err != nil || answersDialogs.Match(b)
 }
 
-// answersDialogs reports whether an object anywhere in v has a member named
-// for the events that see a dialog or its answer. A Notification hook sees
-// neither.
-func answersDialogs(v any) bool {
-	switch v := v.(type) {
-	case map[string]any:
-		for k, m := range v {
-			if k == "Elicitation" || k == "ElicitationResult" || answersDialogs(m) {
-				return true
-			}
-		}
-	case []any:
-		return slices.ContainsFunc(v, answersDialogs)
-	}
-	return false
-}
+var (
+	// yamlEnd is the line that closes the YAML at the top of a markdown file.
+	yamlEnd = regexp.MustCompile(`(?m)\n---[ \t\r]*$`)
+	// yamlEvent matches the name of an event of answersDialogs, and an
+	// escape that can write a letter of it in another way.
+	yamlEvent = regexp.MustCompile(`Elicitation|\\[xuU\r\n]`)
+)
 
-// yamlEscape can write a letter of a name in another way.
-var yamlEscape = regexp.MustCompile(`\\[xuU\r\n]`)
-
-// frontmatterHook reports whether the YAML at the top of a markdown file
-// can name an event of answersDialogs. It looks for the name anywhere in
-// it, and reads on to the end where the YAML is not closed.
-func frontmatterHook(b []byte) bool {
+// markdown scans the YAML at the top of a markdown file, up to the end of
+// the file where the YAML is not closed.
+func (s *scanner) markdown(b []byte) {
 	b = bytes.TrimLeft(bytes.TrimPrefix(b, []byte("\ufeff")), " \t\r\n")
-	if !bytes.HasPrefix(b, []byte("---")) {
-		return false
+	if end := yamlEnd.FindIndex(b); end != nil {
+		b = b[:end[0]+1]
 	}
-	head := b
-	end := bytes.IndexByte(b, '\n') + 1
-	for end > 0 && end < len(b) {
-		line, _, _ := bytes.Cut(b[end:], []byte("\n"))
-		if string(bytes.TrimRight(line, " \t\r")) == "---" {
-			head = b[:end]
-			break
-		}
-		end += len(line) + 1
-	}
-	return bytes.Contains(head, []byte("Elicitation")) || yamlEscape.Match(head)
+	s.require(!bytes.HasPrefix(b, []byte("---")) || !yamlEvent.Match(b))
 }
