@@ -1169,3 +1169,29 @@ func TestSetupRemoveTakesDenyRules(t *testing.T) {
 		t.Fatalf("settings %s %v", got, err)
 	}
 }
+
+// TestSetupRemoveNamesOtherRuntimeRules: a deny rule from a time with
+// another runtime directory stays, since it may be the user's, and is named.
+func TestSetupRemoveNamesOtherRuntimeRules(t *testing.T) {
+	h := newSetupHarness(t)
+	h.bins = map[string]bool{"claude": true}
+	settings := filepath.Join(h.env["HOME"], ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const session, data = "Read(//run/user/4242/falar/**)", "Read(//old/share/falar/run/**)"
+	b := `{"permissions":{"deny":["Read(//etc/**)","` + strings.Join(append(denyRules(h.dirs), session, data), `","`) + `"]}}`
+	if err := os.WriteFile(settings, []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	left := fmt.Sprintf("Claude Code: left %q, %q in permissions.deny in %s, for a runtime directory other than this one. If falar setup added it, take it out by hand.\n", session, data, settings)
+	for range 2 { // also once the other rules are gone
+		if code, out := h.run(nil, "setup", "--remove"); code != 0 || !strings.Contains(out, left) {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+	}
+	want := "{\n  \"permissions\": {\n    \"deny\": [\n      \"Read(//etc/**)\",\n      \"" + session + "\",\n      \"" + data + "\"\n    ]\n  }\n}\n"
+	if got, err := os.ReadFile(settings); err != nil || string(got) != want {
+		t.Fatalf("settings %s %v", got, err)
+	}
+}

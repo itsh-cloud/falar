@@ -55,6 +55,9 @@ type ruleOffer struct {
 	added    string
 	removed  string
 	left     string // when the rules could not be taken out
+	// other reports a rule that setup may have added with other directories;
+	// nil when there can be none. Setup names it and leaves it.
+	other func(rule string) bool
 }
 
 // readToolRules are the allow rules for the read tools.
@@ -110,6 +113,11 @@ func denyRules(d paths.Dirs) []string {
 func denyOffer(path string, rules []string) ruleOffer {
 	const what = "falar's keys, login, message store and sockets"
 	return ruleOffer{list: "deny", rules: rules,
+		// The runtime directory moves with XDG_RUNTIME_DIR, and a directory
+		// named falar can also be the user's own.
+		other: func(rule string) bool {
+			return strings.HasPrefix(rule, "Read(//") && (strings.HasSuffix(rule, "/falar/**)") || strings.HasSuffix(rule, "/falar/run/**)"))
+		},
 		missing: func(s *settings) ([]string, error) { return s.lacks("deny", rules) },
 		question: func(missing []string) string {
 			return fmt.Sprintf("Add deny rules to %s that keep Claude Code's file tools from %s? They are %s. Received files stay readable.", path, what, quotedRules(missing))
@@ -199,13 +207,17 @@ func removeRules(o setupOpts, r ruleOffer) {
 		return
 	}
 	found := false
+	var others []string
 	err = f.edit(r.list, func(l []json.RawMessage) []json.RawMessage {
 		kept := []json.RawMessage{}
 		for _, rule := range l {
 			if slices.Contains(r.rules, rawString(rule)) {
 				found = true
-			} else {
-				kept = append(kept, rule)
+				continue
+			}
+			kept = append(kept, rule)
+			if r.other != nil && r.other(rawString(rule)) {
+				others = append(others, rawString(rule))
 			}
 		}
 		if !found {
@@ -218,6 +230,10 @@ func removeRules(o setupOpts, r ruleOffer) {
 		o.printf("%s\n", o.Styles.warn(r.left))
 	case found:
 		o.printf("%s\n", o.Styles.ok(r.removed))
+	}
+	if len(others) > 0 {
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: left %s in permissions.deny in %s, for a runtime directory other than this one. If falar setup added it, take it out by hand.",
+			quotedRules(others), escape(o.Settings))))
 	}
 }
 
