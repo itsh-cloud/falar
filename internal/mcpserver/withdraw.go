@@ -19,7 +19,7 @@ type withdrawIn struct{}
 // withdraw prepares the account's withdrawal. The user gives it themselves,
 // with the name and address only they enter.
 func (t *tools) withdraw(ctx context.Context, req *mcp.CallToolRequest, _ withdrawIn) (*mcp.CallToolResult, opOut, error) {
-	return t.prepare(ctx, req, toolWithdraw, daemon.OpWithdraw, daemon.OpParams{})
+	return t.prepareOrResume(ctx, req, toolWithdraw, daemon.OpWithdraw, daemon.OpParams{})
 }
 
 // placeholder until the dialog texts are approved
@@ -47,7 +47,7 @@ func askWithdraw(v daemon.OpView, r round) round {
 	if noReceipt(v) {
 		r.Fields = append(r.Fields, field{Name: "email1", Title: placeholderWithdrawEmail, Description: placeholderWithdrawEmailHelp})
 	}
-	r.Fields = append(r.Fields, field{Name: "confirm1", Bool: true, Title: placeholderWithdrawConfirm, Description: placeholderWithdrawConfirmHelp})
+	r.Fields = append(r.Fields, confirmField(placeholderWithdrawConfirm, placeholderWithdrawConfirmHelp))
 	return r
 }
 

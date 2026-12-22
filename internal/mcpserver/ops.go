@@ -86,11 +86,32 @@ func (t *tools) linkChange(ctx context.Context, req *mcp.CallToolRequest, in lin
 	if act.scope {
 		params.Files, params.Wake = in.FilesIn, in.Wake
 	}
-	p, err := t.c.PrepareOp(ctx, daemon.OpPrepare{Session: t.session().ID, Kind: act.kind, Params: params})
+	return t.prepare(ctx, req, toolLinkChange, act.kind, params)
+}
+
+// prepareOrResume prepares an operation of kind for tool, or goes on with
+// the dialog req answers.
+func (t *tools) prepareOrResume(ctx context.Context, req *mcp.CallToolRequest, tool, kind string, p daemon.OpParams) (*mcp.CallToolResult, opOut, error) {
+	if err := t.bind(ctx, req); err != nil {
+		return nil, opOut{}, err
+	}
+	if resumes(req) {
+		return t.withUnread(ctx)(t.resume(ctx, req, tool))
+	}
+	return t.prepare(ctx, req, tool, kind, p)
+}
+
+// prepare prepares an operation of kind for tool and has the user confirm
+// it.
+func (t *tools) prepare(ctx context.Context, req *mcp.CallToolRequest, tool, kind string, p daemon.OpParams) (*mcp.CallToolResult, opOut, error) {
+	op, err := t.c.PrepareOp(ctx, daemon.OpPrepare{Session: t.session().ID, Kind: kind, Params: p})
 	if err != nil {
 		return nil, opOut{}, opErr(err)
 	}
-	return t.withUnread(ctx)(t.confirmOp(ctx, req, toolLinkChange, p))
+	if kind == daemon.OpWithdraw && !t.withdrawDialog {
+		return t.withUnread(ctx)(nil, pendingOut(op), nil)
+	}
+	return t.withUnread(ctx)(t.confirmOp(ctx, req, tool, op))
 }
 
 // withUnread adds the unread count to the final result of an operation.
@@ -123,23 +144,20 @@ func askRound(v daemon.OpView) (round, bool) {
 	label := field{Name: "label1", Title: "Label for this link", Description: "Shown to your agents", Default: v.Proposed.Label}
 	files := field{Name: "files1", Bool: true, Title: "Accept files over this link", Description: "The other side may send files to the session"}
 	wake := field{Name: "wake1", Bool: true, Title: "Let messages wake the session", Description: "Messages over this link start the session when it is idle"}
-	confirm := field{Name: "confirm1", Bool: true}
 	switch v.Kind {
 	case daemon.OpLinkInvite:
-		confirm.Title, confirm.Description = "Create the invite", "A one-time invite that links the session above with whoever redeems it"
-		r.Fields = []field{label}
+		r.Fields = []field{label, confirmField("Create the invite", "A one-time invite that links the session above with whoever redeems it")}
 	case daemon.OpLinkRedeem:
-		confirm.Title, confirm.Description = "Redeem the invite", "Links the session above with the session that sent this invite"
-		r.Fields = []field{{Name: "invite1", Title: "Invite", Description: daemon.TextPasteInvite}, label, files, wake}
+		r.Fields = []field{{Name: "invite1", Title: "Invite", Description: daemon.TextPasteInvite}, label, files, wake,
+			confirmField("Redeem the invite", "Links the session above with the session that sent this invite")}
 	case daemon.OpLinkAccept:
 		r.Message += "\n" + daemon.TextAskFingerprint
-		confirm.Title, confirm.Description = "Accept the link", "Messages can go both ways once it is accepted"
-		r.Fields = []field{{Name: "fingerprint1", Title: "Fingerprint they read out", Description: "20 letters and digits; dashes and case do not matter"}, files, wake}
+		r.Fields = []field{{Name: "fingerprint1", Title: "Fingerprint they read out", Description: "20 letters and digits; dashes and case do not matter"}, files, wake,
+			confirmField("Accept the link", "Messages can go both ways once it is accepted")}
 	case daemon.OpLinkScope:
-		confirm.Title, confirm.Description = "Change the scope", "Sets files and wake as chosen here"
-		r.Fields = []field{files, wake}
+		r.Fields = []field{files, wake, confirmField("Change the scope", "Sets files and wake as chosen here")}
 	case daemon.OpLinkRevoke:
-		confirm.Title, confirm.Description = "End the link", "The other side will see that it ended"
+		r.Fields = []field{confirmField("End the link", "The other side will see that it ended")}
 	case daemon.OpDeviceApprove, daemon.OpDeviceRevoke:
 		r = askDevice(v, r)
 	case daemon.OpWithdraw:
@@ -147,11 +165,13 @@ func askRound(v daemon.OpView) (round, bool) {
 	default:
 		return round{}, false
 	}
-	if confirm.Title != "" {
-		r.Fields = append(r.Fields, confirm)
-	}
 	r.Fields = append(r.Fields, stopField(1))
 	return r, true
+}
+
+// confirmField is the field a first form needs a yes in.
+func confirmField(title, description string) field {
+	return field{Name: "confirm1", Bool: true, Title: title, Description: description}
 }
 
 // outcomeRound is the form that shows what only the person may see of the
