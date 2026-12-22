@@ -81,7 +81,9 @@ type fakeAdmin struct {
 	// link ID.
 	links        []daemon.LinkInfo
 	fingerprints map[string]string
-	acceptErr    error
+	// fingerprintErr, when set, answers LinkFingerprint instead.
+	fingerprintErr error
+	acceptErr      error
 
 	// account answers Account, unless accountErr is set; withdrawals
 	// records the withdrawals in order, which withdrawErr refuses.
@@ -205,9 +207,17 @@ type fakeDaemon struct {
 	err   error
 	peers []daemon.Peer
 	calls int
+	// onStatus, when set, answers Status instead.
+	onStatus func(ctx context.Context) (daemon.Status, error)
 }
 
-func (f *fakeDaemon) Status(context.Context) (daemon.Status, error)         { f.calls++; return f.st, f.err }
+func (f *fakeDaemon) Status(ctx context.Context) (daemon.Status, error) {
+	f.calls++
+	if f.onStatus != nil {
+		return f.onStatus(ctx)
+	}
+	return f.st, f.err
+}
 func (f *fakeDaemon) StatusDirs(ctx context.Context) (daemon.Status, error) { return f.Status(ctx) }
 func (f *fakeDaemon) PeersLastSeen(context.Context) ([]daemon.Peer, error) {
 	f.calls++
@@ -221,6 +231,7 @@ type harness struct {
 	dirs      paths.Dirs
 	env       map[string]string
 	starts    int
+	startErr  error // StartDaemon's answer
 	admin     *fakeAdmin
 	term      *fakeTerm
 	noTerm    bool             // the command runs without a controlling terminal
@@ -342,7 +353,8 @@ func newHarness(t *testing.T, r *cliRelay) *harness {
 			t.Fatal(err)
 		}
 	}
-	h := &harness{t: t, relay: r, dirs: d, env: map[string]string{}, admin: &fakeAdmin{}, term: &fakeTerm{}, now: testNow, loc: time.UTC}
+	h := &harness{t: t, relay: r, dirs: d, env: map[string]string{}, admin: &fakeAdmin{},
+		daemon: &fakeDaemon{st: daemon.Status{State: daemon.StateRunning}}, term: &fakeTerm{}, now: testNow, loc: time.UTC}
 	if r != nil {
 		h.env["FALAR_RELAY"] = r.srv.URL
 		h.env["FALAR_GITHUB_URL"] = r.github.URL
@@ -388,7 +400,7 @@ func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Wri
 		Getenv:      func(k string) string { return h.env[k] },
 		HTTP:        hc,
 		Hostname:    func() (string, error) { return "host", nil },
-		StartDaemon: func() error { h.starts++; return nil },
+		StartDaemon: func() error { h.starts++; return h.startErr },
 		SpawnDaemon: func() error { h.spawns++; return nil },
 		Admin:       func() (adminAPI, error) { return h.admin, nil },
 		Daemon:      func() (daemonAPI, error) { return h.daemon, nil },

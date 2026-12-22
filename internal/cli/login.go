@@ -164,7 +164,7 @@ func (l *loginRun) loginUnpinned(ctx context.Context, rejoin, recov, keep bool) 
 	if err := l.joinOrCreate(ctx); err != nil {
 		return err
 	}
-	return l.done()
+	return l.done(ctx)
 }
 
 // joinOrCreate puts an unpinned device into its account's chain. It
@@ -211,7 +211,7 @@ func (l *loginRun) loginPinned(ctx context.Context, pin chain.Pin) error {
 		if err := l.st.SetOwnLinkStatus(g.Hash(), store.OwnAccepted); err != nil {
 			return err
 		}
-		return l.done()
+		return l.done(ctx)
 	}
 	creds, err := paths.LoadCredentials(l.c.Dirs)
 	switch {
@@ -268,18 +268,46 @@ func (l *loginRun) loginAgain(ctx context.Context) error {
 		}
 		return err
 	}
-	return l.done()
+	return l.done(ctx)
 }
 
-// done reports the device as set up, gives the daemon lock back and
-// starts the daemon.
-func (l *loginRun) done() error {
+// done reports the device as set up, gives the daemon lock back, starts the
+// daemon and waits until it knows the login.
+func (l *loginRun) done(ctx context.Context) error {
 	l.releaseDaemon()
 	l.c.printf("%s\n", l.c.outStyles().ok(fmt.Sprintf("This device is set up as %q.", escape(l.dev.name))))
 	if err := l.c.StartDaemon(); err != nil {
 		_, _ = fmt.Fprintln(l.c.Err, l.c.errStyles().bad("falar: the daemon did not start: "+escape(err.Error())))
+		return nil
 	}
+	l.c.awaitLogin(ctx)
 	return nil
+}
+
+// How long and how often a login asks whether the daemon has loaded it.
+var (
+	loadedWait = 5 * time.Second
+	loadedPoll = 100 * time.Millisecond
+)
+
+// awaitLogin waits until the running daemon has loaded what a login stored.
+// One that ran before looks for it only every 2 seconds, and until then
+// says that this device is not set up or that its token is refused. The
+// login holds whatever the daemon does, so this gives up without a word.
+func (c *CLI) awaitLogin(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, loadedWait)
+	defer cancel()
+	d, err := c.Daemon()
+	for err == nil {
+		var st daemon.Status
+		st, err = d.Status(ctx)
+		if err == nil && st.State != daemon.StateNotSetUp && st.State != daemon.StateTokenRevoked {
+			return
+		}
+		if err == nil {
+			err = sleepCtx(ctx, loadedPoll)
+		}
+	}
 }
 
 // relayURL picks the relay: a flag, then FALAR_RELAY, then config.json.

@@ -121,19 +121,24 @@ func printFingerprint(term terminal, fp string) {
 }
 
 // onUserTerminal has show print a secret of the admin socket on the user's
-// terminal, and says for a row of the output where to see it.
+// terminal, and says for a row of the output where to see it, or why it cannot.
 func (c *CLI) onUserTerminal(ctx context.Context, show func(terminal, adminAPI) error) string {
 	const elsewhere = "shown only to you: run falar link show in a terminal of your own"
 	term, err := c.userTerminal(ctx)
-	if err != nil {
+	if err == nil {
+		defer func() { _ = term.Close() }()
+		var a adminAPI
+		if a, err = c.admin(); err == nil {
+			err = show(term, a)
+		}
+	}
+	switch {
+	case err == nil:
+		return "shown above, on your terminal only"
+	case errors.Is(err, errUserOnly) || refusedCaller(err):
 		return elsewhere
 	}
-	defer func() { _ = term.Close() }()
-	a, err := c.admin()
-	if err != nil || show(term, a) != nil {
-		return elsewhere
-	}
-	return "shown above, on your terminal only"
+	return "not shown: " + escape(err.Error())
 }
 
 // showFingerprint shows the fingerprint of l, which this side redeemed.
