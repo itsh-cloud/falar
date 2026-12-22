@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"os"
+	"time"
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
@@ -58,6 +59,7 @@ func Run(ctx context.Context, d paths.Dirs) error {
 	if err != nil {
 		return err
 	}
+	t.admin = func() (opsAdmin, error) { return daemonclient.Dial(d, true) }
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if t.harness == api.HarnessClaudeCode {
@@ -90,6 +92,9 @@ func start(ctx context.Context, c daemonAPI, harness string, ppid int, wd string
 }
 
 func newServer(t *tools) *mcp.Server {
+	if t.dialogs == nil {
+		t.dialogs = newDialogs(time.Now)
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "falar", Version: Version}, &mcp.ServerOptions{Instructions: instructions})
 	addTools(srv, t)
 	return srv

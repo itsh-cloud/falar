@@ -44,11 +44,16 @@ const (
 
 const errRecipient = "name the recipient with to or with link, not both"
 
+const toolLinkChange = "falar_link_change"
+
 type tools struct {
 	c       daemonAPI
 	harness string
 	ppid    int
 	workdir string
+	// admin connects to the admin socket; without it there are no dialogs.
+	admin   func() (opsAdmin, error)
+	dialogs *dialogs
 	// harnessFacts replaces what harnessSurface reads; tests set it.
 	harnessFacts func() surface
 
@@ -264,7 +269,7 @@ func addTools(s *mcp.Server, t *tools) {
 			"Shows the label your user gave the link, its state, whether files may go each way, and whether its messages wake this session. " +
 			"Messages go only over a link whose state is active; any other state is for your user to deal with. " +
 			"awaits_acceptance marks a link the other side has redeemed and your user has not accepted yet."}, t.links)
-	mcp.AddTool(s, &mcp.Tool{Name: "falar_link_change",
+	mcp.AddTool(s, &mcp.Tool{Name: toolLinkChange,
 		Description: "Prepare a falar link change for the user to confirm: invite (a new link for this session), redeem (an invite the user has; they paste it themselves), " +
 			"accept (a link the other side redeemed), scope, or revoke. Prepare one only when your user asks for it."}, t.linkChange)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send",

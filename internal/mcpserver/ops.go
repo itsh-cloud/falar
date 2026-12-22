@@ -1,12 +1,16 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/textsafe"
+	"falar.dev/falar/protocol/xlink"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -39,7 +43,12 @@ type opOut struct {
 	Notice     string `json:"notice,omitempty"`
 }
 
-const opPending = "pending"
+// The outcomes an operation's Status names.
+const (
+	opPending  = "pending"
+	opDeclined = "declined"
+	opDone     = "done"
+)
 
 // linkActions are the actions of falar_link_change. An action takes a link
 // or a label, and a proposed scope only with scope; takes says so.
@@ -61,6 +70,9 @@ func (t *tools) linkChange(ctx context.Context, req *mcp.CallToolRequest, in lin
 	if err := t.bind(ctx, req); err != nil {
 		return nil, opOut{}, err
 	}
+	if resumes(req) {
+		return t.withUnread(ctx)(t.resume(ctx, req, toolLinkChange))
+	}
 	act, ok := linkActions[in.Action]
 	switch {
 	case !ok:
@@ -77,9 +89,17 @@ func (t *tools) linkChange(ctx context.Context, req *mcp.CallToolRequest, in lin
 	if err != nil {
 		return nil, opOut{}, toolErr(err)
 	}
-	out := pendingOut(p)
-	out.Unread, out.Notice = t.unread(ctx)
-	return nil, out, nil
+	return t.withUnread(ctx)(t.confirmOp(ctx, req, toolLinkChange, p))
+}
+
+// withUnread adds the unread count to the final result of an operation.
+func (t *tools) withUnread(ctx context.Context) func(*mcp.CallToolResult, opOut, error) (*mcp.CallToolResult, opOut, error) {
+	return func(res *mcp.CallToolResult, out opOut, err error) (*mcp.CallToolResult, opOut, error) {
+		if res == nil && err == nil {
+			out.Unread, out.Notice = t.unread(ctx)
+		}
+		return res, out, err
+	}
 }
 
 func isOn(p *bool) bool { return p != nil && *p }
@@ -88,4 +108,96 @@ func isOn(p *bool) bool { return p != nil && *p }
 func pendingOut(p daemon.OpPrepared) opOut {
 	return opOut{Status: opPending, Code: p.Code, ExpiresAt: p.ExpiresAt.UTC().Format(time.RFC3339),
 		Text: fmt.Sprintf("Only the user confirms this, with falar confirm %s in a terminal of their own, within 10 minutes.", p.Code)}
+}
+
+// textUnmatched answers a dialog's answer that belongs to no operation this
+// process knows, such as one from before it restarted.
+const textUnmatched = "The answer could not be matched to a prepared operation. If one is waiting, only the user confirms it, with falar confirm in a terminal of their own."
+
+// askRound is the form that asks for the operation v shows, or false when
+// its kind has none. What the agent proposed stands in the message; every
+// yes or no starts as no.
+func askRound(v daemon.OpView) (round, bool) {
+	r := round{Key: roundKey(v.Kind, 1), Message: header(v), Confirm: "confirm1"}
+	label := field{Name: "label1", Title: "Label for this link", Description: "Shown to your agents", Default: v.Proposed.Label}
+	files := field{Name: "files1", Bool: true, Title: "Accept files over this link", Description: "The other side may send files to the session"}
+	wake := field{Name: "wake1", Bool: true, Title: "Let messages wake the session", Description: "Messages over this link start the session when it is idle"}
+	confirm := field{Name: "confirm1", Bool: true}
+	switch v.Kind {
+	case daemon.OpLinkInvite:
+		confirm.Title, confirm.Description = "Create the invite", "A one-time invite that links the session above with whoever redeems it"
+		r.Fields = []field{label}
+	case daemon.OpLinkRedeem:
+		confirm.Title, confirm.Description = "Redeem the invite", "Links the session above with the session that sent this invite"
+		r.Fields = []field{{Name: "invite1", Title: "Invite", Description: daemon.TextPasteInvite}, label, files, wake}
+	case daemon.OpLinkAccept:
+		r.Message += "\n" + daemon.TextAskFingerprint
+		confirm.Title, confirm.Description = "Accept the link", "Messages can go both ways once it is accepted"
+		r.Fields = []field{{Name: "fingerprint1", Title: "Fingerprint they read out", Description: "20 letters and digits; dashes and case do not matter"}, files, wake}
+	case daemon.OpLinkScope:
+		confirm.Title, confirm.Description = "Change the scope", "Sets files and wake as chosen here"
+		r.Fields = []field{files, wake}
+	case daemon.OpLinkRevoke:
+		confirm.Title, confirm.Description = "End the link", "The other side will see that it ended"
+	default:
+		return round{}, false
+	}
+	r.Fields = append(r.Fields, confirm, stopField(1))
+	return r, true
+}
+
+// outcomeRound is the form that shows what only the person may see of the
+// outcome res, or false when there is no such thing.
+func outcomeRound(v daemon.OpView, res daemon.OpResult, label string) (round, bool) {
+	r := round{Key: roundKey(v.Kind, 2)}
+	switch {
+	case v.Kind == daemon.OpLinkInvite && res.Invite != nil:
+		r.Message = head(v) + fmt.Sprintf("\nInvite for link %s, valid until %s. Send it to the other person; it works once:\n\n%s\n\n"+
+			"Once they have redeemed it, the link waits for you to accept it.",
+			quoted(label), res.Invite.ExpiresAt.Local().Format("2006-01-02 15:04"), textsafe.Escape(res.Invite.Invite))
+		r.Fields = []field{{Name: "copied2", Bool: true, Title: "I have copied the invite",
+			Description: "Until it is redeemed, falar link show in a terminal shows it again"}}
+	case v.Kind == daemon.OpLinkRedeem && res.Link != nil:
+		r.Message = head(v) + fmt.Sprintf("\nLink %s is active once the other side accepts it.\n\nFingerprint: %s\n%s",
+			quoted(label), textsafe.Escape(res.Link.Fingerprint), daemon.TextReadFingerprint)
+		r.Fields = []field{{Name: "noted2", Bool: true, Title: "I have noted the fingerprint",
+			Description: "Until the link is active, falar link show in a terminal shows it again"}}
+	default:
+		return round{}, false
+	}
+	return r, true
+}
+
+// confirmation is what the answer a to v's form tells the daemon. An invite
+// or a fingerprint of the wrong form stops here, since the daemon runs an
+// operation once, whatever comes of it.
+func confirmation(v daemon.OpView, a answer) (daemon.OpConfirm, error) {
+	c := daemon.OpConfirm{Digest: v.Digest, Dialog: true, Label: strings.TrimSpace(a.text("label1")), Files: a.yes("files1"), Wake: a.yes("wake1")}
+	var err error
+	switch v.Kind {
+	case daemon.OpLinkRedeem:
+		c.Invite = a.text("invite1")
+		_, err = xlink.ParseInvite(c.Invite)
+	case daemon.OpLinkAccept:
+		c.Fingerprint, err = xlink.ParseFingerprint(a.text("fingerprint1"))
+	}
+	return c, err
+}
+
+// outcome is what the agent learns of the operation v shows once it ran.
+func outcome(v daemon.OpView, c daemon.OpConfirm, res daemon.OpResult) (opOut, error) {
+	out := opOut{Status: opDone}
+	switch {
+	case v.Kind == daemon.OpLinkInvite && res.Invite != nil:
+		out.Link, out.State = cmp.Or(c.Label, v.Proposed.Label), daemon.LinkInvited
+		out.ExpiresAt = res.Invite.ExpiresAt.UTC().Format(time.RFC3339)
+	case res.Link == nil:
+		return opOut{}, errors.New("the falar daemon did not say what became of the operation; falar_links shows the links")
+	default:
+		out.Link, out.State = res.Link.Label, res.Link.State
+		if v.Kind == daemon.OpLinkScope {
+			out.FilesIn, out.Wake = &res.Link.FilesIn, &res.Link.Wake
+		}
+	}
+	return out, nil
 }
