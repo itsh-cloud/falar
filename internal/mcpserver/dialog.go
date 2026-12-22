@@ -320,17 +320,27 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 		return nil, out, nil
 	}
 	r, ok := askRound(o.view)
-	if !ok || expired {
+	if !ok {
 		return t.unanswered(ctx, o.prepared)
 	}
+	// Of an expired answer only a stop still means something.
 	ans, err := readAnswer(answers, r)
-	if err != nil {
+	if err != nil || expired && !ans.Stop {
 		return t.unanswered(ctx, o.prepared)
 	}
 	if ans.Run {
 		return t.run(ctx, req, st, o, ans)
 	}
-	if err := t.c.DeclineOp(ctx, st.Op, daemon.OpDecline{Stop: ans.Stop, Cancel: ans.Cancel}); err != nil {
+	d := daemon.OpDecline{Stop: ans.Stop, Cancel: ans.Cancel}
+	if d.Stop {
+		d.Session = t.session().ID
+	}
+	if err := t.c.DeclineOp(ctx, st.Op, d); err != nil {
+		var e *daemonclient.Error
+		if ans.Stop && errors.As(err, &e) && e.Text == daemon.TextNoOp { // the stop itself was taken
+			t.dialogs.release(st.Op)
+			return nil, opOut{Status: opOver, Text: textOverCause + " " + t.textDeclined(true)}, nil
+		}
 		return t.notTaken(ctx, o, err)
 	}
 	if ans.Cancel && daemon.OpWaitsAfterCancel(st.Kind) {

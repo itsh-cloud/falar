@@ -839,6 +839,44 @@ func TestDeclineAndCancel(t *testing.T) {
 	}
 }
 
+// TestStopWhenOver: a stop that names its session holds when the operation
+// has expired or is gone, and only for the caller's own session.
+func TestStopWhenOver(t *testing.T) {
+	n, s, clock := newOpNode(t)
+	stopped := func(session string) bool {
+		t.Helper()
+		on, err := n.d.store.OpStopped(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return on
+	}
+	op := mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "x"})
+	clock.add(11 * time.Minute)
+	for _, r := range []OpDecline{{}, {Cancel: true}, {Session: s}, {Session: s, Cancel: true}, {Stop: true}} {
+		if _, err := n.d.declineOp(bg, opPeer, op.ID, r); !errors.Is(err, errNoOp) || stopped(s) {
+			t.Fatalf("%+v: %v, stopped %v", r, err, stopped(s))
+		}
+	}
+	_, err := n.d.declineOp(bg, strayPeer, op.ID, OpDecline{Stop: true, Session: s})
+	refusedWith(t, "a stop from another process", err, http.StatusForbidden, "falar server")
+	other := n.mustRegister(Register{HarnessPID: 9901, Harness: "other"}).ID
+	for _, session := range []string{other, "nobody"} {
+		_, err := n.d.declineOp(bg, opPeer, op.ID, OpDecline{Stop: true, Session: session})
+		refusedWith(t, "a stop of another session", err, http.StatusForbidden, "falar server")
+	}
+	if stopped(s) || stopped(other) {
+		t.Fatal("a refused stop holds")
+	}
+	if _, err := n.d.declineOp(bg, opPeer, op.ID, OpDecline{Stop: true, Session: s}); !errors.Is(err, errNoOp) || !stopped(s) || stopped(other) {
+		t.Fatalf("expired: %v, stopped %v", err, stopped(s))
+	}
+	s = opSession(t, n)
+	if _, err := n.d.declineOp(bg, opPeer, "gone", OpDecline{Stop: true, Session: s}); !errors.Is(err, errNoOp) || !stopped(s) {
+		t.Fatalf("gone: %v, stopped %v", err, stopped(s))
+	}
+}
+
 func TestInviteAgain(t *testing.T) {
 	p, clock := newOpPair(t)
 	inv := p.invite("to beta")

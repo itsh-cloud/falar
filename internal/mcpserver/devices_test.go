@@ -281,7 +281,7 @@ func TestDeviceDialogFirstForm(t *testing.T) {
 			}{
 				"decline": {&mcp.ElicitResult{Action: "decline"}, daemon.OpDecline{}},
 				"no":      {accept(map[string]any{"answer1": "no"}), daemon.OpDecline{}},
-				"stop":    {accept(map[string]any{"answer1": "stop"}), daemon.OpDecline{Stop: true}},
+				"stop":    {accept(map[string]any{"answer1": "stop"}), daemon.OpDecline{Stop: true, Session: self.ID}},
 				"cancel":  {&mcp.ElicitResult{Action: "cancel"}, daemon.OpDecline{Cancel: true}},
 			} {
 				h := newDeviceHarness(t, version, kind).answer(c.answer)

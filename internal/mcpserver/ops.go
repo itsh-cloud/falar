@@ -134,8 +134,11 @@ func pendingOut(p daemon.OpPrepared) opOut {
 }
 
 // textOver answers a dialog whose operation had ended already.
-const textOver = "The operation is over: the user confirmed or declined it in a terminal, it expired, or what it was about changed. " +
+const textOver = textOverCause + " " +
 	"The answer in the dialog changed nothing. falar_links or falar_status shows how things stand."
+
+// textOverCause is why an operation can be over.
+const textOverCause = "The operation is over: the user confirmed or declined it in a terminal, it expired, or what it was about changed."
 
 // textDeclined tells the agent what a no of the user means, and after a
 // stop how they undo it.
