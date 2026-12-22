@@ -176,3 +176,46 @@ func TestHugeCounterConsumed(t *testing.T) {
 		t.Fatalf("warnings %+v", ws)
 	}
 }
+
+// A wait answers at once in a stop, set before it or while it waits, since
+// nothing is readable until the stop clears.
+func TestWaitEndsInStop(t *testing.T) {
+	tn := newNet(t, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	sa := a.register("/w")
+	type result struct {
+		res ReadRes
+		err error
+	}
+	wait := func() <-chan result {
+		ch := make(chan result, 1)
+		go func() {
+			res, err := a.d.wait(bg, WaitReq{Session: sa.ID})
+			ch <- result{res, err}
+		}()
+		return ch
+	}
+	ended := func(when string, ch <-chan result) {
+		t.Helper()
+		select {
+		case r := <-ch:
+			if r.err != nil || len(r.res.Messages) != 0 {
+				t.Fatalf("%s: %+v", when, r)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s: the wait did not end", when)
+		}
+	}
+	early := wait()
+	select {
+	case r := <-early:
+		t.Fatalf("the wait ended without a stop: %+v", r)
+	case <-time.After(300 * time.Millisecond):
+	}
+	seq, _ := tn.head()
+	a.d.chain.mu.Lock()
+	a.d.chain.setClaimLocked(b.id, claim{seq: seq + 1, reason: reasonClaimAhead})
+	a.d.chain.mu.Unlock()
+	ended("a stop during the wait", early)
+	ended("a stop before the wait", wait())
+}

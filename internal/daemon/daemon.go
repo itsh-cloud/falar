@@ -585,7 +585,7 @@ func cutForLog(s string) string {
 
 var (
 	errUnknownSession = userErr(http.StatusNotFound, "unknown session")
-	errStopped        = userErr(http.StatusConflict, "falar is stopped by a chain alarm: messages are paused; run falar status")
+	errStopped        = userErr(http.StatusConflict, "%s", TextStopped)
 )
 
 // status reports the daemon's state for /status.

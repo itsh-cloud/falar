@@ -37,6 +37,9 @@ const (
 	StateTokenRevoked = "the relay no longer accepts this device's token; run falar login in a terminal"
 )
 
+// TextStopped refuses a send, an approval or a link change in a stop.
+const TextStopped = "falar is paused by a security alarm; run falar status in a terminal to see the reason"
+
 // Warning is one combined warning as /status shows it.
 type Warning struct {
 	Kind    string    `json:"kind"`
