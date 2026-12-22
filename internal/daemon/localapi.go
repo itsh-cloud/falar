@@ -347,8 +347,8 @@ type LinkFingerprint struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-// LinksReq is POST /links on either socket: every link of the device with an empty
-// Session, else the links Session holds.
+// LinksReq is POST /links on either socket: every link of the device with
+// an empty Session, else the links Session holds.
 type LinksReq struct {
 	Session string `json:"session,omitempty"`
 }
@@ -558,10 +558,6 @@ func (sv *server) listen(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-// Cred is the process on the other end of a unix socket, as the kernel
-// reports it. PID is 0 when the kernel does not tell it.
-type Cred struct{ UID, PID int }
-
 // peerConn is an accepted connection with the process that opened it.
 type peerConn struct {
 	net.Conn
@@ -669,8 +665,7 @@ func (sv *server) adminRoutes() []adminRoute {
 		{"POST " + PathTerminalCheck, "is the check itself", func(w http.ResponseWriter, r *http.Request) {
 			sv.answer(w, struct{}{}, sv.terminalCheck(r.Context()))
 		}},
-		// Served set up or not: a login that moves the device's state
-		// aside stops the daemon first.
+		// Served set up or not.
 		{"POST /shutdown", "only stops the daemon, which a login does before it moves the state aside", func(w http.ResponseWriter, _ *http.Request) {
 			if sv.shutdown == nil {
 				sv.fail(w, userErr(http.StatusNotFound, "this daemon cannot be shut down"))

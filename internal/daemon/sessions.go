@@ -389,9 +389,9 @@ func ownedDir(path string) bool {
 }
 
 // liveMCP returns a live falar mcp process that registered for the Codex
-// session id in this run with its start time, or 0, and forgets the dead ones. Any of them
-// keeps the session live: the first to bind may be a subagent's. The
-// caller holds sessMu.
+// session id in this run with its start time, or 0, and forgets the dead
+// ones. Any of them keeps the session live: the first to bind may be a
+// subagent's. The caller holds sessMu.
 func (d *daemon) liveMCP(id string) (pid int, start int64) {
 	for p, st := range d.mcpPIDs[id] {
 		switch {
@@ -404,9 +404,9 @@ func (d *daemon) liveMCP(id string) (pid int, start int64) {
 	return pid, start
 }
 
-// setHarnessPID binds s to the process pid that started at start. The permission mode and the
-// hooks seen belong to the harness process, so another process starts
-// without them; a first bind keeps them.
+// setHarnessPID binds s to the process pid that started at start. The
+// permission mode and the hooks seen belong to the harness process, so
+// another process starts without them; a first bind keeps them.
 func setHarnessPID(s *store.Session, pid int, start int64) {
 	if s.HarnessPID != 0 && (s.HarnessPID != pid || s.HarnessStart != start) {
 		s.PermissionMode, s.HookSeenAt = modeUnknown, time.Time{}

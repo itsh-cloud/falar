@@ -40,11 +40,15 @@ func Ancestors(read func(int) (Proc, error), pid, limit int) []Proc {
 	return out
 }
 
+// StartedAt reports whether p started at start; a start of 0 is unknown
+// and matches any.
+func (p Proc) StartedAt(start int64) bool { return start == 0 || p.Start == start }
+
 // Same reports whether process pid exists and is the one that started at
-// start; a start of 0 is unknown and matches any.
+// start, as StartedAt tells it.
 func Same(read func(int) (Proc, error), pid int, start int64) bool {
 	p, err := read(pid)
-	return err == nil && (start == 0 || p.Start == start)
+	return err == nil && p.StartedAt(start)
 }
 
 // HarnessName is the harness a process of this name is, or "" for none

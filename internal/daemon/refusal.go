@@ -47,7 +47,7 @@ func refuses(chain []proctab.Proc, procs []sessionProc, read func(int) (proctab.
 			continue
 		}
 		for _, s := range procs {
-			if s.PID == p.PID && (s.Start == 0 || s.Start == p.Start) {
+			if s.PID == p.PID && p.StartedAt(s.Start) {
 				return true
 			}
 		}
@@ -63,7 +63,7 @@ func refuses(chain []proctab.Proc, procs []sessionProc, read func(int) (proctab.
 		if err != nil {
 			return true
 		}
-		if (s.Start == 0 || s.Start == p.Start) && !sharedParent(p) && p.TTY == chain[0].TTY {
+		if p.StartedAt(s.Start) && !sharedParent(p) && p.TTY == chain[0].TTY {
 			return true
 		}
 	}
@@ -77,13 +77,14 @@ func sharedParent(p proctab.Proc) bool {
 	return p.PID == 1 || p.Name == "systemd" && p.PPID == 1
 }
 
+var errRefused = userErr(http.StatusForbidden, "%s", TextRefused)
+
 // terminalCheck refuses the calling terminal command when an agent may be
 // running it.
 func (sv *server) terminalCheck(ctx context.Context) error {
-	refused := userErr(http.StatusForbidden, "%s", TextRefused)
 	peer, ok := peerFrom(ctx)
 	if !ok {
-		return refused
+		return errRefused
 	}
 	var procs []sessionProc
 	if d := sv.core.Load(); d != nil {
@@ -93,7 +94,7 @@ func (sv *server) terminalCheck(ctx context.Context) error {
 		}
 	}
 	if refuses(proctab.Ancestors(sv.procs, peer.PID, maxAncestry), procs, sv.procs) {
-		return refused
+		return errRefused
 	}
 	return nil
 }
