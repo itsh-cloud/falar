@@ -15,24 +15,29 @@ import (
 	"falar.dev/falar/protocol/devicekey"
 )
 
-// The shortest beginnings of an ID that name a device, as in the terminal
-// commands. That of a waiting device is long, since its ID is all that
-// tells it from an attacker's.
+// The shortest beginnings of an ID that name a device, for an agent and in
+// the terminal commands. That of a waiting device is long: its ID is the
+// joining device's only binding to the approval, so a few characters an
+// attacker's device can match are not enough.
 const (
-	minDevicePrefix  = 4
-	minWaitingPrefix = 16
+	MinDevicePrefix  = 4
+	MinWaitingPrefix = 16
 )
 
-// TextRevokeSelf comes before the user revokes the device they are on.
-const TextRevokeSelf = "This is the device you are on: falar stops working here once it is revoked."
+const (
+	// TextRevokeSelf comes before the user revokes the device they are on.
+	TextRevokeSelf = "This is the device you are on: falar stops working here once it is revoked."
+
+	// TextOtherJoiner ends an approval whose reveal names another device
+	// than the pairing did.
+	TextOtherJoiner = "the device that answered is not the device that asked to join; the pairing was aborted"
+)
 
 var (
 	// errNoApproval answers every refused prepare of a device approval, so
 	// asking tells an agent nothing about the devices that wait.
-	errNoApproval = userErr(http.StatusTooManyRequests, "no device approval can be prepared now; ask your user to approve the device in a terminal")
-	// errOtherJoiner ends an approval whose reveal names another device than
-	// the pairing did.
-	errOtherJoiner = userErr(http.StatusConflict, "the device that answered is not the device that asked to join; the pairing was aborted")
+	errNoApproval  = userErr(http.StatusTooManyRequests, "no device approval can be prepared now; ask your user to approve the device in a terminal")
+	errOtherJoiner = userErr(http.StatusConflict, "%s", TextOtherJoiner)
 )
 
 // refuseApproval counts a refused prepare of a device approval like a
@@ -75,7 +80,7 @@ func (d *daemon) pickPairing(ctx context.Context, arg string) (api.PairingSummar
 	} else if len(fs) >= maxFailedApprovals {
 		return api.PairingSummary{}, errNoApproval
 	}
-	if arg != "" && len(arg) < minWaitingPrefix {
+	if arg != "" && len(arg) < MinWaitingPrefix {
 		return api.PairingSummary{}, errNoApproval
 	}
 	list, err := d.waitingPairings(ctx)
@@ -101,7 +106,7 @@ func (d *daemon) pickRevoke(arg string) (DeviceInfo, error) {
 		return e.Kind == string(chain.KindRecovery) || !strings.HasPrefix(e.ID.String(), arg)
 	})
 	switch {
-	case len(arg) < minDevicePrefix || len(devs) == 0:
+	case len(arg) < MinDevicePrefix || len(devs) == 0:
 		return DeviceInfo{}, userErr(http.StatusNotFound, "no device of the account has the ID %q", arg)
 	case len(devs) > 1:
 		return DeviceInfo{}, userErr(http.StatusConflict, "%d devices have an ID that begins with %q; give the full ID", len(devs), arg)

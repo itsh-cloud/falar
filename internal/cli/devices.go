@@ -324,7 +324,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	}
 	if ap.JoinerID != pick.JoinerDevice {
 		_ = a.Abort(ctx, pick.ID)
-		return errors.New("the device that answered is not the device that asked to join; the pairing was aborted")
+		return errors.New(daemon.TextOtherJoiner)
 	}
 	if !askAccepted(ctx, term, ap) {
 		return approvalCancelled(a.Abort(context.WithoutCancel(ctx), pick.ID))
