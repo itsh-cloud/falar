@@ -663,7 +663,7 @@ func (sv *server) adminRoutes() []adminRoute {
 		{"POST " + PathWithdraw, "", route(sv, (*daemon).withdraw)},
 		// Served set up or not: every command asks before it confirms.
 		{"POST " + PathTerminalCheck, "is the check itself", func(w http.ResponseWriter, r *http.Request) {
-			sv.answer(w, struct{}{}, sv.terminalCheck(r.Context()))
+			sv.answer(w, struct{}{}, sv.terminalCheck(r.Context(), sv.core.Load()))
 		}},
 		// Served set up or not.
 		{"POST /shutdown", "only stops the daemon, which a login does before it moves the state aside", func(w http.ResponseWriter, _ *http.Request) {
@@ -680,10 +680,17 @@ func (sv *server) adminRoutes() []adminRoute {
 	}
 }
 
-// userOnly runs h only for a caller terminalCheck does not refuse.
+// userOnly runs h only for a caller terminalCheck does not refuse. Until
+// the device's state is loaded nothing knows the live sessions, so nothing
+// runs.
 func (sv *server) userOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if err := sv.terminalCheck(r.Context()); err != nil {
+		d := sv.core.Load()
+		if d == nil {
+			sv.fail(w, errNotSetUp)
+			return
+		}
+		if err := sv.terminalCheck(r.Context(), d); err != nil {
 			sv.fail(w, err)
 			return
 		}

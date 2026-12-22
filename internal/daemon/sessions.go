@@ -217,7 +217,8 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 // of the Codex thread hid, or a session of any other harness process pid
 // that started at start: neither a hook nor a register brings that one
 // back. Codex threads share one process, so only the thread tells them
-// apart. The caller holds sessMu.
+// apart, and a shared parent stands for no harness at all. The caller holds
+// sessMu.
 func (d *daemon) checkUserEnded(harness, hid string, pid int, start int64) error {
 	var ended bool
 	var err error
@@ -227,6 +228,10 @@ func (d *daemon) checkUserEnded(harness, hid string, pid int, start int64) error
 		ended = s.UserEnded
 	} else {
 		ended, err = d.store.UserEndedSession(pid, start)
+		if ended {
+			p, perr := d.cfg.procs(pid)
+			ended = perr != nil || !sharedParent(p)
+		}
 	}
 	if err == nil && ended {
 		err = errUserEnded

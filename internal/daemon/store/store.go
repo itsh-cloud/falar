@@ -736,15 +736,20 @@ func (s *Store) UserEndedSession(pid int, start int64) (bool, error) {
 	return ok, err
 }
 
+// UserEndedSessions returns the sessions the user ended, ordered by ID.
+func (s *Store) UserEndedSessions() ([]Session, error) { return s.sessions("user_ended = 1") }
+
 // ListSessions returns the live sessions ordered by ID.
-func (s *Store) ListSessions() ([]Session, error) {
+func (s *Store) ListSessions() ([]Session, error) { return s.sessions("ended_at IS NULL") }
+
+func (s *Store) sessions(where string) ([]Session, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (Session, error) {
 		se, err := scanSession(rows)
 		if err != nil {
 			return Session{}, fmt.Errorf("store: %w", err)
 		}
 		return se, nil
-	}, "SELECT "+sessionCols+" FROM sessions WHERE ended_at IS NULL ORDER BY id")
+	}, "SELECT "+sessionCols+" FROM sessions WHERE "+where+" ORDER BY id")
 }
 
 // EndSession marks the session with id as ended at at.
