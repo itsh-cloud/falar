@@ -224,7 +224,7 @@ func TestSendForwards(t *testing.T) {
 	}
 	var st statusOut
 	callTool(t, cs, "falar_status", nil, &st)
-	if st.DeviceName != "alpha" || st.Session != "alpha/reviewer" || len(st.Alarms) != 1 || !slices.Equal(st.Warnings, []string{"6 more warnings are stored but not shown; no falar command lists them."}) {
+	if st.DeviceName != "alpha" || st.Session != "alpha/reviewer" || len(st.Alarms) != 1 || !slices.Equal(st.Warnings, []string{"6 more warnings are not shown."}) {
 		t.Fatalf("status %+v", st)
 	}
 }

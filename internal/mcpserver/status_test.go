@@ -134,7 +134,7 @@ func TestWarningsOrderAndCounts(t *testing.T) {
 		{Kind: "b", Detail: "first", Count: 1, LastAt: lastAt},
 	}}
 	want := []string{"First. (once, 2026-11-21 12:00 UTC)", "Second. (3 times, last 2026-11-21 12:00 UTC)", "Oldest. (once, 2026-11-21 11:00 UTC)",
-		"1 more warning is stored but not shown; no falar command lists them."}
+		"1 more warning is not shown."}
 	if got := warnings(st, names); !slices.Equal(got, want) {
 		t.Fatalf("warnings %q, want %q", got, want)
 	}
