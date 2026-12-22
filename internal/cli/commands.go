@@ -66,7 +66,8 @@ func init() {
 		{path: "sessions allow-asking", name: "sessions allow-asking SESSION", group: groupSessions,
 			summary: "Let a session prepare operations again",
 			details: "Let SESSION, a live session on this device, prepare operations for you to confirm again after\n" +
-				"you declined one and told it to stop asking. It needs a terminal of your own.",
+				"you told it to stop asking, or within the 15 minutes after a no. It needs a terminal of\n" +
+				"your own.",
 			minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.allowAsking(ctx, p.pos[0]) }},
 		{path: "confirm", name: "confirm [CODE]", group: groupSessions, summary: "Confirm an operation your agent prepared",
