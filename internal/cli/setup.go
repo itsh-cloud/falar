@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -179,13 +180,8 @@ var posixShells = map[string]bool{"bash": true, "zsh": true, "dash": true, "sh":
 // runs setup --refresh of the version it installed, so the flag keeps its
 // name and its meaning.
 func (c *CLI) setupCmd(ctx context.Context, args []string) error {
-	remove, refresh := false, false
-	switch {
-	case len(args) == 1 && args[0] == "--remove":
-		remove = true
-	case len(args) == 1 && args[0] == "--refresh":
-		refresh = true
-	case len(args) > 0:
+	remove, refresh := slices.Equal(args, []string{"--remove"}), slices.Equal(args, []string{"--refresh"})
+	if len(args) > 0 && !remove && !refresh {
 		return usagef("setup takes only --remove or --refresh")
 	}
 	if c.Executable == nil || c.LookPath == nil || c.RunCommand == nil || c.CommandOutput == nil {
@@ -277,19 +273,21 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 			continue
 		}
 		var err error
-		ours, there := false, true
+		ours := false
 		if o.Refresh {
-			there, err = sh.installed(ctx, o)
+			var there bool
+			if there, err = sh.installed(ctx, o); err == nil && !there {
+				continue
+			}
 		}
 		switch {
-		case err != nil || !there:
+		case err != nil:
 		case o.Remove:
 			err = sh.remove(ctx, o, run)
 		default:
 			ours, err = sh.setup(ctx, o, run)
 		}
 		switch {
-		case err == nil && !there:
 		case err != nil:
 			o.printf("%s %s\n", o.Styles.bad(sh.name+":"), err)
 			failed = append(failed, sh.name)
