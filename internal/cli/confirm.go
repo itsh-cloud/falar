@@ -73,14 +73,15 @@ func (c *CLI) confirm(ctx context.Context, code string) error {
 		return err
 	}
 	c.writeOpView(term, v)
-	r, err := c.askOp(ctx, term, a, v)
-	if errors.Is(err, errNothingChanged) {
-		if derr := a.DeclineOp(ctx, v.ID, daemon.OpDecline{}); derr != nil && !notFound(derr) {
-			return derr
-		}
+	switch v.Kind {
+	case daemon.OpDeviceApprove:
+		return confirmApproval(ctx, term, a, v)
+	case daemon.OpDeviceRevoke:
+		return c.confirmRevoke(ctx, term, a, v)
 	}
+	r, err := c.askOp(ctx, term, a, v)
 	if err != nil {
-		return err
+		return declineOnNo(ctx, a, v, err)
 	}
 	r.Digest = v.Digest
 	res, err := a.ConfirmOp(ctx, v.ID, r)
@@ -89,6 +90,71 @@ func (c *CLI) confirm(ctx context.Context, code string) error {
 	}
 	return c.writeOpResult(term, v.Kind, r, res)
 }
+
+// declineOnNo declines v when err, the end of its questions, is a no.
+func declineOnNo(ctx context.Context, a adminAPI, v daemon.OpView, err error) error {
+	if errors.Is(err, errNothingChanged) {
+		if derr := a.DeclineOp(ctx, v.ID, daemon.OpDecline{}); derr != nil && !notFound(derr) {
+			return derr
+		}
+	}
+	return err
+}
+
+// confirmApproval runs both steps of a device approval as falar devices
+// approve does: the first shows the code, the second takes the answer. Any
+// end but a yes has the daemon abort the pairing.
+func confirmApproval(ctx context.Context, t terminal, a adminAPI, v daemon.OpView) error {
+	res, err := a.ConfirmOp(ctx, v.ID, daemon.OpConfirm{Digest: v.Digest, Step: 1})
+	if err != nil {
+		return err
+	}
+	if res.Approving == nil {
+		return errNoDeviceOutcome
+	}
+	r := daemon.OpConfirm{Digest: v.Digest, Step: 2, Accepted: askAccepted(ctx, t, *res.Approving)}
+	if !r.Accepted {
+		_, err := a.ConfirmOp(context.WithoutCancel(ctx), v.ID, r)
+		return approvalCancelled(err)
+	}
+	done, err := a.ConfirmOp(ctx, v.ID, r)
+	if err != nil {
+		return err
+	}
+	if done.Approved == nil {
+		return errNoDeviceOutcome
+	}
+	printAdded(t, *res.Approving, *done.Approved)
+	return nil
+}
+
+// confirmRevoke asks what falar devices revoke asks. The daemon refuses the
+// answer when the devices changed since the view.
+func (c *CLI) confirmRevoke(ctx context.Context, t terminal, a adminAPI, v daemon.OpView) error {
+	devs, err := a.Devices(ctx)
+	if err != nil {
+		return err
+	}
+	d, err := resolveDevice(v.Proposed.Device, devs, false)
+	if err != nil {
+		return err
+	}
+	named, err := c.askRevoke(ctx, t, devs, d)
+	if err != nil {
+		return declineOnNo(ctx, a, v, err)
+	}
+	res, err := a.ConfirmOp(ctx, v.ID, daemon.OpConfirm{Digest: v.Digest})
+	if err != nil {
+		return err
+	}
+	if res.Revoked == nil {
+		return errNoDeviceOutcome
+	}
+	printDeviceRevoked(t, named)
+	return nil
+}
+
+var errNoDeviceOutcome = errors.New("the falar daemon did not say what became of the operation; falar devices shows the devices")
 
 // notFound reports whether the daemon no longer has what was asked for.
 func notFound(err error) bool {
