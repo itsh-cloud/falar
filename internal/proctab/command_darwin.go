@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"syscall"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -54,12 +52,11 @@ const (
 // Dir returns the working directory of process pid.
 func Dir(pid int) (string, error) {
 	buf := make([]byte, 2*vnodePathSize)
-	n, _, errno := syscall.Syscall6(unix.SYS_PROC_INFO, procInfoCallPIDInfo, uintptr(pid), procPIDVnodePathInfo, 0,
-		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if errno != 0 {
-		return "", errno
+	n, err := procInfo(pid, procPIDVnodePathInfo, buf)
+	if err != nil {
+		return "", err
 	}
-	if int(n) != len(buf) {
+	if n != len(buf) {
 		return "", errors.New("proctab: unexpected size of the working directory's answer")
 	}
 	dir := unix.ByteSliceToString(buf[vnodeInfoSize:vnodePathSize])

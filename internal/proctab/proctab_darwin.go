@@ -56,25 +56,35 @@ func argv0(b []byte) string {
 	return string(arg)
 }
 
-// The proc_info call behind libproc's proc_pidpath, from sys/proc_info.h.
+// The proc_info call behind libproc's proc_pidinfo and proc_pidpath, from
+// sys/proc_info.h.
 const (
 	procInfoCallPIDInfo = 2
 	procPIDPathInfo     = 11
 	procPIDPathMax      = 4 * unix.PathMax
 )
 
+// procInfo fills buf with what the kernel has on process pid under flavor
+// and returns the size of the answer.
+func procInfo(pid int, flavor uintptr, buf []byte) (int, error) {
+	n, _, errno := syscall.Syscall6(unix.SYS_PROC_INFO, procInfoCallPIDInfo, uintptr(pid), flavor, 0,
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if errno == unix.ESRCH {
+		return 0, ErrGone
+	}
+	if errno != 0 {
+		return 0, errno
+	}
+	return int(n), nil
+}
+
 // Executable names the file process pid runs by the path the kernel has
 // for it. kern.procargs2 has a path too, but in memory the process itself
 // can write.
 func Executable(pid int) (string, error) {
 	buf := make([]byte, procPIDPathMax)
-	_, _, errno := syscall.Syscall6(unix.SYS_PROC_INFO, procInfoCallPIDInfo, uintptr(pid), procPIDPathInfo, 0,
-		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if errno == unix.ESRCH {
-		return "", ErrGone
-	}
-	if errno != 0 {
-		return "", errno
+	if _, err := procInfo(pid, procPIDPathInfo, buf); err != nil {
+		return "", err
 	}
 	path := unix.ByteSliceToString(buf)
 	if path == "" {
