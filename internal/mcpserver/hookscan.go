@@ -164,9 +164,9 @@ func (s *scanner) cmdline() {
 		case "--plugin-url":
 			s.hook = true
 		case "--add-dir":
-			s.addDir(value, s.HarnessDir)
+			s.addDir(value, false, s.HarnessDir)
 			for j := i + 2; !joined && j < len(s.Cmdline) && !strings.HasPrefix(s.Cmdline[j], "-"); j++ {
-				s.addDir(s.Cmdline[j], s.HarnessDir)
+				s.addDir(s.Cmdline[j], false, s.HarnessDir)
 			}
 		}
 	}
@@ -251,7 +251,7 @@ func (s *scanner) settings(b []byte) {
 		dir, ok := d.(string)
 		s.require(ok)
 		// A relative one starts at the project's root, which is a base.
-		s.addDir(dir, s.bases...)
+		s.addDir(dir, true, s.bases...)
 	}
 }
 
@@ -264,17 +264,21 @@ func member[T any](s *scanner, m map[string]any, name string) T {
 }
 
 // addDir notes the directory dir, which a relative path names from each of
-// bases. There has to be one.
-func (s *scanner) addDir(dir string, bases ...string) {
+// bases. There has to be one, unless mayMiss is set and dir is absolute: a
+// relative one may start at a directory the scan does not know.
+func (s *scanner) addDir(dir string, mayMiss bool, bases ...string) {
 	if dir == "~" || strings.HasPrefix(dir, "~/") {
 		dir = filepath.Join(s.Home, dir[1:])
 	}
 	exists := false
 	for _, base := range bases {
 		path := from(base, dir)
-		if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		fi, err := os.Stat(path)
+		if err == nil && fi.IsDir() {
 			s.dirs = append(s.dirs, path)
 			exists = true
+		} else if mayMiss && filepath.IsAbs(dir) && errors.Is(err, fs.ErrNotExist) {
+			return
 		}
 	}
 	s.require(exists)

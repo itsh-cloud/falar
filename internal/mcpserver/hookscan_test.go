@@ -160,6 +160,10 @@ var hookPlaces = map[string]func(s *scanTree, settings, events, markdown string)
 		s.write("more/.claude/skills/x/SKILL.md", md)
 		s.write("proj/.claude/settings.local.json", fmt.Sprintf(`{"permissions":{"additionalDirectories":[%q]}}`, s.root+"/more"))
 	},
+	"additionalDirectories, through a missing one": func(s *scanTree, k, _, _ string) {
+		s.write("more/.claude/settings.json", k)
+		s.write("config/settings.json", fmt.Sprintf(`{"permissions":{"additionalDirectories":[%q]}}`, s.root+"/gone/../more"))
+	},
 	"additionalDirectories, relative": func(s *scanTree, _, _, md string) {
 		s.write("more/.claude/skills/x/SKILL.md", md)
 		s.write("proj/.claude/settings.local.json", `{"permissions":{"additionalDirectories":["../more"]}}`)
@@ -282,6 +286,9 @@ func TestHookScanLocations(t *testing.T) {
 
 func TestHookScanNotLoaded(t *testing.T) {
 	for name, setup := range map[string]func(s *scanTree){
+		"additionalDirectories that do not exist": func(s *scanTree) {
+			s.write("config/settings.json", fmt.Sprintf(`{"permissions":{"additionalDirectories":[%q,"~/gone"]}}`, s.root+"/gone"))
+		},
 		"a disabled plugin": func(s *scanTree) { s.plugin(`{"p@m":false}`, ""); s.write("plugin/hooks/hooks.json", elicitationHooks) },
 		// Claude Code ignores hooks in the agents of a plugin.
 		"a plugin's agent": func(s *scanTree) {
@@ -392,9 +399,14 @@ func TestHookScanUnparsableFailsClosed(t *testing.T) {
 			s.write("market/.claude-plugin/marketplace.json", `{"plugins":[{"name":"p"},{"name":"p"}]}`)
 		},
 		"--add-dir missing":              func(s *scanTree) { s.args("--add-dir", "gone") },
+		"--add-dir missing, absolute":    func(s *scanTree) { s.args("--add-dir", s.root+"/gone") },
 		"--add-dir, a later one missing": func(s *scanTree) { s.write("more/x", ""); s.args("--add-dir", s.root+"/more", "gone") },
-		"additionalDirectories missing": func(s *scanTree) {
-			s.write("config/settings.json", `{"permissions":{"additionalDirectories":["/gone"]}}`)
+		"additionalDirectories missing, relative": func(s *scanTree) {
+			s.write("config/settings.json", `{"permissions":{"additionalDirectories":["gone"]}}`)
+		},
+		"additionalDirectories naming a file": func(s *scanTree) {
+			s.write("more", "")
+			s.write("config/settings.json", fmt.Sprintf(`{"permissions":{"additionalDirectories":[%q]}}`, s.root+"/more"))
 		},
 		"plugin hooks not JSON": func(s *scanTree) { s.plugin(on, ""); s.write("plugin/hooks/hooks.json", "x") },
 		"a plugin with code of its own": func(s *scanTree) {
