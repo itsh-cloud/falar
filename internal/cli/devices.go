@@ -411,7 +411,7 @@ func (c *CLI) askRevoke(ctx context.Context, term terminal, devs []daemon.Device
 	named := name(d)
 	term.Printf("Device %s, added %s\n", named, c.stamp(d.AddedAt))
 	if d.Self {
-		term.Printf("%s\n", st.warn(daemon.TextRevokeSelf))
+		term.Printf("%s\n", st.warn("This is the device you are on: falar stops working here once it is revoked."))
 	}
 	var enrolled []string
 	for _, e := range devs {

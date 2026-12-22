@@ -117,7 +117,8 @@ func linkArg(l daemon.LinkInfo, list []daemon.LinkInfo) string {
 
 func printFingerprint(term terminal, fp string) {
 	st := termStyles(term)
-	term.Printf("Fingerprint: %s\n%s\n", st.hi(escape(fp)), st.warn(daemon.TextReadFingerprint))
+	term.Printf("Fingerprint: %s\n%s\n", st.hi(escape(fp)), st.warn("Read this fingerprint out to the person who sent you the invite, "+
+		"over a second channel such as a call; do not send it in the channel the invite came through."))
 }
 
 // onUserTerminal has show print a secret of the admin socket on the user's
@@ -350,7 +351,9 @@ func printRedeemed(term terminal, l daemon.LinkInfo) {
 
 // askTypedFingerprint asks for the fingerprint the other side reads out.
 func askTypedFingerprint(ctx context.Context, t terminal) (string, error) {
-	t.Printf("%s\n", termStyles(t).warn(daemon.TextAskFingerprint))
+	t.Printf("%s\n", termStyles(t).warn("Ask the person you sent the invite to for the fingerprint their terminal showed when they redeemed it, "+
+		"over a second channel such as a call, not the one the invite went through. If they have none, or were told the invite was already used, "+
+		"do not accept: someone else redeemed it."))
 	typed, err := askOn(ctx, t, "Type the fingerprint they read out: ")
 	if err != nil {
 		return "", err
