@@ -138,7 +138,7 @@ func TestSessionsAllowAsking(t *testing.T) {
 	}
 	h := linkHarness(t)
 	h.noTerm = true
-	if code, out := h.run(nil, "sessions", "allow-asking", "s1"); code != 1 || !strings.Contains(out, errNoTerminal.Error()) || len(h.admin.asking) != 0 {
+	if code, out := h.run(nil, "sessions", "allow-asking", "s1"); code != 1 || !strings.Contains(out, daemon.TextRefused) || len(h.admin.asking) != 0 {
 		t.Fatalf("no terminal: exit %d:\n%s", code, out)
 	}
 	h = linkHarness(t)
