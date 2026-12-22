@@ -127,6 +127,7 @@ func (s *Store) DeleteOp(id string) error {
 // Events of OpEvent.
 const (
 	OpPrepared = "prepare"
+	OpRan      = "ran" // a prepare whose operation the user confirmed and that ran
 	OpDeclined = "decline"
 )
 
@@ -140,6 +141,18 @@ type OpEvent struct {
 // AddOpEvent records event for an operation of kind from session.
 func (s *Store) AddOpEvent(session, kind, event string, at time.Time) error {
 	return s.exec("INSERT INTO op_events (session_id, kind, event, at) VALUES (?, ?, ?, ?)", session, kind, event, unix(at))
+}
+
+// OpRan turns the prepare of o into one that ran.
+func (s *Store) OpRan(o Op) error {
+	return s.exec(`UPDATE op_events SET event = ? WHERE rowid = (
+		SELECT rowid FROM op_events WHERE session_id = ? AND kind = ? AND event = ? AND at = ? LIMIT 1)`,
+		OpRan, o.SessionID, o.Kind, OpPrepared, unix(o.CreatedAt))
+}
+
+// ForgetDeclines deletes the declines of session.
+func (s *Store) ForgetDeclines(session string) error {
+	return s.exec("DELETE FROM op_events WHERE session_id = ? AND event = ?", session, OpDeclined)
 }
 
 // OpEvents lists the events of session at or after since, oldest first.

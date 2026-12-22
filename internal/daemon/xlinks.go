@@ -728,7 +728,7 @@ func (d *daemon) revokeLink(ctx context.Context, ref string) (LinkInfo, error) {
 	if l.State == store.LinkEnded {
 		return LinkInfo{}, userErr(http.StatusConflict, "link %q has ended already", l.Label)
 	}
-	d.endLink(ctx, l, endRevoked, "revoked from a terminal")
+	d.endLink(ctx, l, endRevoked, "revoked by the user")
 	return d.linkInfoByID(l.ID)
 }
 

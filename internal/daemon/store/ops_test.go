@@ -143,6 +143,17 @@ func TestOpEventsAndStops(t *testing.T) {
 		t.Fatalf("later events %+v", got)
 	}
 
+	if err := s.OpRan(Op{SessionID: "s1", Kind: "link_invite", CreatedAt: opAt}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ForgetDeclines("s1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := events(opAt); !reflect.DeepEqual(got, []OpEvent{{Kind: "link_invite", Event: OpRan, At: opAt}}) {
+		t.Fatalf("events after one ran and the declines were forgotten: %+v", got)
+	}
+	add("s1", OpDeclined, opAt.Add(time.Minute))
+
 	for _, on := range []bool{true, true, false} {
 		if err := s.SetOpStop("s1", on, opAt); err != nil {
 			t.Fatal(err)

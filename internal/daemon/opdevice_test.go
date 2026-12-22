@@ -176,7 +176,8 @@ func startedApproval(t *testing.T, tn *testNet, n *node) (op OpPrepared, digest 
 func TestDeviceApproveSteps(t *testing.T) {
 	tn, n, _ := newOpNet(t, "alpha")
 	j, jn, id := joinerFor(t, tn, "delta")
-	op := mustPrepare(t, n, opSession(t, n), OpDeviceApprove, OpParams{})
+	ran := opSession(t, n)
+	op := mustPrepare(t, n, ran, OpDeviceApprove, OpParams{})
 	digest := mustView(t, n, op.ID).Digest
 	step := func(r OpConfirm) (OpResult, error) {
 		if r.Digest == "" {
@@ -197,6 +198,9 @@ func TestDeviceApproveSteps(t *testing.T) {
 	if _, err := n.d.opView(bg, op.ID); !errors.Is(err, errNoOp) {
 		t.Fatalf("the view of a started approval: %v", err)
 	}
+	if w, err := n.d.opWaits(bg, opPeer, op.ID, OpWaitingReq{Session: ran}); err != nil || w.Waiting {
+		t.Fatalf("a started approval waits: %+v %v", w, err)
+	}
 	if list, err := n.d.opViews(bg); err != nil || len(list) != 0 {
 		t.Fatalf("a started approval is listed: %+v %v", list, err)
 	}
@@ -208,6 +212,12 @@ func TestDeviceApproveSteps(t *testing.T) {
 	}
 	if _, ok := storedOp(t, n, op.ID); ok || failures(t, n) != 0 {
 		t.Fatal("the operation is still there or counted as failed")
+	}
+	if opEvents(t, n, ran, OpDeviceApprove, store.OpRan) != 1 || opEvents(t, n, ran, OpDeviceApprove, store.OpPrepared) != 0 {
+		t.Fatal("the approval still counts among the five")
+	}
+	if w, err := n.d.opWaits(bg, opPeer, op.ID, OpWaitingReq{Session: ran}); err != nil || w.Waiting {
+		t.Fatalf("waiting %+v %v", w, err)
 	}
 	if _, ok := n.d.chain.State().Device(j.id); !ok {
 		t.Fatal("the device was not added")

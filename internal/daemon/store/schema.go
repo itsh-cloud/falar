@@ -382,7 +382,7 @@ CREATE TABLE op_codes (
 CREATE TABLE op_events (
 	session_id TEXT NOT NULL,
 	kind       TEXT NOT NULL,
-	event      TEXT NOT NULL CHECK (event IN ('prepare', 'decline')),
+	event      TEXT NOT NULL CHECK (event IN ('prepare', 'ran', 'decline')),
 	at         INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX op_events_session ON op_events (session_id, at);
