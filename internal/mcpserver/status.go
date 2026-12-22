@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// kindLinkPending is left out of falar_status: its text tells the user
-	// how to accept a link, and only people set links up.
+	// kindLinkPending gets a text of its own: the daemon's tells the user
+	// which command accepts the link.
 	kindLinkPending = "link_pending"
 
 	// namesTimeout bounds the lookup of device names, which can wait on
@@ -39,6 +39,7 @@ func (t *tools) status(ctx context.Context, req *mcp.CallToolRequest, _ struct{}
 	if err != nil {
 		return nil, statusOut{}, toolErr(err)
 	}
+	st.Warnings = t.linkPending(ctx, st.Warnings)
 	names := t.deviceNames(ctx, st)
 	out := statusOut{Session: t.session().Name, Account: st.Account, DeviceName: st.DeviceName,
 		Transport: st.Transport, Connected: st.Connected, ChainSeq: st.ChainSeq, Alarms: alarms(st, names), Warnings: warnings(st, names)}
@@ -68,6 +69,31 @@ func stateDetail(state string) (token, detail string) {
 		return "token_refused", "The relay no longer accepts this device's login, so no messages can be sent or received. Ask the user to run falar login in a terminal."
 	}
 	return "unknown", "The falar daemon reports: " + sentence(state)
+}
+
+// linkPending has the warnings about links that wait for the user name the
+// link of this session they are about. Those of other sessions' links go.
+func (t *tools) linkPending(ctx context.Context, ws []daemon.Warning) []daemon.Warning {
+	pending := func(w daemon.Warning) bool { return w.Kind == kindLinkPending }
+	if !slices.ContainsFunc(ws, pending) {
+		return ws
+	}
+	links, err := t.c.Links(ctx, daemon.LinksReq{Session: t.session().ID})
+	if err != nil {
+		return slices.DeleteFunc(ws, pending)
+	}
+	out := make([]daemon.Warning, 0, len(ws))
+	for _, w := range ws {
+		if pending(w) {
+			i := slices.IndexFunc(links, func(l daemon.LinkInfo) bool { return l.ID == w.Subject })
+			if i < 0 {
+				continue
+			}
+			w.Detail = fmt.Sprintf("link %q was redeemed by the other side; ask the user whether to accept it", links[i].Label)
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 type deviceNames map[devicekey.ID]string
@@ -165,9 +191,6 @@ func warnings(st daemon.Status, names deviceNames) []string {
 	})
 	out := []string{}
 	for _, w := range ws {
-		if w.Kind == kindLinkPending {
-			continue
-		}
 		at := w.LastAt.UTC().Format(timeLayout)
 		count := "once, " + at
 		if w.Count != 1 {
