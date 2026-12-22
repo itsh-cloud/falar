@@ -62,9 +62,10 @@ var opTitles = map[string]string{
 func OpTitle(kind string) string { return opTitles[kind] }
 
 // opFacts is what an operation rests on, read from the daemon's state now,
-// or for a pairing and the account from the relay. Link is the zero link for a kind that
-// names none, and its holder is the session itself. Enrolled are the IDs of
-// the devices added through the enrollment keys of device.
+// or for a pairing and the account from the relay. Link is the zero link
+// for a kind that names none, and its holder is the session itself.
+// Enrolled are the IDs of the devices added through the enrollment keys of
+// device.
 type opFacts struct {
 	params   OpParams
 	session  store.Session

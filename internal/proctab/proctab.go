@@ -16,8 +16,9 @@ var ErrGone = os.ErrProcessDone
 
 // Proc is one process. Start is the kernel's start time in its own unit:
 // one PID with equal values is the same process. Name is the harness's for a
-// process whose executable lies where that harness installs its versions. TTY is the device number
-// of the controlling terminal, 0 when there is none.
+// process whose executable lies where that harness installs its versions.
+// TTY is the device number of the controlling terminal, 0 when there is
+// none.
 type Proc struct {
 	PID, PPID int
 	Name      string
