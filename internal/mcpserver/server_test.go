@@ -44,6 +44,8 @@ type fakeDaemon struct {
 	prepares []daemon.OpPrepare
 	// prepareErr refuses a prepare.
 	prepareErr error
+	declines   []opDecline
+	declineErr error
 }
 
 func (f *fakeDaemon) Links(_ context.Context, r daemon.LinksReq) ([]daemon.LinkInfo, error) {

@@ -12,14 +12,26 @@ import (
 	"falar.dev/falar/internal/daemonclient"
 )
 
+var opExpires = time.Date(2026, 12, 20, 10, 10, 0, 0, time.UTC)
+
 func (f *fakeDaemon) PrepareOp(_ context.Context, r daemon.OpPrepare) (daemon.OpPrepared, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prepares = append(f.prepares, r)
-	return daemon.OpPrepared{ID: "op-secret-id", Code: "L-K7Q2", ExpiresAt: time.Date(2026, 12, 20, 10, 10, 0, 0, time.UTC), PermissionMode: "auto"}, f.prepareErr
+	return daemon.OpPrepared{ID: "op-secret-id", Code: "L-K7Q2", ExpiresAt: opExpires, PermissionMode: "auto"}, f.prepareErr
 }
 
-func (f *fakeDaemon) DeclineOp(context.Context, string, daemon.OpDecline) error { return nil }
+func (f *fakeDaemon) DeclineOp(_ context.Context, id string, r daemon.OpDecline) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.declines = append(f.declines, opDecline{id, r})
+	return f.declineErr
+}
+
+type opDecline struct {
+	id string
+	r  daemon.OpDecline
+}
 
 func TestLinkChangePending(t *testing.T) {
 	f := &fakeDaemon{unread: 1}
