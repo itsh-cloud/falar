@@ -154,6 +154,13 @@ func readAnswer(res mcp.InputResponseMap, r round) (answer, error) {
 	return a, nil
 }
 
+// seen reports whether the person confirmed that they saw r, a form that
+// only shows something.
+func seen(res mcp.InputResponseMap, r round) bool {
+	e, ok := res[r.Key].(*mcp.ElicitResult)
+	return ok && e != nil && e.Action == "accept" && e.Content[r.Fields[0].Name] == true
+}
+
 // multiRound is the first protocol version on which a tool asks by
 // returning, and the client calls it again with the answer.
 const multiRound = "2026-07-28"
@@ -185,11 +192,13 @@ type dialogs struct {
 }
 
 // dialogOp is an operation this process shows: what the person was shown,
-// and the outcome once it ran.
+// and the outcome once it ran. Done carries the hint for a person who did
+// not see last.
 type dialogOp struct {
 	prepared daemon.OpPrepared
 	view     daemon.OpView
 	done     *opOut
+	last     round // the form that shows the outcome
 }
 
 func newDialogs(now func() time.Time) *dialogs {
@@ -311,7 +320,11 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 	}
 	if o.done != nil { // the round only showed the outcome
 		t.dialogs.release(st.Op)
-		return nil, *o.done, nil
+		out := *o.done
+		if seen(answers, o.last) {
+			out.Text = ""
+		}
+		return nil, out, nil
 	}
 	r, ok := askRound(o.view)
 	if !ok || expired {
@@ -334,9 +347,11 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 // run confirms the operation of o with ans and shows what only the person
 // may see of the outcome.
 func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogState, o dialogOp, ans answer) (*mcp.CallToolResult, opOut, error) {
-	c, err := confirmation(o.view, ans)
-	if err != nil {
-		return t.leave(o.prepared)
+	c, invalid := confirmation(o.view, ans)
+	if invalid != "" {
+		res, out, err := t.leave(o.prepared)
+		out.Text += fmt.Sprintf(" The user's answer was not a valid %s, so nothing was changed.", invalid)
+		return res, out, err
 	}
 	a, err := t.admin()
 	if err != nil {
@@ -348,7 +363,7 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 	}
 	if err != nil {
 		t.dialogs.release(st.Op)
-		return nil, opOut{}, toolErr(err)
+		return nil, opOut{}, opErr(err)
 	}
 	out, err := outcome(o.view, c, res)
 	if err != nil {
@@ -360,7 +375,8 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 		t.dialogs.release(st.Op)
 		return nil, out, nil
 	}
-	t.dialogs.set(st.Op, func(o *dialogOp) { o.done = &out })
+	out.Text = unseenHint(o.view.Kind, out.Link)
+	t.dialogs.set(st.Op, func(o *dialogOp) { o.done, o.last = &out, r })
 	st.Step, st.Exp = 2, t.dialogs.box.now().Add(shownFor).Unix()
 	return t.show(ctx, req, st, r)
 }

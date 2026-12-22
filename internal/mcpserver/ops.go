@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/textsafe"
 	"falar.dev/falar/protocol/xlink"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -87,7 +88,7 @@ func (t *tools) linkChange(ctx context.Context, req *mcp.CallToolRequest, in lin
 	}
 	p, err := t.c.PrepareOp(ctx, daemon.OpPrepare{Session: t.session().ID, Kind: act.kind, Params: params})
 	if err != nil {
-		return nil, opOut{}, toolErr(err)
+		return nil, opOut{}, opErr(err)
 	}
 	return t.withUnread(ctx)(t.confirmOp(ctx, req, toolLinkChange, p))
 }
@@ -168,20 +169,55 @@ func outcomeRound(v daemon.OpView, res daemon.OpResult, label string) (round, bo
 	return r, true
 }
 
-// confirmation is what the answer a to v's form tells the daemon. An invite
-// or a fingerprint of the wrong form stops here, since the daemon runs an
-// operation once, whatever comes of it.
-func confirmation(v daemon.OpView, a answer) (daemon.OpConfirm, error) {
-	c := daemon.OpConfirm{Digest: v.Digest, Dialog: true, Label: strings.TrimSpace(a.text("label1")), Files: a.yes("files1"), Wake: a.yes("wake1")}
+// unseenHint tells the agent how its user sees again what the form after an
+// invite or a redemption showed.
+func unseenHint(kind, label string) string {
+	what := "invite"
+	if kind == daemon.OpLinkRedeem {
+		what = "fingerprint"
+	}
+	return fmt.Sprintf("If the user did not see the %s, falar link show %q shows it in a terminal.", what, label)
+}
+
+// opErr is toolErr for an operation.
+func opErr(err error) error {
+	var e *daemonclient.Error
+	if errors.As(err, &e) && e.Text == daemon.TextStopped {
+		return errors.New("falar is paused by a security alarm, so nothing was changed; falar_status has the reason: " +
+			"tell the user, who can also see it with falar status in a terminal")
+	}
+	return toolErr(err)
+}
+
+// looksSecret reports whether label has the form of an invite or a
+// fingerprint, which someone may paste into the wrong field.
+func looksSecret(label string) bool {
+	_, invite := xlink.ParseInvite(label)
+	_, fingerprint := xlink.ParseFingerprint(label)
+	return invite == nil || errors.Is(invite, xlink.ErrInviteChecksum) || fingerprint == nil
+}
+
+// confirmation is what the answer a to v's form tells the daemon, or the
+// name of what has the wrong form. That stops here, since the daemon runs an
+// operation once, whatever comes of it, and an agent would read the label.
+func confirmation(v daemon.OpView, a answer) (c daemon.OpConfirm, invalid string) {
+	c = daemon.OpConfirm{Digest: v.Digest, Dialog: true, Label: strings.TrimSpace(a.text("label1")), Files: a.yes("files1"), Wake: a.yes("wake1")}
+	if c.Label != v.Proposed.Label && looksSecret(c.Label) {
+		return c, "label"
+	}
 	var err error
 	switch v.Kind {
 	case daemon.OpLinkRedeem:
 		c.Invite = a.text("invite1")
-		_, err = xlink.ParseInvite(c.Invite)
+		if _, err = xlink.ParseInvite(c.Invite); err != nil {
+			return c, "invite"
+		}
 	case daemon.OpLinkAccept:
-		c.Fingerprint, err = xlink.ParseFingerprint(a.text("fingerprint1"))
+		if c.Fingerprint, err = xlink.ParseFingerprint(a.text("fingerprint1")); err != nil {
+			return c, "fingerprint"
+		}
 	}
-	return c, err
+	return c, ""
 }
 
 // outcome is what the agent learns of the operation v shows once it ran.

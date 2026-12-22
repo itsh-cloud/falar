@@ -431,10 +431,13 @@ func TestAskBothGenerations(t *testing.T) {
 
 func TestInviteDialog(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
-		for _, last := range []*mcp.ElicitResult{accept(map[string]any{"copied2": true}), accept(nil), {Action: "decline"}, {Action: "cancel"}} {
+		for _, last := range []*mcp.ElicitResult{accept(map[string]any{"copied2": true}), accept(map[string]any{"copied2": false}), accept(nil), {Action: "decline"}, {Action: "cancel"}} {
 			h := newDialogHarness(t, version, daemon.OpLinkInvite).answer(accept(map[string]any{"label1": " to gamma ", "confirm1": true}), last)
 			out, res := h.change()
 			want := opOut{Status: "done", Link: "to gamma", State: "invited", ExpiresAt: "2026-12-21T10:10:00Z"}
+			if last.Content["copied2"] != true {
+				want.Text = `If the user did not see the invite, falar link show "to gamma" shows it in a terminal.`
+			}
 			if res.IsError || out != want {
 				t.Fatalf("out %+v, want %+v", out, want)
 			}
@@ -681,12 +684,73 @@ func TestMistypedAnswerLeavesItWaiting(t *testing.T) {
 		} {
 			for _, c := range []map[string]any{content, {"confirm1": true}} {
 				h := newDialogHarness(t, version, kind).answer(accept(c))
-				if out, res := h.change(); res.IsError || out != pendingWithCode || len(h.admin.confirms) != 0 || len(h.f.declines) != 0 {
+				if out, res := h.change(); res.IsError || out != invalidAnswer(map[string]string{daemon.OpLinkRedeem: "invite", daemon.OpLinkAccept: "fingerprint"}[kind]) || len(h.admin.confirms) != 0 || len(h.f.declines) != 0 {
 					t.Errorf("%s: %+v", kind, out)
 				}
 			}
 		}
 	})
+}
+
+func TestOutcomeFormNotShown(t *testing.T) {
+	for kind, want := range map[string]string{
+		daemon.OpLinkInvite: `If the user did not see the invite, falar link show "to beta" shows it in a terminal.`,
+		daemon.OpLinkRedeem: `If the user did not see the fingerprint, falar link show "to beta" shows it in a terminal.`,
+	} {
+		h := newDialogHarness(t, oldRound, kind).answer(yes(kind))
+		h.answers = append(h.answers, func() (*mcp.ElicitResult, error) { return nil, errors.New("closed") })
+		if out, res := h.change(); res.IsError || out.Status != opDone || out.Text != want {
+			t.Errorf("%s: %+v", kind, out)
+		}
+	}
+}
+
+func TestSecretInTheLabelField(t *testing.T) {
+	eachGeneration(t, func(t *testing.T, version string) {
+		typo := []byte(testInvite)
+		typo[0] = '1'
+		for _, kind := range []string{daemon.OpLinkInvite, daemon.OpLinkRedeem} {
+			for _, label := range []string{testInvite, string(typo), testPrint, strings.ToLower(strings.ReplaceAll(testPrint, "-", " "))} {
+				a := yes(kind)
+				a.Content["label1"] = label
+				h := newDialogHarness(t, version, kind).answer(a)
+				out, res := h.change()
+				if want := invalidAnswer("label"); res.IsError || out != want || len(h.admin.confirms) != 0 {
+					t.Errorf("%s, label %q: %+v", kind, label, out)
+				}
+			}
+		}
+		// A proposal the user left as it is holds no secret of theirs.
+		h := newDialogHarness(t, version, daemon.OpLinkInvite)
+		h.admin.view.Proposed.Label = "backend api helper 2026"
+		h.answer(yes(daemon.OpLinkInvite), accept(nil))
+		if out, _ := h.change(); out.Status != opDone {
+			t.Errorf("the proposed label: %+v", out)
+		}
+	})
+}
+
+func TestStopAtAConfirmation(t *testing.T) {
+	const want = "falar is paused by a security alarm, so nothing was changed; falar_status has the reason: tell the user, who can also see it with falar status in a terminal"
+	stopped := &daemonclient.Error{Status: http.StatusConflict, Text: daemon.TextStopped}
+	eachGeneration(t, func(t *testing.T, version string) {
+		h := newDialogHarness(t, version, daemon.OpLinkInvite).answer(yes(daemon.OpLinkInvite))
+		h.admin.confirmErr, h.admin.viewErrAfterConfirm = stopped, stopped
+		if _, res := h.change(); !res.IsError || toolText(res) != want {
+			t.Errorf("a stop at the confirmation: %+v", res.Content)
+		}
+		h.f.prepareErr = stopped
+		if _, res := h.change(); !res.IsError || toolText(res) != want {
+			t.Errorf("a stop at the prepare: %+v", res.Content)
+		}
+	})
+}
+
+// invalidAnswer is the result after an answer of the wrong form.
+func invalidAnswer(what string) opOut {
+	out := pendingWithCode
+	out.Text += " The user's answer was not a valid " + what + ", so nothing was changed."
+	return out
 }
 
 // manual starts a dialog and leaves its answer to the test.
