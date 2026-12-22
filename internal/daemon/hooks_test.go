@@ -559,7 +559,7 @@ func TestReadInStop(t *testing.T) {
 		t.Fatalf("unread in a stop: %+v %v", res, err)
 	}
 	res, err := a.d.wait(context.Background(), WaitReq{Session: h.falar, Seconds: 5})
-	if err != nil || len(res.Messages) != 0 || res.Unread != 0 || !waited.Load() {
+	if err != nil || len(res.Messages) != 0 || res.Unread != 0 || waited.Load() {
 		t.Fatalf("wait in a stop: %+v %v, waited its time %v", res, err, waited.Load())
 	}
 	if n := a.unread(h.falar); n != 1 {
