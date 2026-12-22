@@ -444,13 +444,17 @@ func TestAnswerField(t *testing.T) {
 		p := viewOf(t, kind).form(t)
 		f := formOf(t, p)
 		a := f.Properties["answer1"]
+		hint := "All details: falar confirm L-K7Q2 in a terminal"
+		if kind == daemon.OpDeviceApprove { // there the command starts the approval
+			hint = "Or in a terminal: falar confirm L-K7Q2"
+		}
 		var words []string
 		for _, c := range a.OneOf {
 			words = append(words, c.Const)
 		}
 		if a.Type != "string" || a.Default != nil || !slices.Equal(words, []string{"no", "yes", "stop"}) || !slices.Equal(f.Required, []string{"answer1"}) ||
 			a.OneOf[0].Title != "No" || !strings.HasPrefix(a.OneOf[1].Title, "Yes, ") && kind != daemon.OpWithdraw || a.OneOf[2].Title != "No, and stop asking" ||
-			a.Description != "All details: falar confirm L-K7Q2 in a terminal" {
+			a.Description != hint {
 			t.Errorf("%s: %+v, required %v", kind, a, f.Required)
 		}
 	}
