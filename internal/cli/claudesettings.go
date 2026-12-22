@@ -232,7 +232,7 @@ func removeRules(o setupOpts, r ruleOffer) {
 		o.printf("%s\n", o.Styles.ok(r.removed))
 	}
 	if len(others) > 0 {
-		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: left %s in permissions.deny in %s, for a runtime directory other than this one. If falar setup added it, take it out by hand.",
+		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: left %s in permissions.deny in %s, for a runtime directory other than this one. Take out by hand whatever falar setup added.",
 			quotedRules(others), escape(o.Settings))))
 	}
 }
