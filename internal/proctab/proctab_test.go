@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -68,9 +69,38 @@ func TestExecutable(t *testing.T) {
 	}
 }
 
+// TestReadInstalledHarness: a harness started by the path of its version
+// goes by its install's name, and any other program by its own.
+func TestReadInstalledHarness(t *testing.T) {
+	exe, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{"claude": api.HarnessClaudeCode, "other": ""} {
+		path := filepath.Join(t.TempDir(), dir, "versions", "2.1.353")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, exe, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(path, "-test.run=^TestWaitHelper$")
+		cmd.Env = append(os.Environ(), waitHelperEnv+"=1")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		p, err := proctab.Read(cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if err != nil || proctab.HarnessName(p.Name) != want || want == "" && p.Name != "2.1.353" {
+			t.Errorf("%s: %+v, %v", dir, p, err)
+		}
+	}
+}
+
 func TestWaitHelper(t *testing.T) {
 	if os.Getenv(waitHelperEnv) != "1" {
-		t.Skip("run by TestExecutable")
+		t.Skip("run by the tests of other processes")
 	}
 	time.Sleep(time.Minute)
 }
