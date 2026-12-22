@@ -54,8 +54,8 @@ type tools struct {
 	// admin connects to the admin socket; without it there are no dialogs.
 	admin   func() (opsAdmin, error)
 	dialogs *dialogs
-	// withdrawDialog shows a withdrawal in a dialog. It stays off until its
-	// texts are approved.
+	// withdrawDialog shows a withdrawal in a dialog. It is off until the
+	// dialog has its final texts.
 	withdrawDialog bool
 	// harnessFacts replaces what harnessSurface reads; tests set it.
 	harnessFacts func() surface

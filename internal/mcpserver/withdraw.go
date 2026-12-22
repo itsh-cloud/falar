@@ -22,7 +22,7 @@ func (t *tools) withdraw(ctx context.Context, req *mcp.CallToolRequest, _ withdr
 	return t.prepareOrResume(ctx, req, toolWithdraw, daemon.OpWithdraw, daemon.OpParams{})
 }
 
-// placeholder until the dialog texts are approved
+// Placeholders: the dialog is off until it has its final texts.
 const (
 	placeholderWithdrawText         = "PLACEHOLDER: statement and effects"
 	placeholderWithdrawName         = "PLACEHOLDER: name"
