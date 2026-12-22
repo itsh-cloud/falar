@@ -44,7 +44,7 @@ Give more of the ID.
 
 ## Confirmations
 
-The commands that change who can reach your sessions ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve` and `revoke`, `falar withdraw` and `falar sessions end`. Every yes or no question defaults to no.
+The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve` and `revoke`, `falar withdraw` and `falar sessions end`. Every yes or no question defaults to no.
 
 All of them refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
 
@@ -54,7 +54,7 @@ falar: only your user confirms this, in a terminal of their own; do not try anot
 
 Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
 
-Before a link is active, only the side that redeemed the invite sees its fingerprint: `falar link redeem` and `falar link show` write it to the controlling terminal, never to standard output. `falar link accept` asks for it, and takes it with dashes, spaces and case ignored.
+Before a link is active, only the side that redeemed the invite sees its fingerprint: `falar link redeem` and `falar link show` write it to the controlling terminal, never to standard output. `falar link accept` asks for it, and takes it with dashes, spaces and case ignored, and with `I` and `L` read as `1` and `O` as `0`.
 
 ## Exit codes
 
