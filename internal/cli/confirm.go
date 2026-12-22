@@ -243,8 +243,13 @@ func (c *CLI) askOp(ctx context.Context, t terminal, a adminAPI, v daemon.OpView
 		}
 		question = acceptQuestion
 	case daemon.OpLinkScope:
-		r.Files, r.Wake, err = askScope(ctx, t)
-		question = scopeQuestion(label, "files "+onOff(r.Files), "wake "+onOff(r.Wake))
+		files, wake, ok := v.ScopeLines()
+		if !ok {
+			return r, errors.New("the falar daemon did not say what the change does, so nothing was changed")
+		}
+		t.Printf("%s\n%s\n", files, wake)
+		r.Files, r.Wake = *v.Proposed.Files, *v.Proposed.Wake
+		question = fmt.Sprintf("Change link %s?", quote(label))
 	case daemon.OpLinkRevoke:
 		var links []daemon.LinkInfo
 		links, err = a.Links(ctx, daemon.LinksReq{})

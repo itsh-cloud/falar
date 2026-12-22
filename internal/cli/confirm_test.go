@@ -26,9 +26,12 @@ func opHarness(t *testing.T, kind string) *harness {
 		v.Chosen = []daemon.OpFact{{Label: "Label your agent proposed", Value: "to beta"}}
 		v.Proposed = daemon.OpParams{Label: "to beta", Files: new(true)}
 	default:
-		v.HolderName, v.HolderDir = v.SessionName, v.SessionDir
 		v.Facts = []daemon.OpFact{{Label: "Link", Value: "acme"}}
-		v.Proposed = daemon.OpParams{Link: "acme", Files: new(true)}
+		if kind == daemon.OpLinkScope {
+			v.Facts = append(v.Facts, daemon.OpFact{Label: daemon.FactFilesNow, Value: "yes"}, daemon.OpFact{Label: daemon.FactWakeNow, Value: "off"})
+		}
+		v.HolderName, v.HolderDir = v.SessionName, v.SessionDir
+		v.Proposed = daemon.OpParams{Link: "acme", Files: new(true), Wake: new(true)}
 	}
 	h.admin.ops = []daemon.OpView{v}
 	return h
@@ -105,9 +108,10 @@ func TestConfirmLinkRedeemAcceptScopeRevoke(t *testing.T) {
 				"or were told the invite was already used, do not accept: someone else redeemed it.\n" +
 				"Type the fingerprint they read out: " + askFiles + askWake + "Accept the link? [y/N] ",
 			daemon.OpConfirm{Digest: "d1", Fingerprint: linkFP, Files: true}, link, "Link \"acme\" (01234567) is active; files in no, wake on.\n"},
-		{daemon.OpLinkScope, []string{"", "y"},
-			opHead("Change a link's scope", heldLine, linkLine) + askFiles + askWake + "Change link \"acme\": files off, wake on? [y/N] ",
-			daemon.OpConfirm{Digest: "d1", Wake: true}, link, "Link \"acme\" (01234567) is active; files in no, wake on.\n"},
+		{daemon.OpLinkScope, nil,
+			opHead("Change a link's scope", heldLine, linkLine, "Files in now: yes\n", "Wake now: off\n") +
+				"Files from the other side: on, stays on\nMessages wake the session: off, will be on\nChange link \"acme\"? [y/N] ",
+			daemon.OpConfirm{Digest: "d1", Files: true, Wake: true}, link, "Link \"acme\" (01234567) is active; files in no, wake on.\n"},
 		{daemon.OpLinkRevoke, nil,
 			opHead("End a link", heldLine, linkLine) + "This link has 3 unread messages; ending it deletes them.\n" +
 				"End link \"acme\"? The other side will see that it ended. [y/N] ",
@@ -183,6 +187,13 @@ func TestConfirmErrors(t *testing.T) {
 	if code, out := h.run(nil, "confirm", "L-K7Q2"); code != 1 || h.term.lines != 0 || !strings.Contains(out, `cannot confirm an operation of the kind "link_relabel"`) ||
 		len(h.admin.confirms)+len(h.admin.declines) != 0 {
 		t.Errorf("an unknown kind: exit %d:\n%s", code, out)
+	}
+	h = opHarness(t, daemon.OpLinkScope)
+	h.admin.ops[0].Proposed.Wake = nil
+	h.term.answer("y")
+	if code, out := h.run(nil, "confirm", "L-K7Q2"); code != 1 || h.term.lines != 0 || !strings.Contains(out, "did not say what the change does") ||
+		len(h.admin.confirms)+len(h.admin.declines) != 0 {
+		t.Errorf("a scope change without its values: exit %d:\n%s", code, out)
 	}
 	h = opHarness(t, daemon.OpLinkRevoke)
 	h.admin.confirmErr = &daemonclient.Error{Status: http.StatusConflict, Text: "the facts of this operation changed"}
