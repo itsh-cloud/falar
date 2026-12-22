@@ -654,10 +654,13 @@ type Session struct {
 	HarnessStart int64
 	MCPPID       int
 	MCPStart     int64
+	// UserEnded marks an ended session that the user ended while its
+	// harness ran.
+	UserEnded bool
 }
 
 const sessionCols = "id, harness_pid, harness, workdir, name, status, last_active, ended_at, " +
-	"harness_session_id, hook_seen_at, codex_home, permission_mode, dir, harness_start, mcp_pid, mcp_start"
+	"harness_session_id, hook_seen_at, codex_home, permission_mode, dir, harness_start, mcp_pid, mcp_start, user_ended"
 
 func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var se Session
@@ -665,7 +668,7 @@ func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var ended, hookSeen sql.NullInt64
 	if err := row.Scan(&se.ID, &se.HarnessPID, &se.Harness, &se.Workdir, &se.Name, &se.Status, &last, &ended,
 		&se.HarnessSessionID, &hookSeen, &se.CodexHome, &se.PermissionMode, &se.Dir,
-		&se.HarnessStart, &se.MCPPID, &se.MCPStart); err != nil {
+		&se.HarnessStart, &se.MCPPID, &se.MCPStart, &se.UserEnded); err != nil {
 		return Session{}, err
 	}
 	se.LastActive = fromUnix(last)
@@ -680,16 +683,17 @@ func nullTime(t time.Time) sql.NullInt64 {
 
 // UpsertSession creates or replaces the session with se.ID.
 func (s *Store) UpsertSession(se Session) error {
-	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET harness_pid = excluded.harness_pid, harness = excluded.harness,
 		workdir = excluded.workdir, name = excluded.name, status = excluded.status,
 		last_active = excluded.last_active, ended_at = excluded.ended_at,
 		harness_session_id = excluded.harness_session_id, hook_seen_at = excluded.hook_seen_at,
 		codex_home = excluded.codex_home, permission_mode = excluded.permission_mode, dir = excluded.dir,
-		harness_start = excluded.harness_start, mcp_pid = excluded.mcp_pid, mcp_start = excluded.mcp_start`,
+		harness_start = excluded.harness_start, mcp_pid = excluded.mcp_pid, mcp_start = excluded.mcp_start,
+		user_ended = excluded.user_ended`,
 		se.ID, se.HarnessPID, se.Harness, se.Workdir, se.Name, se.Status, unix(se.LastActive), nullTime(se.EndedAt),
 		se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode, se.Dir,
-		se.HarnessStart, se.MCPPID, se.MCPStart)
+		se.HarnessStart, se.MCPPID, se.MCPStart, se.UserEnded)
 }
 
 func (s *Store) oneSession(where string, args ...any) (Session, bool, error) {
@@ -723,6 +727,13 @@ func (s *Store) LiveSessionByHarnessID(harness, id string) (Session, bool, error
 // session ID id that ended last.
 func (s *Store) EndedSessionByHarnessID(harness, id string) (Session, bool, error) {
 	return s.oneSession("harness = ? AND harness_session_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id LIMIT 1", harness, id)
+}
+
+// UserEndedSession reports whether the user ended a session of the harness
+// process pid that started at start.
+func (s *Store) UserEndedSession(pid int, start int64) (bool, error) {
+	_, ok, err := s.oneSession("harness_pid = ? AND harness_start = ? AND user_ended = 1 LIMIT 1", pid, start)
+	return ok, err
 }
 
 // ListSessions returns the live sessions ordered by ID.

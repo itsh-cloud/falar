@@ -99,13 +99,16 @@ func newSessionID() (string, error) {
 }
 
 // session returns the session with id, live or ended, or errUnknownSession.
+// One the user ended is errUserEnded.
 func (d *daemon) session(id string) (store.Session, error) {
 	s, ok, err := d.store.Session(id)
-	if err != nil {
+	switch {
+	case err != nil:
 		return store.Session{}, err
-	}
-	if !ok {
+	case !ok:
 		return store.Session{}, errUnknownSession
+	case s.UserEnded:
+		return store.Session{}, errUserEnded
 	}
 	return s, nil
 }
@@ -178,6 +181,9 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 			fillDir(&s, r.Workdir)
 			return s, !wasActive, d.store.UpsertSession(s)
 		}
+		if err = d.checkUserEnded(harness, hid, pid, start); err != nil {
+			return s, false, err
+		}
 		if hid != "" {
 			if s, ok, err = d.reclaim(harness, hid, pid, start, r.Workdir); err != nil {
 				return s, false, err
@@ -205,6 +211,27 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 		d.push(ctx, s)
 	}
 	return LocalSession{ID: s.ID, Name: s.Name}, nil
+}
+
+// checkUserEnded returns errUserEnded when the user ended the last session
+// of the Codex thread hid, or a session of any other harness process pid
+// that started at start: neither a hook nor a register brings that one
+// back. Codex threads share one process, so only the thread tells them
+// apart. The caller holds sessMu.
+func (d *daemon) checkUserEnded(harness, hid string, pid int, start int64) error {
+	var ended bool
+	var err error
+	if harness == api.HarnessCodex && hid != "" {
+		var s store.Session
+		s, _, err = d.store.EndedSessionByHarnessID(harness, hid)
+		ended = s.UserEnded
+	} else {
+		ended, err = d.store.UserEndedSession(pid, start)
+	}
+	if err == nil && ended {
+		err = errUserEnded
+	}
+	return err
 }
 
 // sessionByProc returns the live session of the process pid that started
@@ -362,7 +389,7 @@ func (d *daemon) reclaim(harness, hid string, pid int, start int64, workdir stri
 		}
 	}
 	s.HarnessPID, s.HarnessStart, s.PermissionMode, s.HookSeenAt = pid, start, modeUnknown, time.Time{}
-	s.EndedAt, s.Status, s.LastActive = time.Time{}, api.StatusActive, d.nowSecond()
+	s.EndedAt, s.UserEnded, s.Status, s.LastActive = time.Time{}, false, api.StatusActive, d.nowSecond()
 	fillDir(&s, workdir)
 	// A revival in another directory is a session of that directory, so a
 	// name linked to the old one is numbered.
@@ -535,6 +562,11 @@ func (d *daemon) recordHook(e HookEvent) (s store.Session, push bool, err error)
 	pid, start := e.HarnessPID, e.HarnessStart
 	if codex {
 		pid, start = 0, 0
+	}
+	if !ok {
+		if err := d.checkUserEnded(e.Harness, e.HarnessSessionID, pid, start); err != nil {
+			return s, false, err
+		}
 	}
 	switch {
 	case ok:
@@ -775,12 +807,18 @@ func (d *daemon) checkSessions(ctx context.Context) {
 	}
 }
 
-// endSession ends a live session while its harness runs, as checkSessions
-// does once the harness is gone.
+// endSession ends a live session for the user while its harness runs, and
+// marks it so that the harness gets none until it is restarted.
 func (d *daemon) endSession(ctx context.Context, id string) (LocalSession, error) {
 	d.sessMu.Lock()
 	s, err := d.liveSession(id)
 	if err == nil {
+		s.UserEnded = true
+		if s.HarnessStart == 0 && s.HarnessPID != 0 {
+			if p, err := d.cfg.procs(s.HarnessPID); err == nil {
+				s.HarnessStart = p.Start
+			}
+		}
 		err = d.endStored(&s)
 	}
 	d.sessMu.Unlock()

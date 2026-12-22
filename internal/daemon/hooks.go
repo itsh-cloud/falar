@@ -154,7 +154,7 @@ type hookRows struct {
 
 func (d *daemon) answerHook(e HookEvent, claim *atomic.Int32) (HookAnswer, error) {
 	s, err := d.hookSession(context.Background(), e)
-	if errors.Is(err, errUnknownSession) {
+	if errors.Is(err, errUnknownSession) || errors.Is(err, errUserEnded) {
 		return HookAnswer{}, nil
 	}
 	if err != nil {

@@ -251,9 +251,83 @@ func TestEndSession(t *testing.T) {
 	if s := n.stored(ls.ID); s.EndedAt.IsZero() || s.Status != api.StatusOffline || len(n.d.status().Sessions) != 0 {
 		t.Fatalf("after the end: %+v, status %+v", s, n.d.status().Sessions)
 	}
-	if code, msg := call(t, admin, http.MethodPost, path, nil, nil); code != http.StatusNotFound || msg != "unknown session" {
+	if code, msg := call(t, admin, http.MethodPost, path, nil, nil); code != http.StatusGone || msg != errUserEnded.Error() {
 		t.Fatalf("ended twice: %d %s", code, msg)
 	}
+}
+
+// TestUserEndLasts: the harness still runs after the user ended its
+// session, and neither its hooks nor its falar mcp get a session again.
+func TestUserEndLasts(t *testing.T) {
+	const pid, start = 7100, 40
+	claude := func(pid int, start int64, event, source string) HookEvent {
+		return HookEvent{Event: event, Source: source, Harness: api.HarnessClaudeCode, HarnessPID: pid, HarnessStart: start,
+			HarnessSessionID: "c1", PermissionMode: "default"}
+	}
+	for _, tc := range []struct {
+		name            string
+		first           Register
+		hooks           []HookEvent
+		again, restarts Register
+		revived         bool // restarts gets the ended session back
+	}{
+		{"claude code", Register{Harness: api.HarnessClaudeCode, HarnessPID: pid, HarnessStart: start, HarnessSessionID: "c1", MCPPID: 1, MCPStart: 1},
+			[]HookEvent{claude(pid, start, HookUserPromptSubmit, ""), claude(pid, start, HookPostToolUse, ""), claude(pid, start, HookSessionStart, "clear"),
+				claude(pid, start, HookSessionStart, "resume")},
+			Register{Harness: api.HarnessClaudeCode, HarnessPID: pid, HarnessStart: start, HarnessSessionID: "c1", MCPPID: 2, MCPStart: 2},
+			Register{Harness: api.HarnessClaudeCode, HarnessPID: pid, HarnessStart: start + 1, HarnessSessionID: "c1", MCPPID: 3, MCPStart: 3}, true},
+		{"codex", Register{Harness: api.HarnessCodex, HarnessPID: pid, HarnessStart: start, HarnessSessionID: thread1, MCPPID: 1, MCPStart: 1},
+			[]HookEvent{codexEvent(HookPostToolUse, thread1), codexEvent(HookUserPromptSubmit, thread1), codexEvent(HookSessionStart, thread1)},
+			Register{Harness: api.HarnessCodex, HarnessPID: pid, HarnessStart: start, HarnessSessionID: thread1, MCPPID: 2, MCPStart: 2},
+			Register{Harness: api.HarnessCodex, HarnessPID: pid, HarnessStart: start, HarnessSessionID: thread2, MCPPID: 3, MCPStart: 3}, false},
+		{"other", Register{Harness: "other", HarnessPID: pid, HarnessStart: start, MCPPID: 1, MCPStart: 1}, nil,
+			Register{Harness: "other", HarnessPID: pid, HarnessStart: start, MCPPID: 2, MCPStart: 2},
+			Register{Harness: "other", HarnessPID: pid, HarnessStart: start + 1, MCPPID: 3, MCPStart: 3}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newNet(t, "alpha").nodes[0]
+			ls := n.mustRegister(tc.first)
+			if _, err := n.d.endSession(bg, ls.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range tc.hooks {
+				if a := n.answer(e); a != (HookAnswer{}) {
+					t.Fatalf("hook %s answered %+v", e.Event, a)
+				}
+			}
+			if _, err := n.d.register(bg, tc.again); !errors.Is(err, errUserEnded) {
+				t.Fatalf("register of the same agent: %v", err)
+			}
+			if live := n.d.status().Sessions; len(live) != 0 {
+				t.Fatalf("live again: %+v", live)
+			}
+			_, read := n.d.read(bg, ReadReq{Session: ls.ID})
+			_, wait := n.d.wait(bg, WaitReq{Session: ls.ID, Seconds: 1})
+			_, sent := n.d.send(bg, SendReq{FromSession: ls.ID, To: ls.ID, Text: "x"})
+			for call, err := range map[string]error{"read": read, "wait": wait, "send": sent} {
+				if !errors.Is(err, errUserEnded) {
+					t.Errorf("%s: %v", call, err)
+				}
+			}
+			if got := n.mustRegister(tc.restarts); (got.ID == ls.ID) != tc.revived || !n.stored(got.ID).EndedAt.IsZero() || n.stored(got.ID).UserEnded {
+				t.Fatalf("after a restart: %+v, ended %s", n.stored(got.ID), ls.ID)
+			}
+		})
+	}
+}
+
+// A session stored before start times were kept takes its process's at the
+// end, so that a later process with the PID is not refused.
+func TestUserEndKeepsStart(t *testing.T) {
+	n := newNetWith(t, withProcs(proctab.Proc{PID: 77, Start: 200}), "alpha").nodes[0]
+	ls := n.mustRegister(Register{HarnessPID: 77, Harness: "other"})
+	if _, err := n.d.endSession(bg, ls.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.d.register(bg, Register{HarnessPID: 77, HarnessStart: 200, Harness: "other"}); !errors.Is(err, errUserEnded) {
+		t.Fatalf("the same process: %v", err)
+	}
+	n.mustRegister(Register{HarnessPID: 77, HarnessStart: 201, Harness: "other"})
 }
 
 // TestStatusDirsOnRequest: an earlier falar mcp refuses fields it does not
