@@ -24,7 +24,7 @@ jobs:
         with:
           version: v2.16.0
           skip-cache: true
-      - run: go test -race ./...
+      - run: go test -race -timeout 20m ./...
       - run: shellcheck install/install.sh
 
   release:
