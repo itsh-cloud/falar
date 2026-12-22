@@ -25,9 +25,9 @@ type linkChangeIn struct {
 }
 
 // opOut is the outcome of a prepared operation: pending with the code the
-// user confirms it by, done, declined, aborted or over. It never holds what only the
-// user may see, nor the ID of an invited link, which is enough to spoil
-// the invite.
+// user confirms it by, done, declined, aborted or over. It never holds what
+// only the user may see, nor the ID of an invited link, which is enough to
+// spoil the invite.
 type opOut struct {
 	Status     string `json:"status"`
 	Code       string `json:"code,omitempty"`
@@ -261,12 +261,6 @@ func outcomeRound(v daemon.OpView, res daemon.OpResult) (round, bool) {
 			Description: "falar link show shows it again in a terminal"}}}, true
 }
 
-// unseenHint tells the agent how its user sees the fingerprint of a
-// redemption again.
-func unseenHint(label string) string {
-	return fmt.Sprintf("If the user did not see the fingerprint, falar link show %q shows it in a terminal.", label)
-}
-
 // opErr is toolErr for an operation.
 func opErr(err error) error {
 	var e *daemonclient.Error
@@ -335,7 +329,10 @@ func outcome(v daemon.OpView, c daemon.OpConfirm, res daemon.OpResult) (opOut, e
 		return opOut{}, errors.New("the falar daemon did not say what became of the operation; falar_links shows the links")
 	default:
 		out.Link, out.State = res.Link.Label, res.Link.State
-		if v.Kind == daemon.OpLinkScope {
+		switch v.Kind {
+		case daemon.OpLinkRedeem:
+			out.Text = fmt.Sprintf("If the user did not see the fingerprint, falar link show %q shows it in a terminal.", out.Link)
+		case daemon.OpLinkScope:
 			out.FilesIn, out.Wake = &res.Link.FilesIn, &res.Link.Wake
 		}
 	}
