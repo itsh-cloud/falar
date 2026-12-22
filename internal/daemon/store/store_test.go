@@ -376,7 +376,7 @@ func TestMigrationSessionStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := len(migrations) - 1
+	const old = 5
 	qs := append(slices.Clone(migrations[:old]), fmt.Sprintf("PRAGMA user_version = %d", old),
 		fmt.Sprintf(`INSERT INTO sessions (id, harness_pid, harness, workdir, name, status, last_active)
 		VALUES ('sa', 7, 'claude-code', 'w', 'm/w', 'active', %d)`, unix(t0)))

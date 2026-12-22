@@ -70,6 +70,11 @@ func TestSame(t *testing.T) {
 	if !proctab.Same(read, 7, 100) || !proctab.Same(read, 7, 0) || proctab.Same(read, 7, 101) {
 		t.Fatal("Same compares start times only when one is known")
 	}
+	gone := func(int) (proctab.Proc, error) { return proctab.Proc{}, proctab.ErrGone }
+	unreadable := func(int) (proctab.Proc, error) { return proctab.Proc{}, errors.New("too many open files") }
+	if proctab.Same(gone, 7, 100) || !proctab.Same(unreadable, 7, 100) {
+		t.Fatal("only a missing process has ended, not one that cannot be read")
+	}
 }
 
 func TestHarnessName(t *testing.T) {

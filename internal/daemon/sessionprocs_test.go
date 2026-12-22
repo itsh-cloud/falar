@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -142,6 +143,23 @@ func TestSessionEndsWhenStartDiffers(t *testing.T) {
 	n.d.checkSessions(bg)
 	if s := n.stored(same.ID); !s.EndedAt.IsZero() {
 		t.Fatalf("a session with the right start time ended: %+v", s)
+	}
+}
+
+// A session that ended on a failed read would drop out of the refusal
+// while its harness still runs.
+func TestUnreadableHarnessStaysLive(t *testing.T) {
+	n := newNetWith(t, func(c *config) {
+		c.procs = func(int) (proctab.Proc, error) { return proctab.Proc{}, errors.New("too many open files") }
+	}, "alpha").nodes[0]
+	ls := n.mustRegister(Register{HarnessPID: 77, HarnessStart: 200, Harness: "other"})
+	n.d.checkSessions(bg)
+	if s := n.stored(ls.ID); !s.EndedAt.IsZero() {
+		t.Fatalf("a session whose harness cannot be read ended: %+v", s)
+	}
+	procs, err := n.d.sessionProcs()
+	if err != nil || len(procs) == 0 || procs[0].PID != 77 {
+		t.Fatalf("processes of the live sessions: %+v %v, want the harness", procs, err)
 	}
 }
 

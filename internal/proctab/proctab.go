@@ -3,6 +3,7 @@
 package proctab
 
 import (
+	"errors"
 	"os"
 	"strings"
 
@@ -44,11 +45,14 @@ func Ancestors(read func(int) (Proc, error), pid, limit int) []Proc {
 // and matches any.
 func (p Proc) StartedAt(start int64) bool { return start == 0 || p.Start == start }
 
-// Same reports whether process pid exists and is the one that started at
-// start, as StartedAt tells it.
+// Same reports whether process pid may still be the one that started at
+// start: only ErrGone or another start time proves that it ended.
 func Same(read func(int) (Proc, error), pid int, start int64) bool {
 	p, err := read(pid)
-	return err == nil && p.StartedAt(start)
+	if err != nil {
+		return !errors.Is(err, ErrGone)
+	}
+	return p.StartedAt(start)
 }
 
 // HarnessName is the harness a process of this name is, or "" for none
