@@ -44,9 +44,9 @@ Give more of the ID.
 
 ## Confirmations
 
-The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve` and `revoke`, `falar withdraw` and `falar sessions end`. Every yes or no question defaults to no.
+The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve` and `revoke`, `falar withdraw`, `falar sessions end` and `falar confirm`. Every yes or no question defaults to no.
 
-All of them refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
+All of them, and `falar sessions allow-asking`, refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
 
 ```
 falar: only your user confirms this, in a terminal of their own; do not try another way
@@ -58,7 +58,23 @@ Run the command in another terminal then. When several terminals are refused, a 
 
 After `falar sessions end` the session's agent can no longer use falar: Claude Code and other programs until they are restarted, Codex in that conversation. As long as the agent's program runs, its shell stays refused.
 
-Before a link is active, only the side that redeemed the invite sees its fingerprint: `falar link redeem` and `falar link show` write it to the controlling terminal, never to standard output. `falar link accept` asks for it, and takes it with dashes, spaces and case ignored, and with `I` and `L` read as `1` and `O` as `0`.
+Before a link is active, only the side that redeemed the invite sees its fingerprint: `falar link redeem` and `falar link show` write it to the controlling terminal, never to standard output. `falar link accept` asks for it, and takes it with dashes, spaces and case ignored, and with `I` and `L` read as `1` and `O` as `0`. An invite nobody has redeemed yet is shown the same way, by `falar link invite` and again by `falar link show`.
+
+### Operations an agent prepared
+
+An agent can prepare a link invite, redemption, acceptance, scope change or revocation. Nothing happens until you confirm it with the code the agent passes on:
+
+```
+falar confirm L-K7Q2
+```
+
+The command shows what the operation does, the directory and harness of the session that prepared it, and when. Names and labels an agent chose come after that, in quotes and marked as such. It then asks what the matching `falar link` command asks; Enter at the label takes the proposed one. Input typed before a question is dropped.
+
+- A code is a letter, a dash and 4 letters or digits, in either case. An operation waits for 10 minutes and runs at most once.
+- A no ends the operation, and the session cannot prepare another of its kind for 15 minutes. Interrupting the command leaves it waiting.
+- When the session, its directory or the link changed since, the operation is dropped and has to be prepared again.
+- `falar confirm` without a code lists the operations that wait. It writes everything to the controlling terminal, nothing to standard output, and has no `--json`.
+- `falar sessions allow-asking SESSION` lets a session prepare operations again after you told it to stop asking.
 
 ## Exit codes
 

@@ -61,6 +61,12 @@ type adminAPI interface {
 	Withdraw(context.Context, api.Withdraw) (api.Withdrawn, error)
 	TerminalCheck(context.Context) error
 	EndSession(context.Context, string) (daemon.LocalSession, error)
+	Ops(context.Context) ([]daemon.OpView, error)
+	OpView(context.Context, string) (daemon.OpView, error)
+	ConfirmOp(context.Context, string, daemon.OpConfirm) (daemon.OpResult, error)
+	DeclineOp(context.Context, string, daemon.OpDecline) error
+	LinkInviteAgain(context.Context, string) (daemon.LinkInvite, error)
+	AllowAsking(context.Context, string) error
 }
 
 // daemonAPI is the part of the daemon socket the CLI uses.

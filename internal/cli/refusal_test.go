@@ -22,6 +22,9 @@ func terminalCommands(t *testing.T) map[string]*harness {
 		"link accept acme":                     linkHarness(t),
 		"link scope acme --wake on":            linkHarness(t),
 		"link revoke acme":                     linkHarness(t),
+		"sessions allow-asking dev/proj":       linkHarness(t),
+		"confirm L-K7Q2":                       opHarness(t, daemon.OpLinkInvite),
+		"confirm":                              opHarness(t, daemon.OpLinkInvite),
 		"withdraw":                             withdrawing,
 		"devices approve " + waitingA.String(): devicesHarness(t),
 		"devices revoke desk":                  devicesHarness(t),
@@ -32,7 +35,8 @@ func terminalCommands(t *testing.T) map[string]*harness {
 func untouched(t *testing.T, cmd string, h *harness) {
 	t.Helper()
 	a := h.admin
-	if len(a.linkReqs)+len(a.withdrawals)+len(a.approved)+len(a.confirmed)+len(a.revoked)+len(a.ended)+a.accountReads != 0 {
+	if len(a.linkReqs)+len(a.withdrawals)+len(a.approved)+len(a.confirmed)+len(a.revoked)+len(a.ended)+a.accountReads+
+		a.opReads+len(a.confirms)+len(a.declines)+len(a.asking) != 0 {
 		t.Errorf("%s: requests reached the daemon: %+v", cmd, a)
 	}
 	if h.term.lines+h.term.secrets != 0 || h.term.output() != "" {
@@ -60,7 +64,7 @@ func TestOldDaemonRefuses(t *testing.T) {
 		h.admin.terminalErr = daemonclient.ErrOldDaemon
 		h.term.answer("y", "y", "y", "y", "y")
 		code, _ := h.run(nil, strings.Fields(cmd)...)
-		if code != 1 || len(h.admin.linkReqs)+len(h.admin.withdrawals)+len(h.admin.approved)+len(h.admin.revoked)+len(h.admin.ended) != 0 || h.term.lines != 0 {
+		if code != 1 || len(h.admin.linkReqs)+len(h.admin.withdrawals)+len(h.admin.approved)+len(h.admin.revoked)+len(h.admin.ended)+h.admin.opReads+len(h.admin.asking) != 0 || h.term.lines != 0 {
 			t.Errorf("%s: exit %d, %d questions, %+v", cmd, code, h.term.lines, h.admin)
 		}
 	}
