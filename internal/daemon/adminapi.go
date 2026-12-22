@@ -54,6 +54,7 @@ var (
 	errJoinerIDReserved  = userErr(http.StatusConflict, "the new device's ID is already in the device list; run falar login on the new device again. "+
 		"It continues under a new ID and revokes the old one once it has joined")
 	errMachineLimit = userErr(http.StatusForbidden, "the account is at its machine limit; revoke a device first")
+	errNoReveal     = userErr(http.StatusGatewayTimeout, "the new device did not answer in time")
 	errNotApproved  = userErr(http.StatusNotFound, "approve this pairing first")
 )
 
@@ -312,7 +313,7 @@ func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
 	for reveal == nil {
 		if ctx.Err() != nil || !d.now().Before(deadline) {
 			d.failApproval(ctx, id)
-			return Approving{}, userErr(http.StatusGatewayTimeout, "the new device did not answer in time")
+			return Approving{}, errNoReveal
 		}
 		// Before the reveal no state carries a grant, so the answer is
 		// read under the cap of the small pairing messages.

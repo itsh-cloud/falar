@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
@@ -128,6 +129,9 @@ func (d *daemon) startApproval(ctx context.Context, o store.Op) (OpResult, error
 		err = errOtherJoiner
 		d.abortStarted(ctx, o.Pairing)
 	}
+	if errors.Is(err, errNoReveal) || errors.Is(err, errMachineLimit) {
+		err = userErr(http.StatusConflict, "%s; the pairing was aborted, and the new device has to run falar login again", err)
+	}
 	if err != nil {
 		return OpResult{}, errors.Join(ended(err), d.store.DeleteOp(o.ID))
 	}
@@ -150,6 +154,15 @@ func (d *daemon) finishApproval(ctx context.Context, o store.Op, accepted bool) 
 	done, err := d.confirm(ctx, o.Pairing)
 	if errors.Is(err, errStopped) || errors.Is(err, errNotApproved) {
 		d.abortStarted(ctx, o.Pairing) // confirm leaves the pairing open here
+	}
+	var ae *relay.APIError
+	switch {
+	case errors.Is(err, errNotApproved): // the terminal command's advice
+		err = userErr(http.StatusConflict, "the approval is no longer under way, as after a restart of the daemon")
+	case errors.As(err, &ae):
+		// The relay refused the device, so its pairing was aborted. 502 is
+		// for a device that was added and got no access.
+		err = userErr(http.StatusConflict, "%s", ae.Error())
 	}
 	if err != nil {
 		return OpResult{}, ended(err)

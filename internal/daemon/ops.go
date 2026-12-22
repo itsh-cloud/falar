@@ -506,7 +506,8 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 	if _, ok, err := d.store.TakeOp(o.ID, 0); err != nil || !ok {
 		return OpResult{}, cmp.Or(err, errNoOp)
 	}
-	return d.runOp(ctx, o.Kind, f, r)
+	res, err := d.runOp(ctx, o.Kind, f, r)
+	return res, ended(err)
 }
 
 // runOp runs a taken operation of kind with what the user entered.

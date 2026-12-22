@@ -235,16 +235,19 @@ func TestDeviceApproveNotAccepted(t *testing.T) {
 // TestDeviceApproveCannotFinish: a second step that cannot add the device
 // leaves no pairing open behind it.
 func TestDeviceApproveCannotFinish(t *testing.T) {
-	for what, block := range map[string]func(*node){
-		"in a stop":       func(n *node) { setStop(n.t, n, true) },
-		"after a restart": func(n *node) { n.restart() },
+	for what, c := range map[string]struct {
+		block func(*testNet, *node)
+		text  string
+	}{
+		"in a stop":       {func(_ *testNet, n *node) { setStop(n.t, n, true) }, TextStopped},
+		"after a restart": {func(_ *testNet, n *node) { n.restart() }, "the approval is no longer under way"},
 	} {
 		tn, n, _ := newOpNet(t, "alpha")
 		op, digest, j, id := startedApproval(t, tn, n)
-		block(n)
+		c.block(tn, n)
 		// Neither 403 nor 404, which would say that the operation still waits.
 		_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true})
-		refusedWith(t, what, err, http.StatusConflict, "")
+		refusedWith(t, what, err, http.StatusConflict, c.text)
 		if st := tn.relay.pairing(id).State; st != api.PairingAborted || failures(t, n) != 1 {
 			t.Errorf("%s: pairing %s, %d failures", what, st, failures(t, n))
 		}
@@ -573,5 +576,64 @@ func TestDeviceApproveOwnMCPSteps(t *testing.T) {
 	}
 	if res, code, msg := post(OpConfirm{Step: 2, Accepted: true, Dialog: true}); code != http.StatusOK || res.Approved == nil {
 		t.Fatalf("step 2: %d %s", code, msg)
+	}
+}
+
+// TestDeviceApproveStartAborts: an approval that ends in its first step says
+// that the pairing is over and what the new device has to do.
+func TestDeviceApproveStartAborts(t *testing.T) {
+	const over = "; the pairing was aborted, and the new device has to run falar login again"
+	for text, limit := range map[string]bool{
+		"the new device did not answer in time":                      false,
+		"the account is at its machine limit; revoke a device first": true,
+	} {
+		tn, n, _ := newOpNet(t, "alpha")
+		_, _, id := joinerFor(t, tn, "delta")
+		op := mustPrepare(t, n, opSession(t, n), OpDeviceApprove, OpParams{})
+		digest := mustView(t, n, op.ID).Digest
+		if limit {
+			tn.relay.mu.Lock()
+			tn.relay.offerHook = func() *sendAnswer { return &sendAnswer{code: api.CodeLimitReached} }
+			tn.relay.mu.Unlock()
+		}
+		ctx, cancel := context.WithTimeout(bg, 2*time.Second) // nobody reveals
+		_, err := n.d.confirmOp(ctx, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 1})
+		cancel()
+		refusedWith(t, text, err, http.StatusConflict, text+over)
+		if st := tn.relay.pairing(id).State; st != api.PairingAborted {
+			t.Errorf("%s: pairing %s", text, st)
+		}
+	}
+}
+
+// TestStartedApprovalOutlivesView: a view that read the operation before its
+// approval started finds other facts, and must not end the approval.
+func TestStartedApprovalOutlivesView(t *testing.T) {
+	tn, n, _ := newOpNet(t, "alpha")
+	_, _, id := joinerFor(t, tn, "delta")
+	op := mustPrepare(t, n, opSession(t, n), OpDeviceApprove, OpParams{})
+	read, _ := storedOp(t, n, op.ID)
+	if ok, err := n.d.store.AdvanceOp(op.ID, 0, 1, read.Pairing, read.Joiner); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	tn.relay.setPairing(id, api.PairingOffered, nil)
+	if _, err := n.d.viewOp(bg, read); !errors.Is(err, errOpChanged) {
+		t.Fatalf("view: %v", err)
+	}
+	if o, ok := storedOp(t, n, op.ID); !ok || o.Step != 1 {
+		t.Fatalf("the started approval: %v %+v", ok, o)
+	}
+}
+
+// TestDeviceApproveRelayRefuses: 502 is left to a device that was added and
+// got no access, so a refusal by the relay answers something else.
+func TestDeviceApproveRelayRefuses(t *testing.T) {
+	tn, n, _ := newOpNet(t, "alpha")
+	op, digest, j, _ := startedApproval(t, tn, n)
+	tn.relay.revokeToken(n.id)
+	_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true})
+	refusedWith(t, "a refused token", err, http.StatusConflict, "")
+	if _, ok := n.d.chain.State().Device(j.id); ok {
+		t.Error("the device was added")
 	}
 }

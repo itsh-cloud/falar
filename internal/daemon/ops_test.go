@@ -505,6 +505,26 @@ func TestConfirmRunsOnce(t *testing.T) {
 	}
 }
 
+// TestConfirmHandlerFindsNothing: once the operation is taken, a handler
+// that finds its session gone must not answer like an operation that waits.
+func TestConfirmHandlerFindsNothing(t *testing.T) {
+	n, s, _ := newOpNode(t)
+	op := mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "to beta"})
+	r := OpConfirm{Digest: mustView(t, n, op.ID).Digest}
+	n.d.linkMu.Lock() // holds the handler back
+	ended := make(chan error, 1)
+	go func() {
+		_, err := n.d.confirmOp(bg, strayPeer, op.ID, r)
+		ended <- err
+	}()
+	eventually(t, "the operation to be taken", func() bool { _, ok := storedOp(t, n, op.ID); return !ok })
+	if _, err := n.d.endSession(bg, s); err != nil {
+		t.Error(err)
+	}
+	n.d.linkMu.Unlock()
+	refusedWith(t, "a session that ended", <-ended, http.StatusConflict, "no live session")
+}
+
 func TestConfirmRefusesChangedFacts(t *testing.T) {
 	p, clock := newOpPair(t)
 	id := p.redeemed(false, false)
