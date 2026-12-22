@@ -183,14 +183,23 @@ func init() {
 			raw: true,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.login(ctx, p.pos) }},
 		{path: "setup", name: "setup [--remove]", group: groupAccount, summary: "Install or remove the Claude Code and Codex plugins",
-			flags: []flagSpec{{"--remove", "", "Remove the plugins instead"}},
-			raw:   true,
-			run:   func(c *CLI, ctx context.Context, p parsed) error { return c.setupCmd(ctx, p.pos) }},
+			usage: []string{"setup [--remove | --refresh]"},
+			flags: []flagSpec{
+				{"--remove", "", "Remove the plugins instead"},
+				{"--refresh", "", "Only update the plugins that are installed, as falar upgrade does"},
+			},
+			raw: true,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.setupCmd(ctx, p.pos) }},
 		{path: "status", group: groupAccount, summary: "Show the connection, alarms, warnings and local sessions",
 			usage: []string{"status [--json]"}, flags: []flagSpec{jsonFlag},
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.status(ctx, p.has("--json")) }},
 		{path: "withdraw", group: groupAccount, summary: "Withdraw from contract here",
 			run: func(c *CLI, ctx context.Context, _ parsed) error { return c.withdraw(ctx) }},
+		{path: "upgrade", name: "upgrade [--check]", group: groupAccount, summary: "Install the latest version of falar",
+			details: "Install the latest released version of falar in the place of this one, checked against the\n" +
+				"release's checksums, then update the plugins and restart the daemon.",
+			flags: []flagSpec{{"--check", "", "Only say which version runs and which is the latest"}},
+			run:   func(c *CLI, ctx context.Context, p parsed) error { return c.upgrade(ctx, p.has("--check")) }},
 		{path: "version", group: groupAccount, summary: "Print the version",
 			run: func(c *CLI, _ context.Context, _ parsed) error {
 				_, _ = fmt.Fprintln(c.Out, "falar", c.outStyles().hi(Version))

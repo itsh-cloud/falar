@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/integrations"
+	"golang.org/x/sys/unix"
 )
 
 // harnessTimeout bounds each harness command falar setup runs.
@@ -32,6 +33,7 @@ type outputFunc func(ctx context.Context, name string, args ...string) (stdout, 
 // setupOpts is what falar setup works with.
 type setupOpts struct {
 	Remove  bool
+	Refresh bool   // only what is set up already
 	Data    string // falar's data directory, which holds the marketplaces
 	Falar   string // the absolute path of the falar binary
 	Env     map[string]string
@@ -173,14 +175,18 @@ func codexNote(o setupOpts) string {
 // posixShells are the login shells falar's hook commands are written for.
 var posixShells = map[string]bool{"bash": true, "zsh": true, "dash": true, "sh": true}
 
-// setupCmd runs falar setup [--remove].
+// setupCmd runs falar setup [--remove | --refresh]. An earlier falar upgrade
+// runs setup --refresh of the version it installed, so the flag keeps its
+// name and its meaning.
 func (c *CLI) setupCmd(ctx context.Context, args []string) error {
-	remove := false
+	remove, refresh := false, false
 	switch {
 	case len(args) == 1 && args[0] == "--remove":
 		remove = true
+	case len(args) == 1 && args[0] == "--refresh":
+		refresh = true
 	case len(args) > 0:
-		return usagef("setup takes only --remove")
+		return usagef("setup takes only --remove or --refresh")
 	}
 	if c.Executable == nil || c.LookPath == nil || c.RunCommand == nil || c.CommandOutput == nil {
 		return errors.New("setup is not available")
@@ -194,7 +200,7 @@ func (c *CLI) setupCmd(ctx context.Context, args []string) error {
 	if strings.Contains(exe, "=") {
 		return fmt.Errorf("the path of the falar binary, %q, contains \"=\", which the hook commands cannot hold; move the binary to a path without one and run falar setup again", escape(exe))
 	}
-	o := setupOpts{Remove: remove, Data: c.Dirs.Data, Falar: exe, Version: Version, Shell: c.Getenv("SHELL"), Out: c.Out, Styles: c.outStyles(),
+	o := setupOpts{Remove: remove, Refresh: refresh, Data: c.Dirs.Data, Falar: exe, Version: Version, Shell: c.Getenv("SHELL"), Out: c.Out, Styles: c.outStyles(),
 		LookPath: c.LookPath, Restart: c.restartDaemon, Settings: claudeSettingsPath(c.Getenv), Deny: denyRules(c.Dirs), Terminal: c.terminal,
 		Output: c.CommandOutput}
 	if runtime.GOOS == "linux" {
@@ -206,7 +212,33 @@ func (c *CLI) setupCmd(ctx context.Context, args []string) error {
 			}
 		}
 	}
+	if refresh {
+		wanted, err := c.wantsDaemon()
+		if err != nil {
+			return err
+		}
+		if !wanted {
+			o.Restart = func(context.Context) error { return nil }
+		}
+	}
 	return setup(ctx, o, c.RunCommand)
+}
+
+// wantsDaemon reports whether this device is set up or a daemon runs, which
+// its lock tells.
+func (c *CLI) wantsDaemon() (bool, error) {
+	if _, err := os.Stat(c.Dirs.CredentialsFile()); err == nil {
+		return true, nil
+	}
+	f, err := os.Open(c.Dirs.DaemonLock())
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	return unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB) != nil, nil
 }
 
 // restartDaemon stops a running daemon, waits until it has exited and
@@ -239,17 +271,25 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 	var failed []string
 	for _, sh := range setupHarnesses {
 		if _, err := o.LookPath(sh.bin); err != nil {
-			o.printf("%s\n", o.Styles.dim(sh.name+": not found, skipped."))
+			if !o.Refresh {
+				o.printf("%s\n", o.Styles.dim(sh.name+": not found, skipped."))
+			}
 			continue
 		}
 		var err error
-		ours := false
-		if o.Remove {
+		ours, there := false, true
+		if o.Refresh {
+			there, err = sh.installed(ctx, o)
+		}
+		switch {
+		case err != nil || !there:
+		case o.Remove:
 			err = sh.remove(ctx, o, run)
-		} else {
+		default:
 			ours, err = sh.setup(ctx, o, run)
 		}
 		switch {
+		case err == nil && !there:
 		case err != nil:
 			o.printf("%s %s\n", o.Styles.bad(sh.name+":"), err)
 			failed = append(failed, sh.name)
@@ -269,11 +309,13 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 		}
 		return setupFailed(failed)
 	}
-	mcp, err := integrations.MCPConfig(o.Falar, o.Env)
-	if err != nil {
-		return err
+	if !o.Refresh {
+		mcp, err := integrations.MCPConfig(o.Falar, o.Env)
+		if err != nil {
+			return err
+		}
+		o.printf("%s\n%s\n", o.Styles.head("For other MCP clients, add this server to their configuration:"), o.Styles.dim(mcp))
 	}
-	o.printf("%s\n%s\n", o.Styles.head("For other MCP clients, add this server to their configuration:"), o.Styles.dim(mcp))
 	if err := o.Restart(ctx); err != nil {
 		return err
 	}
@@ -370,6 +412,23 @@ func (sh setupHarness) findMarketplace(ctx context.Context, o setupOpts) (*marke
 		return nil, fmt.Errorf("%s %s printed no marketplace list: %v", sh.bin, strings.Join(listMarketplaces, " "), err)
 	}
 	return m, nil
+}
+
+// installed reports whether falar setup set the harness up: its tree is
+// there and the harness lists it.
+func (sh setupHarness) installed(ctx context.Context, o setupOpts) (bool, error) {
+	if _, err := os.Stat(sh.dir(o)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+		return false, err
+	}
+	m, err := sh.findMarketplace(ctx, o)
+	if err != nil || m == nil {
+		return false, err
+	}
+	_, foreign := m.foreign(sh.dir(o))
+	return !foreign, nil
 }
 
 // checkMarketplace refuses to add, update or keep falar's marketplace while
