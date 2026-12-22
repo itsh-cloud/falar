@@ -61,11 +61,11 @@ just build                                   # writes dist/falar
 install -m 0755 dist/falar ~/.local/bin/falar
 ```
 
+`just test`, `just vet` and `just lint` run the checks.
+
 `falar upgrade` installs the latest version later on and updates the plugins and the daemon with it. One installed with Go or built from source is updated the same way it was installed, followed by `falar setup`.
 
 About once a day the daemon asks GitHub for the latest version of falar, so that `falar status` and your agent can tell you about it. Nothing is installed without `falar upgrade`. The request says nothing about your account or device; GitHub sees your IP address. `"update_check": false` in `config.json`, followed by `falar setup`, switches it off.
-
-`just test`, `just vet` and `just lint` run the checks.
 
 ## Quick start
 

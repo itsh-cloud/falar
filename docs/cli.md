@@ -48,7 +48,7 @@ Give more of the ID.
 
 Agent sessions that are already running keep the tools of the old version until you restart them. A falar from `go install` or built from source does not replace itself: the command says how to update it.
 
-`falar status` names a newer version once the daemon has seen one, which it looks for about once a day; `"update_check": false` in `config.json` switches that off.
+`falar status` names a newer version once the daemon has seen one, which it looks for about once a day; `"update_check": false` in `config.json`, followed by `falar setup`, switches that off.
 
 ## Confirmations
 
