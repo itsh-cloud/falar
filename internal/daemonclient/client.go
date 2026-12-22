@@ -178,8 +178,13 @@ func probe(path string, deadline time.Time) error {
 	return c.Close()
 }
 
+// idleTimeout is how long an unused connection stays open. falar mcp makes
+// a client per dialog, whose connections nothing else would close.
+var idleTimeout = 90 * time.Second
+
 func newClient(path string) *Client {
 	return &Client{hc: &http.Client{Transport: &http.Transport{
+		IdleConnTimeout: idleTimeout,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialSocket(ctx, path)
 		},

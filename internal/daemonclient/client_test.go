@@ -315,3 +315,33 @@ func TestLinkRoutes(t *testing.T) {
 		t.Fatalf("calls\n%v\nwant\n%v", calls, want)
 	}
 }
+
+func TestIdleConnectionsClose(t *testing.T) {
+	old := idleTimeout
+	t.Cleanup(func() { idleTimeout = old })
+	idleTimeout = 20 * time.Millisecond
+	d := paths.Dirs{Runtime: t.TempDir()}
+	ln, err := net.Listen("unix", d.DaemonSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{}, 10)
+	srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(daemon.Status{State: daemon.StateRunning})
+	}), ConnState: func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			closed <- struct{}{}
+		}
+	}}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	c := newClient(d.DaemonSocket())
+	if _, err := c.Status(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the idle connection is still open")
+	}
+}
