@@ -146,6 +146,22 @@ func TestWithdrawOpRoutesRefuse(t *testing.T) {
 	}
 }
 
+// TestWithdrawNoDialogAnswer: the falar mcp whose dialog answers count for
+// any other operation cannot confirm a withdrawal with one.
+func TestWithdrawNoDialogAnswer(t *testing.T) {
+	tn, n, _ := newWithdrawNet(t, opEmail)
+	op := mustPrepare(t, n, opSession(t, n), OpWithdraw, OpParams{})
+	r := OpConfirm{Digest: mustView(t, n, op.ID).Digest, Dialog: true}
+	_, err := n.d.confirmOp(bg, opPeer, op.ID, r)
+	refusedWith(t, "a dialog answer", err, http.StatusForbidden, TextRefused)
+	if _, ok := storedOp(t, n, op.ID); !ok || tn.relay.withdrawCount() != 0 {
+		t.Fatal("the operation is gone, or was sent")
+	}
+	if _, err := confirm(t, n, op, OpConfirm{}); err != nil || tn.relay.withdrawCount() != 1 {
+		t.Fatalf("in a terminal: %v", err)
+	}
+}
+
 func storedSession(t *testing.T, n *node, op string) string {
 	t.Helper()
 	o, ok := storedOp(t, n, op)

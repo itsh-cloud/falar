@@ -453,7 +453,7 @@ func TestAnswerField(t *testing.T) {
 			words = append(words, c.Const)
 		}
 		if a.Type != "string" || a.Default != nil || !slices.Equal(words, []string{"no", "yes", "stop"}) || !slices.Equal(f.Required, []string{"answer1"}) ||
-			a.OneOf[0].Title != "No" || !strings.HasPrefix(a.OneOf[1].Title, "Yes, ") && kind != daemon.OpWithdraw || a.OneOf[2].Title != "No, and stop asking" ||
+			a.OneOf[0].Title != "No" || !strings.HasPrefix(a.OneOf[1].Title, "Yes, ") || a.OneOf[2].Title != "No, and stop asking" ||
 			a.Description != hint {
 			t.Errorf("%s: %+v, required %v", kind, a, f.Required)
 		}

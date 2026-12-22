@@ -29,20 +29,18 @@ type linkChangeIn struct {
 // only the user may see, nor the ID of an invited link, which is enough to
 // spoil the invite.
 type opOut struct {
-	Status     string `json:"status"`
-	Code       string `json:"code,omitempty"`
-	ExpiresAt  string `json:"expires_at,omitempty"`
-	Text       string `json:"text,omitempty"`
-	Link       string `json:"link,omitempty"`
-	State      string `json:"state,omitempty"`
-	FilesIn    *bool  `json:"files_in,omitempty"`
-	Wake       *bool  `json:"wake,omitempty"`
-	Device     string `json:"device,omitempty"`
-	Outcome    string `json:"outcome,omitempty"`
-	ReceivedAt string `json:"received_at,omitempty"`
-	DeleteAt   string `json:"delete_at,omitempty"`
-	Unread     int    `json:"unread"`
-	Notice     string `json:"notice,omitempty"`
+	Status    string `json:"status"`
+	Code      string `json:"code,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Link      string `json:"link,omitempty"`
+	State     string `json:"state,omitempty"`
+	FilesIn   *bool  `json:"files_in,omitempty"`
+	Wake      *bool  `json:"wake,omitempty"`
+	Device    string `json:"device,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+	Unread    int    `json:"unread"`
+	Notice    string `json:"notice,omitempty"`
 }
 
 // The outcomes an operation's Status names.
@@ -111,7 +109,7 @@ func (t *tools) prepare(ctx context.Context, req *mcp.CallToolRequest, tool, kin
 	if err != nil {
 		return nil, opOut{}, opErr(err)
 	}
-	if kind == daemon.OpWithdraw && !t.withdrawDialog {
+	if kind == daemon.OpWithdraw { // confirmed in a terminal only
 		return t.withUnread(ctx)(nil, pendingOut(op), nil)
 	}
 	return t.withUnread(ctx)(t.confirmOp(ctx, req, tool, op))
@@ -202,8 +200,6 @@ func askRound(v daemon.OpView) (round, bool) {
 		r.Fields = []field{answerField(v, "End the link?", "Yes, end it")}
 	case daemon.OpDeviceApprove, daemon.OpDeviceRevoke:
 		return askDevice(v, r)
-	case daemon.OpWithdraw:
-		r = askWithdraw(v, r)
 	default:
 		return round{}, false
 	}
@@ -289,9 +285,6 @@ func confirmation(v daemon.OpView, a answer) (c daemon.OpConfirm, invalid string
 		c.Files, c.Wake = *v.Proposed.Files, *v.Proposed.Wake
 	case daemon.OpDeviceApprove:
 		c.Step = 1
-	case daemon.OpWithdraw:
-		invalid = withdrawEntries(v, a, &c)
-		return c, invalid
 	}
 	return c, ""
 }
@@ -309,12 +302,8 @@ func outcome(v daemon.OpView, c daemon.OpConfirm, res daemon.OpResult) (opOut, e
 		out.Text = fmt.Sprintf("Only the user sees the invite: until it is redeemed, falar link show %q shows it in a terminal of their own.", out.Link)
 	case v.Kind == daemon.OpDeviceRevoke && res.Revoked != nil:
 		out.Outcome, out.Device = "revoked", v.Proposed.Device
-	case v.Kind == daemon.OpWithdraw && res.Withdrawn != nil:
-		out.ReceivedAt, out.DeleteAt = localTime(res.Withdrawn.ReceivedAt), localTime(res.Withdrawn.DeleteAt)
 	case v.Kind == daemon.OpDeviceApprove, v.Kind == daemon.OpDeviceRevoke:
 		return opOut{}, errNoDeviceOutcome
-	case v.Kind == daemon.OpWithdraw:
-		return opOut{}, errors.New(placeholderWithdrawNoWithdrawal)
 	case res.Link == nil:
 		return opOut{}, errors.New("the falar daemon did not say what became of the operation; falar_links shows the links")
 	default:

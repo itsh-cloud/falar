@@ -356,10 +356,6 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 		return t.unanswered(ctx, o.prepared)
 	}
 	res, err := a.ConfirmOp(ctx, st.Op, c)
-	if err != nil && st.Kind == daemon.OpWithdraw && mayHaveGone(err) {
-		t.dialogs.release(st.Op)
-		return nil, opOut{}, errors.New(placeholderWithdrawMayHaveGone)
-	}
 	if err != nil {
 		return t.notTaken(ctx, o, err)
 	}
