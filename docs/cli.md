@@ -70,7 +70,7 @@ An agent can prepare a link invite, redemption, acceptance, scope change or revo
 falar confirm L-K7Q2
 ```
 
-The command shows what the operation does, the directory and harness of the session that prepared it, and when. Names and labels an agent chose come after that, in quotes and marked as such. It then asks what the matching `falar link`, `falar devices` or `falar withdraw` command asks; Enter at the label takes the proposed one. Input typed before a question is dropped.
+The command shows what the operation does, the directory and harness of the session that prepared it, and when. Names and labels an agent chose come after that, in quotes and marked as such. It then asks what the matching `falar link`, `falar devices` or `falar withdraw` command asks; Enter at the label takes the proposed one. For a scope change it shows what stays and what will change, for files and for wake, and one yes sets exactly that. Input typed before a question is dropped.
 
 - A code is a letter, a dash and 4 letters or digits, in either case. An operation waits for 10 minutes and runs at most once.
 - A no ends the operation, and the session cannot prepare another of its kind for 15 minutes. Interrupting the command leaves it waiting.
