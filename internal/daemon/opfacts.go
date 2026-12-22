@@ -186,8 +186,8 @@ func (d *daemon) viewOp(o store.Op) (OpView, error) {
 		fact("Unread messages ending it deletes", strconv.Itoa(n))
 	}
 	if o.Kind == OpLinkRedeem || o.Kind == OpLinkScope {
-		fact("Files in your agent proposed", yesNo(f.params.Files))
-		fact("Wake your agent proposed", onOff(f.params.Wake))
+		fact("Files in your agent proposed", yesNo(valueOr(f.params.Files, false)))
+		fact("Wake your agent proposed", onOff(valueOr(f.params.Wake, false)))
 	}
 	return v, nil
 }

@@ -66,12 +66,14 @@ const (
 
 // OpParams are what the agent proposes: Label for an invite or a
 // redemption, Link, a link's label, for a change of that link, and Files
-// and Wake as this side's inbound scope.
+// and Wake as this side's inbound scope. A scope left out is off for a
+// redemption and stays as it is for a scope change; the stored operation
+// has both.
 type OpParams struct {
 	Label  string `json:"label,omitempty"`
 	Link   string `json:"link,omitempty"`
-	Files  bool   `json:"files,omitempty"`
-	Wake   bool   `json:"wake,omitempty"`
+	Files  *bool  `json:"files,omitempty"`
+	Wake   *bool  `json:"wake,omitempty"`
 	Device string `json:"device,omitempty"`
 }
 
@@ -375,7 +377,7 @@ func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time
 		if kind == OpLinkInvite {
 			return OpParams{Label: p.Label}, nil
 		}
-		return OpParams{Label: p.Label, Files: p.Files, Wake: p.Wake}, nil
+		return OpParams{Label: p.Label, Files: new(valueOr(p.Files, false)), Wake: new(valueOr(p.Wake, false))}, nil
 	case OpLinkAccept, OpLinkScope, OpLinkRevoke:
 		l, err := d.heldLink(s.ID, p.Link)
 		if err != nil {
@@ -389,12 +391,20 @@ func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time
 				err = userErr(http.StatusConflict, "link %q: %s", l.Label, endTexts[endExpired])
 			}
 		case OpLinkScope:
-			out.Files, out.Wake = p.Files, p.Wake
-			err = scopable(l, p.Files)
+			files := valueOr(p.Files, l.FilesIn)
+			out.Files, out.Wake = &files, new(valueOr(p.Wake, l.Wake))
+			err = scopable(l, files)
 		}
 		return out, err
 	}
 	return OpParams{}, userErr(http.StatusBadRequest, "unknown kind of operation %q", kind)
+}
+
+func valueOr(p *bool, or bool) bool {
+	if p == nil {
+		return or
+	}
+	return *p
 }
 
 // pendingOp returns the operation ref names by ID or code while it waits
