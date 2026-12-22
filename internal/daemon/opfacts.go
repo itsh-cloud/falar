@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
 )
 
 // OpFact is one line of an operation's view.
@@ -51,18 +53,30 @@ var opTitles = map[string]string{
 // OpTitle names what an operation of kind does, in fixed words.
 func OpTitle(kind string) string { return opTitles[kind] }
 
-// opFacts is what an operation rests on, read from the daemon's state now.
-// Link is the zero link for a kind that names none, and its holder is the
-// session itself.
+// opFacts is what an operation rests on, read from the daemon's state now,
+// or for a pairing from the relay. Link is the zero link for a kind that
+// names none, and its holder is the session itself. Enrolled are the IDs of
+// the devices added through the enrollment keys of device.
 type opFacts struct {
-	params  OpParams
-	session store.Session
-	link    store.Link
+	params   OpParams
+	session  store.Session
+	link     store.Link
+	pairing  api.PairingSummary
+	waiting  int // devices that wait for an approval
+	device   DeviceInfo
+	enrolled []string
 }
 
-// readOpFacts reads the facts of o. A user error means o cannot run as it
-// was prepared: its session ended, or no longer holds its link.
-func (d *daemon) readOpFacts(o store.Op) (opFacts, error) {
+// unreadFacts is a failure to ask the relay for a fact. It says nothing
+// about the operation, which keeps waiting.
+type unreadFacts struct{ error }
+
+func (e unreadFacts) Unwrap() error { return e.error }
+
+// readOpFacts reads the facts of o. A user error other than unreadFacts
+// means o cannot run as it was prepared: its session ended or no longer
+// holds its link, or its pairing or device is gone.
+func (d *daemon) readOpFacts(ctx context.Context, o store.Op) (opFacts, error) {
 	p, err := opParams(o)
 	if err != nil {
 		return opFacts{}, err
@@ -76,7 +90,11 @@ func (d *daemon) readOpFacts(o store.Op) (opFacts, error) {
 			return opFacts{}, err
 		}
 	}
-	return f, nil
+	switch o.Kind {
+	case OpDeviceApprove, OpDeviceRevoke:
+		err = d.deviceFacts(ctx, o, &f)
+	}
+	return f, err
 }
 
 // digest binds the facts the user decides on: SHA-256 of their JSON, in
@@ -95,15 +113,23 @@ func (f opFacts) digest(kind string) string {
 		HolderDir   string `json:"holder_dir"`
 		FilesIn     bool   `json:"files_in"`
 		Wake        bool   `json:"wake"`
+
+		Pairing    string       `json:"pairing"`
+		Joiner     devicekey.ID `json:"joiner"`
+		Device     devicekey.ID `json:"device"`
+		DeviceName string       `json:"device_name"`
+		ThisDevice bool         `json:"this_device"`
+		Enrolled   []string     `json:"enrolled"`
 	}{kind, f.session.ID, f.session.Name, f.session.Dir, f.link.ID, f.link.Label, f.link.State,
-		f.link.SessionName, f.link.Workdir, f.link.FilesIn, f.link.Wake}) // strings and booleans only
+		f.link.SessionName, f.link.Workdir, f.link.FilesIn, f.link.Wake,
+		f.pairing.ID, f.pairing.JoinerDevice, f.device.ID, f.device.Name, f.device.Self, f.enrolled}) // nothing that can fail to encode
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
 // opDigest is the digest of o's facts as they are now.
-func (d *daemon) opDigest(o store.Op) (string, error) {
-	f, err := d.readOpFacts(o)
+func (d *daemon) opDigest(ctx context.Context, o store.Op) (string, error) {
+	f, err := d.readOpFacts(ctx, o)
 	if err != nil {
 		return "", err
 	}
@@ -112,12 +138,12 @@ func (d *daemon) opDigest(o store.Op) (string, error) {
 
 // unchangedFacts reads the facts of o and deletes o when they are not the
 // ones it was prepared on: the user must not decide on a request whose
-// meaning moved since.
-func (d *daemon) unchangedFacts(o store.Op) (opFacts, error) {
-	f, err := d.readOpFacts(o)
+// meaning moved since. With an unreadFacts error the session is still set.
+func (d *daemon) unchangedFacts(ctx context.Context, o store.Op) (opFacts, error) {
+	f, err := d.readOpFacts(ctx, o)
 	var ue *userError
-	if err != nil && !errors.As(err, &ue) {
-		return opFacts{}, err
+	if err != nil && (isUnread(err) || !errors.As(err, &ue)) {
+		return f, err
 	}
 	if err == nil && f.digest(o.Kind) == o.Digest {
 		return f, nil
@@ -128,17 +154,23 @@ func (d *daemon) unchangedFacts(o store.Op) (opFacts, error) {
 	return opFacts{}, errOpChanged
 }
 
+func isUnread(err error) bool {
+	var u unreadFacts
+	return errors.As(err, &u)
+}
+
 // opView shows the operation ref names by ID or code.
-func (d *daemon) opView(_ context.Context, ref string) (OpView, error) {
+func (d *daemon) opView(ctx context.Context, ref string) (OpView, error) {
 	o, err := d.pendingOp(ref)
 	if err != nil {
 		return OpView{}, err
 	}
-	return d.viewOp(o)
+	return d.viewOp(ctx, o)
 }
 
-// opViews shows every operation that waits for the user, oldest first.
-func (d *daemon) opViews(context.Context) ([]OpView, error) {
+// opViews shows every operation that waits for the user, oldest first. One
+// whose facts the relay does not give now is listed without them.
+func (d *daemon) opViews(ctx context.Context) ([]OpView, error) {
 	ops, err := d.store.Ops()
 	if err != nil {
 		return nil, err
@@ -148,11 +180,11 @@ func (d *daemon) opViews(context.Context) ([]OpView, error) {
 		if o.Step != 0 || !d.now().Before(o.ExpiresAt) {
 			continue
 		}
-		v, err := d.viewOp(o)
+		v, err := d.viewOp(ctx, o)
 		if errors.Is(err, errOpChanged) {
 			continue
 		}
-		if err != nil {
+		if err != nil && !isUnread(err) {
 			return nil, err
 		}
 		out = append(out, v)
@@ -160,14 +192,20 @@ func (d *daemon) opViews(context.Context) ([]OpView, error) {
 	return out, nil
 }
 
-func (d *daemon) viewOp(o store.Op) (OpView, error) {
-	f, err := d.unchangedFacts(o)
-	if err != nil {
+// viewOp shows o. With an unreadFacts error the view has everything but the
+// facts.
+func (d *daemon) viewOp(ctx context.Context, o store.Op) (OpView, error) {
+	f, err := d.unchangedFacts(ctx, o)
+	if err != nil && !isUnread(err) {
 		return OpView{}, err
 	}
 	v := OpView{ID: o.ID, Code: o.Code, Kind: o.Kind, SessionName: f.session.Name, SessionDir: f.session.Dir, Harness: f.session.Harness,
 		PreparedAt: o.CreatedAt, ExpiresAt: o.ExpiresAt, HolderName: f.link.SessionName, HolderDir: f.link.Workdir,
 		Facts: []OpFact{}, Chosen: []OpFact{}, Proposed: f.params, Step: o.Step, Digest: o.Digest}
+	if err != nil {
+		v.Digest = ""
+		return v, err
+	}
 	fact := func(label, value string) { v.Facts = append(v.Facts, OpFact{label, value}) }
 	if f.link.ID != "" {
 		fact("Link", f.link.Label)
@@ -184,6 +222,17 @@ func (d *daemon) viewOp(o store.Op) (OpView, error) {
 			return OpView{}, err
 		}
 		fact("Unread messages ending it deletes", strconv.Itoa(n))
+	case OpDeviceApprove:
+		fact("Device ID", f.pairing.JoinerDevice.String())
+		fact("Asked at", f.pairing.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
+		fact("Devices waiting", strconv.Itoa(f.waiting))
+	case OpDeviceRevoke:
+		fact("Device ID", f.device.ID.String())
+		fact("This device", yesNo(f.device.Self))
+		for _, id := range f.enrolled {
+			fact("Stays active, added through its enrollment keys", id)
+		}
+		v.Chosen = append(v.Chosen, OpFact{"Name the device gave itself", f.device.Name})
 	}
 	if o.Kind == OpLinkRedeem || o.Kind == OpLinkScope {
 		fact("Files in your agent proposed", yesNo(valueOr(f.params.Files, false)))

@@ -126,7 +126,7 @@ func TestPrepareLinkKinds(t *testing.T) {
 		if got, err := opParams(o); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: parameters %s %v", kind, o.Params, err)
 		}
-		if d, err := n.d.opDigest(o); err != nil || d != o.Digest || len(d) != 64 {
+		if d, err := n.d.opDigest(bg, o); err != nil || d != o.Digest || len(d) != 64 {
 			t.Errorf("%s: digest %q, stored %q, %v", kind, d, o.Digest, err)
 		}
 		if err := n.d.store.DeleteOp(op.ID); err != nil {

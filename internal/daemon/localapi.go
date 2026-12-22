@@ -737,7 +737,7 @@ func (sv *server) fromOwnMCP(r *http.Request) bool {
 	if d == nil || !ok {
 		return false
 	}
-	o, err := d.pendingOp(r.PathValue("id"))
+	o, err := d.findOp(r.PathValue("id"))
 	return err == nil && d.checkOpPeer(o, peer, d.dialogMCP) == nil
 }
 
