@@ -299,8 +299,10 @@ const (
 	LinkStepAccept = "accept"
 	LinkStepScope  = "scope"
 	LinkStepRevoke = "revoke"
-	// LinkStepFingerprint shows a redeemed link's fingerprint again.
+	// LinkStepFingerprint shows a redeemed link's fingerprint again, and
+	// LinkStepInvite an invite nobody redeemed yet.
 	LinkStepFingerprint = "fingerprint"
+	LinkStepInvite      = "invite"
 )
 
 // LinkPath is the admin route of step for the link with ID or label link.
@@ -624,6 +626,14 @@ type adminRoute struct {
 	handle  http.HandlerFunc
 }
 
+// ownOpRoutes are the routes that also let in the falar mcp of the session
+// that prepared the operation their path names, which always runs below
+// its harness. confirmOp then takes only the answer to a dialog from it.
+var ownOpRoutes = map[string]bool{
+	"GET " + PathOps + "/{id}":                   true,
+	"POST " + PathOps + "/{id}/" + OpStepConfirm: true,
+}
+
 func (sv *server) adminRoutes() []adminRoute {
 	return []adminRoute{
 		{"GET /devices", "lists what every device sees", route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]DeviceInfo, error) {
@@ -656,7 +666,19 @@ func (sv *server) adminRoutes() []adminRoute {
 		{"POST " + PathLinks + "/{id}/" + LinkStepAccept, "", routeLink(sv, (*daemon).acceptLink)},
 		{"POST " + PathLinks + "/{id}/" + LinkStepScope, "", routeLink(sv, (*daemon).scopeLink)},
 		{"POST " + PathLinks + "/{id}/" + LinkStepRevoke, "", routeID(sv, (*daemon).revokeLink)},
+		{"GET " + PathLinks + "/{id}/" + LinkStepInvite, "", routeID(sv, func(d *daemon, _ context.Context, id string) (LinkInvite, error) {
+			return d.linkInvite(id)
+		})},
 		{"POST /sessions/{id}/end", "", routeID(sv, (*daemon).endSession)},
+		{"POST /sessions/{id}/asking", "", routeID(sv, func(d *daemon, _ context.Context, id string) (struct{}, error) {
+			return d.allowAsking(id)
+		})},
+		{"GET " + PathOps, "", route(sv, func(d *daemon, ctx context.Context, _ struct{}) ([]OpView, error) {
+			return d.opViews(ctx)
+		})},
+		{"GET " + PathOps + "/{id}", "", routeID(sv, (*daemon).opView)},
+		{"POST " + PathOps + "/{id}/" + OpStepConfirm, "", routePeerID(sv, (*daemon).confirmOp)},
+		{"POST " + PathOps + "/{id}/" + OpStepDecline, "", routeLink(sv, (*daemon).adminDeclineOp)},
 		{"GET " + PathAccount, "reads the account", route(sv, func(d *daemon, ctx context.Context, _ struct{}) (api.Account, error) {
 			return d.accountInfo(ctx)
 		})},
@@ -680,10 +702,15 @@ func (sv *server) adminRoutes() []adminRoute {
 	}
 }
 
-// userOnly runs h only for a caller terminalCheck does not refuse. Until
-// the device's state is loaded nothing knows the live sessions, so nothing
-// runs.
-func (sv *server) userOnly(h http.HandlerFunc) http.HandlerFunc {
+// ownMCPKey marks the context of a request userOnly let in only because it
+// comes from the operation's own falar mcp.
+type ownMCPKey struct{}
+
+// userOnly runs h only for a caller terminalCheck does not refuse or, with
+// ownOp, for the falar mcp that prepared the operation the path names.
+// Until the device's state is loaded nothing knows the live sessions, so
+// nothing runs.
+func (sv *server) userOnly(h http.HandlerFunc, ownOp bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := sv.core.Load()
 		if d == nil {
@@ -691,11 +718,26 @@ func (sv *server) userOnly(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if err := sv.terminalCheck(r.Context(), d); err != nil {
-			sv.fail(w, err)
-			return
+			if !ownOp || !sv.fromOwnMCP(r) {
+				sv.fail(w, err)
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), ownMCPKey{}, true))
 		}
 		h(w, r)
 	}
+}
+
+// fromOwnMCP reports whether r comes from the falar mcp of the session
+// that prepared the operation its path names.
+func (sv *server) fromOwnMCP(r *http.Request) bool {
+	d := sv.core.Load()
+	peer, ok := peerFrom(r.Context())
+	if d == nil || !ok {
+		return false
+	}
+	o, err := d.pendingOp(r.PathValue("id"))
+	return err == nil && d.checkOpPeer(o, peer) == nil
 }
 
 func (sv *server) handler(admin bool) http.Handler {
@@ -704,7 +746,7 @@ func (sv *server) handler(admin bool) http.Handler {
 		for _, r := range sv.adminRoutes() {
 			h := r.handle
 			if r.open == "" {
-				h = sv.userOnly(h)
+				h = sv.userOnly(h, ownOpRoutes[r.pattern])
 			}
 			mux.HandleFunc(r.pattern, h)
 		}
@@ -745,6 +787,7 @@ func (sv *server) handler(admin bool) http.Handler {
 	mux.HandleFunc("POST /sent", route(sv, (*daemon).sent))
 	mux.HandleFunc("POST "+PathLinks, route(sv, (*daemon).links))
 	mux.HandleFunc("POST "+PathOps, routePeer(sv, (*daemon).prepareOp))
+	mux.HandleFunc("POST "+PathOps+"/{id}/"+OpStepDecline, routePeerID(sv, (*daemon).declineOp))
 	return mux
 }
 
@@ -797,7 +840,20 @@ func routeID[Res any](sv *server, fn func(*daemon, context.Context, string) (Res
 	}
 }
 
-// routeLink is route for a request on the link its path names.
+// routePeerID is routeLink for a request whose caller matters.
+func routePeerID[Req, Res any](sv *server, fn func(*daemon, context.Context, Cred, string, Req) (Res, error)) http.HandlerFunc {
+	return routeLink(sv, func(d *daemon, ctx context.Context, id string, req Req) (Res, error) {
+		peer, ok := peerFrom(ctx)
+		if !ok {
+			var none Res
+			return none, errors.New("daemon: a local connection without a process")
+		}
+		return fn(d, ctx, peer, id, req)
+	})
+}
+
+// routeLink is route for a request on the link or operation its path
+// names.
 func routeLink[Req, Res any](sv *server, fn func(*daemon, context.Context, string, Req) (Res, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := sv.core.Load()

@@ -405,3 +405,300 @@ func TestSweepOps(t *testing.T) {
 		t.Fatal("a pairing whose approval never started was aborted")
 	}
 }
+
+// confirm runs op as falar confirm does, on the facts as they are now.
+func confirm(t *testing.T, n *node, op OpPrepared, r OpConfirm) (OpResult, error) {
+	t.Helper()
+	r.Digest = mustView(t, n, op.ID).Digest
+	return n.d.confirmOp(bg, strayPeer, op.ID, r)
+}
+
+func TestConfirmRunsTheHandler(t *testing.T) {
+	p, _ := newOpPair(t)
+	run := func(n *node, session, kind string, params OpParams, r OpConfirm) OpResult {
+		t.Helper()
+		op := mustPrepare(t, n, session, kind, params)
+		res, err := confirm(t, n, op, r)
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		if _, ok := storedOp(t, n, op.ID); ok {
+			t.Fatalf("%s: the operation is still there", kind)
+		}
+		return res
+	}
+	inv := run(p.na, p.sa.ID, OpLinkInvite, OpParams{Label: "to someone"}, OpConfirm{Label: "to beta"}).Invite
+	if inv == nil || inv.Invite == "" || storedLink(t, p.na, inv.ID).Label != "to beta" {
+		t.Fatalf("invite %+v", inv)
+	}
+	red := run(p.nb, p.sb.ID, OpLinkRedeem, OpParams{Label: "to alpha", Wake: true}, OpConfirm{Invite: inv.Invite, Files: true}).Link
+	if red == nil || red.Label != "to alpha" || red.State != LinkRedeemed || !red.FilesIn || red.Wake || red.Fingerprint == "" {
+		t.Fatalf("redeemed %+v", red)
+	}
+	waitLinkState(t, p.na, inv.ID, store.LinkRedeemed)
+	acc := run(p.na, p.sa.ID, OpLinkAccept, OpParams{Link: "to beta"}, OpConfirm{Fingerprint: red.Fingerprint, Wake: true}).Link
+	if acc == nil || acc.State != LinkActive || acc.FilesIn || !acc.Wake {
+		t.Fatalf("accepted %+v", acc)
+	}
+	sc := run(p.na, p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Files: true, Wake: true}, OpConfirm{Files: true}).Link
+	if sc == nil || !sc.FilesIn || sc.Wake {
+		t.Fatalf("scope %+v", sc)
+	}
+	if end := run(p.na, p.sa.ID, OpLinkRevoke, OpParams{Link: "to beta"}, OpConfirm{}).Link; end == nil || end.State != LinkEnded {
+		t.Fatalf("revoked %+v", end)
+	}
+}
+
+func TestConfirmRunsOnce(t *testing.T) {
+	n, s, _ := newOpNode(t)
+	op := mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "to beta"})
+	r := OpConfirm{Digest: mustView(t, n, op.ID).Digest}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := n.d.confirmOp(bg, strayPeer, op.ID, r)
+			errs <- err
+		}()
+	}
+	a, b := <-errs, <-errs
+	if a == nil {
+		a, b = b, a
+	}
+	if b != nil || !errors.Is(a, errNoOp) {
+		t.Fatalf("two confirmations: %v, %v", a, b)
+	}
+	if links := xlinksOf(t, n); len(links) != 1 {
+		t.Fatalf("%d links", len(links))
+	}
+}
+
+func TestConfirmRefusesChangedFacts(t *testing.T) {
+	p, clock := newOpPair(t)
+	id := p.redeemed(false, false)
+	accept := func() (OpPrepared, string) {
+		t.Helper()
+		op := mustPrepare(t, p.na, p.sa.ID, OpLinkAccept, OpParams{Link: "to beta"})
+		return op, mustView(t, p.na, op.ID).Digest
+	}
+	fp := storedLink(t, p.nb, id).Fingerprint
+	op, digest := accept()
+	for _, d := range []string{"", digest[1:] + "0"} {
+		_, err := p.na.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: d, Fingerprint: fp})
+		refusedWith(t, "another digest", err, http.StatusConflict, "the facts shown are not this operation's; nothing was changed")
+	}
+	if _, ok := storedOp(t, p.na, op.ID); !ok {
+		t.Fatal("the refusal of another digest deleted the operation")
+	}
+	setWake(t, p.na, id, true)
+	_, err := p.na.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Fingerprint: fp})
+	refusedWith(t, "changed facts", err, http.StatusConflict, "changed since it was prepared")
+	if _, ok := storedOp(t, p.na, op.ID); ok {
+		t.Fatal("changed facts kept the operation")
+	}
+
+	op, digest = accept()
+	_, err = p.na.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Fingerprint: "ABCDE-FGHJK-MNPQR-STVWX"})
+	refusedWith(t, "a mistyped fingerprint", err, http.StatusConflict, textFingerprintMismatch)
+	if _, ok := storedOp(t, p.na, op.ID); ok {
+		t.Fatal("an operation that ran is still there")
+	}
+	if l := storedLink(t, p.na, id); l.State != store.LinkRedeemed || l.Pending != nil {
+		t.Fatalf("the link after the refusals: %+v", l)
+	}
+
+	op, digest = accept()
+	clock.add(opLife + time.Second)
+	if _, err := p.na.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Fingerprint: fp}); !errors.Is(err, errNoOp) {
+		t.Fatalf("an expired operation: %v", err)
+	}
+}
+
+func TestConfirmLookupLimitedToHolder(t *testing.T) {
+	p, _ := newOpPair(t)
+	id := p.redeemed(false, false)
+	op := mustPrepare(t, p.na, p.sa.ID, OpLinkRevoke, OpParams{Link: "to beta"})
+	digest := mustView(t, p.na, op.ID).Digest
+	other := opSession(t, p.na)
+	l := storedLink(t, p.na, id)
+	l.SessionName, l.Workdir = p.na.stored(other).Name, sessDir(p.na, other)
+	if err := p.na.d.store.UpdateLink(l); err != nil {
+		t.Fatal(err)
+	}
+	_, err := p.na.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest})
+	refusedWith(t, "a link another session took over", err, http.StatusConflict, "changed since it was prepared")
+	if _, ok := storedOp(t, p.na, op.ID); ok || storedLink(t, p.na, id).State != store.LinkRedeemed {
+		t.Fatal("the operation ran or is still there")
+	}
+}
+
+func TestConfirmDialogPeerMismatch(t *testing.T) {
+	n, s, _ := newOpNode(t)
+	op := mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "to beta"})
+	r := OpConfirm{Digest: mustView(t, n, op.ID).Digest, Dialog: true}
+	_, err := n.d.confirmOp(bg, strayPeer, op.ID, r)
+	refusedWith(t, "a dialog answer from another process", err, http.StatusForbidden, "this request does not come from the session's falar server")
+	if _, ok := storedOp(t, n, op.ID); !ok || len(xlinksOf(t, n)) != 0 {
+		t.Fatal("the refused answer ended or ran the operation")
+	}
+	if res, err := n.d.confirmOp(bg, opPeer, op.ID, r); err != nil || res.Invite == nil {
+		t.Fatalf("a dialog answer from the session's falar mcp: %+v %v", res, err)
+	}
+}
+
+// TestConfirmRouteWaysIn: below a live harness a confirmation is refused
+// unless it is a dialog answer from the operation's own falar mcp, and in
+// the user's own terminal it runs without a dialog.
+func TestConfirmRouteWaysIn(t *testing.T) {
+	self, err := proctab.Read(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := newNet(t, "alpha").nodes[0]
+	own, other := linkSession(t, n, t.TempDir()).ID, linkSession(t, n, t.TempDir()).ID
+	n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
+	serve := func(procs func(int) (proctab.Proc, error)) string {
+		sv := newServer(n.d.log)
+		sv.core.Store(n.d)
+		sv.procs = procs
+		_, admin := serveSockets(t, sv)
+		return admin
+	}
+	below := serve(callerBelow("node"))
+	clean := serve(procTable(proctab.Proc{PID: self.PID, PPID: 900, Name: "falar", TTY: 9}, proctab.Proc{PID: 900, PPID: 1, Name: "sh"}))
+	op := func(session string) (id, digest string) {
+		t.Helper()
+		ownedBy(t, n, session, self.PID, self.Start)
+		p, err := n.d.prepareOp(bg, Cred{PID: self.PID}, OpPrepare{Session: session, Kind: OpLinkInvite, Params: OpParams{Label: "l-" + randomHex(4)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := n.d.opView(bg, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ID, v.Digest
+	}
+	post := func(sock, id string, r OpConfirm) (int, string) {
+		return call(t, sock, http.MethodPost, OpPath(id, OpStepConfirm), r, nil)
+	}
+	foreign, foreignDigest := op(other)
+	ownedBy(t, n, other, 1, 1)
+	for _, dialog := range []bool{false, true} {
+		if code, msg := post(below, foreign, OpConfirm{Digest: foreignDigest, Dialog: dialog}); code != http.StatusForbidden || msg != TextRefused {
+			t.Errorf("another session's operation, dialog %v: %d %s", dialog, code, msg)
+		}
+	}
+	if code, msg := call(t, below, http.MethodGet, OpPath(foreign, ""), nil, nil); code != http.StatusForbidden || msg != TextRefused {
+		t.Errorf("the view of another session's operation: %d %s", code, msg)
+	}
+	mine, digest := op(own)
+	if code, msg := call(t, below, http.MethodGet, OpPath(mine, ""), nil, nil); code != http.StatusOK {
+		t.Errorf("the view of the own operation: %d %s", code, msg)
+	}
+	if code, msg := post(below, mine, OpConfirm{Digest: digest}); code != http.StatusForbidden || msg != TextRefused {
+		t.Errorf("without a dialog below the harness: %d %s", code, msg)
+	}
+	if len(xlinksOf(t, n)) != 0 {
+		t.Fatal("a refused confirmation ran")
+	}
+	if code, msg := post(below, mine, OpConfirm{Digest: digest, Dialog: true}); code != http.StatusOK {
+		t.Errorf("a dialog answer from the own falar mcp: %d %s", code, msg)
+	}
+	if code, msg := post(clean, foreign, OpConfirm{Digest: foreignDigest, Dialog: true}); code != http.StatusForbidden || msg == TextRefused {
+		t.Errorf("a dialog answer from a terminal: %d %s", code, msg)
+	}
+	if code, msg := post(clean, foreign, OpConfirm{Digest: foreignDigest}); code != http.StatusOK {
+		t.Errorf("in the user's own terminal: %d %s", code, msg)
+	}
+}
+
+func TestDeclineAndCancel(t *testing.T) {
+	n, s, _ := newOpNode(t)
+	declines := func(session string) int {
+		t.Helper()
+		ev, err := n.d.store.OpEvents(session, time.Unix(0, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := 0
+		for _, e := range ev {
+			if e.Event == store.OpDeclined {
+				c++
+			}
+		}
+		return c
+	}
+	op := mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "x"})
+	for _, r := range []OpDecline{{}, {Stop: true}, {Cancel: true}} {
+		_, err := n.d.declineOp(bg, strayPeer, op.ID, r)
+		refusedWith(t, "a decline from another process", err, http.StatusForbidden, "falar server")
+	}
+	if _, err := n.d.declineOp(bg, opPeer, op.ID, OpDecline{Cancel: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storedOp(t, n, op.ID); !ok || declines(s) != 0 {
+		t.Fatalf("a closed dialog ended the operation or counted: %v, %d declines", ok, declines(s))
+	}
+	if _, err := n.d.declineOp(bg, opPeer, op.ID, OpDecline{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storedOp(t, n, op.ID); ok || declines(s) != 1 {
+		t.Fatalf("after a decline: %v, %d declines", ok, declines(s))
+	}
+	_, err := prepare(n, s, OpLinkInvite, OpParams{Label: "x"})
+	refusedWith(t, "a prepare after a decline", err, http.StatusTooManyRequests, "the user declined a link invite")
+
+	s = opSession(t, n)
+	op = mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "x"})
+	if _, err := n.d.adminDeclineOp(bg, op.ID, OpDecline{Cancel: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storedOp(t, n, op.ID); ok || declines(s) != 1 {
+		t.Fatalf("after a no in the terminal: %v, %d declines", ok, declines(s))
+	}
+	if _, err := n.d.adminDeclineOp(bg, op.ID, OpDecline{}); !errors.Is(err, errNoOp) {
+		t.Fatalf("a second decline: %v", err)
+	}
+
+	s = opSession(t, n)
+	op = mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "x"})
+	if _, err := n.d.declineOp(bg, opPeer, op.ID, OpDecline{Stop: true, Cancel: true}); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := n.d.store.OpStopped(s); err != nil || !on {
+		t.Fatalf("stopped %v %v", on, err)
+	}
+	if _, err := n.d.allowAsking("nobody"); !errors.Is(err, errUnknownSession) {
+		t.Fatalf("allow asking for no session: %v", err)
+	}
+	if _, err := n.d.allowAsking(s); err != nil {
+		t.Fatal(err)
+	}
+	mustPrepare(t, n, s, OpLinkRedeem, OpParams{Label: "x"})
+}
+
+func TestInviteAgain(t *testing.T) {
+	p, clock := newOpPair(t)
+	inv := p.invite("to beta")
+	for _, ref := range []string{inv.ID, "to beta"} {
+		if got, err := p.na.d.linkInvite(ref); err != nil || got != inv {
+			t.Fatalf("%s: %+v %v, want %+v", ref, got, err, inv)
+		}
+	}
+	none := func(what string, n *node, ref string) {
+		t.Helper()
+		_, err := n.d.linkInvite(ref)
+		refusedWith(t, what, err, http.StatusConflict, "has no invite to show")
+	}
+	p.redeem(inv.Invite, "to alpha", false, false)
+	none("on the redeemer's side", p.nb, inv.ID)
+	waitLinkState(t, p.na, inv.ID, store.LinkRedeemed)
+	none("a redeemed link", p.na, inv.ID)
+	if _, err := p.na.d.revokeLink(bg, inv.ID); err != nil {
+		t.Fatal(err)
+	}
+	none("an ended link", p.na, inv.ID)
+	late := p.invite("late")
+	clock.add(8 * 24 * time.Hour)
+	none("an expired invite", p.na, late.ID)
+}

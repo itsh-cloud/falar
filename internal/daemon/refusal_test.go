@@ -332,6 +332,51 @@ func TestAdminRoutesRefuse(t *testing.T) {
 	}
 }
 
+// TestAdminRoutesOwnMCP walks every admin route as the falar mcp of a
+// session, below its harness, with an operation it prepared: only the
+// operation's view and a dialog's confirmation let it in.
+func TestAdminRoutesOwnMCP(t *testing.T) {
+	self, err := proctab.Read(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := newNet(t, "alpha").nodes[0]
+	n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
+	s := linkSession(t, n, t.TempDir()).ID
+	ownedBy(t, n, s, self.PID, self.Start)
+	op, err := n.d.prepareOp(bg, Cred{PID: self.PID}, OpPrepare{Session: s, Kind: OpLinkInvite, Params: OpParams{Label: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv := newServer(n.d.log)
+	sv.core.Store(n.d)
+	sv.procs = callerBelow("node")
+	_, admin := serveSockets(t, sv)
+	var in []string
+	for _, r := range sv.adminRoutes() {
+		if r.open != "" {
+			continue
+		}
+		method, path, _ := strings.Cut(r.pattern, " ")
+		body := map[string]any{}
+		if strings.HasSuffix(r.pattern, "/"+OpStepConfirm) && strings.Contains(r.pattern, PathOps) {
+			body["dialog"] = true
+		}
+		code, msg := call(t, admin, method, strings.ReplaceAll(path, "{id}", op.ID), body, nil)
+		if code != http.StatusForbidden || msg != TextRefused {
+			in = append(in, r.pattern)
+		}
+	}
+	slices.Sort(in)
+	want := []string{"GET /ops/{id}", "POST /ops/{id}/confirm"}
+	if !slices.Equal(in, want) || !slices.Equal(slices.Sorted(maps.Keys(ownOpRoutes)), want) {
+		t.Fatalf("let in at %q, want %q", in, want)
+	}
+	if _, ok := storedOp(t, n, op.ID); !ok {
+		t.Fatal("a refused request ended the operation")
+	}
+}
+
 // TestRefusedRoutesDoNothing: a request straight to the socket from below
 // a live harness leaves the links and the device list as they were.
 func TestRefusedRoutesDoNothing(t *testing.T) {

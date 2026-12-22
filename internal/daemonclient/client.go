@@ -384,6 +384,42 @@ func (c *Client) PrepareOp(ctx context.Context, r daemon.OpPrepare) (daemon.OpPr
 	return call[daemon.OpPrepared](ctx, c, http.MethodPost, daemon.PathOps, r)
 }
 
+// DeclineOp ends an operation the user did not confirm: on the daemon
+// socket for the falar mcp that prepared it, on the admin socket for the
+// user's own terminal.
+func (c *Client) DeclineOp(ctx context.Context, id string, r daemon.OpDecline) error {
+	return c.do(ctx, http.MethodPost, daemon.OpPath(id, daemon.OpStepDecline), r, nil)
+}
+
+// Ops lists the operations that wait for the user on the admin socket.
+func (c *Client) Ops(ctx context.Context) ([]daemon.OpView, error) {
+	return call[[]daemon.OpView](ctx, c, http.MethodGet, daemon.PathOps, nil)
+}
+
+// OpView reads the facts of the operation ref, an ID or a code, on the
+// admin socket.
+func (c *Client) OpView(ctx context.Context, ref string) (daemon.OpView, error) {
+	return call[daemon.OpView](ctx, c, http.MethodGet, daemon.OpPath(ref, ""), nil)
+}
+
+// ConfirmOp runs an operation with what the user entered, on the admin
+// socket.
+func (c *Client) ConfirmOp(ctx context.Context, id string, r daemon.OpConfirm) (daemon.OpResult, error) {
+	return call[daemon.OpResult](ctx, c, http.MethodPost, daemon.OpPath(id, daemon.OpStepConfirm), r)
+}
+
+// LinkInviteAgain reads the invite of link again while nobody has redeemed
+// it, on the admin socket.
+func (c *Client) LinkInviteAgain(ctx context.Context, link string) (daemon.LinkInvite, error) {
+	return call[daemon.LinkInvite](ctx, c, http.MethodGet, daemon.LinkPath(link, daemon.LinkStepInvite), nil)
+}
+
+// AllowAsking lets a session prepare operations again, on the admin
+// socket.
+func (c *Client) AllowAsking(ctx context.Context, session string) error {
+	return c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(session)+"/asking", nil, nil)
+}
+
 // Account reads the account's ID and stored email address on the admin
 // socket.
 func (c *Client) Account(ctx context.Context) (api.Account, error) {

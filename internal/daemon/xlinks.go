@@ -424,6 +424,25 @@ func (d *daemon) inviteLink(ctx context.Context, r LinkInviteReq) (LinkInvite, e
 	return LinkInvite{ID: l.ID, Invite: inv.String(), ExpiresAt: l.ExpiresAt}, nil
 }
 
+// linkInvite rebuilds the invite of a link this side invited while nobody
+// has redeemed it.
+func (d *daemon) linkInvite(ref string) (LinkInvite, error) {
+	l, err := d.resolveLink(ref)
+	if err != nil {
+		return LinkInvite{}, err
+	}
+	sl, ok := d.currentLinkKeys().Get(l.ID)
+	if l.Role != store.LinkInviter || l.State != store.LinkInvited || !d.now().Before(l.ExpiresAt) || !ok || len(sl.Secret) != len(xlink.Secret{}) {
+		return LinkInvite{}, userErr(http.StatusConflict, "link %q has no invite to show", l.Label)
+	}
+	id, err := xlink.ParseID(l.ID)
+	if err != nil {
+		return LinkInvite{}, err
+	}
+	inv := xlink.Invite{Link: id, Sign: devicekey.NewSigner(sl.Seed).PublicKey(), Secret: xlink.Secret(sl.Secret)}
+	return LinkInvite{ID: l.ID, Invite: inv.String(), ExpiresAt: l.ExpiresAt}, nil
+}
+
 // redeemLink redeems an invite for a live session. The redemption is sealed
 // once and stored, with its key, before the post, and a redemption of the
 // same invite still waiting for the relay is resent instead.
