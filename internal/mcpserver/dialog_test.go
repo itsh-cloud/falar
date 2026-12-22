@@ -87,6 +87,7 @@ type fakeAdmin struct {
 	views               int
 	confirms            []daemon.OpConfirm
 	viewErrAfterConfirm error
+	ctxErr              error // of the last confirmation's context
 }
 
 func (a *fakeAdmin) OpView(_ context.Context, ref string) (daemon.OpView, error) {
@@ -99,13 +100,13 @@ func (a *fakeAdmin) OpView(_ context.Context, ref string) (daemon.OpView, error)
 	return a.view, a.viewErr
 }
 
-func (a *fakeAdmin) ConfirmOp(_ context.Context, id string, r daemon.OpConfirm) (daemon.OpResult, error) {
+func (a *fakeAdmin) ConfirmOp(ctx context.Context, id string, r daemon.OpConfirm) (daemon.OpResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if id != testOp {
 		return daemon.OpResult{}, fmt.Errorf("confirmation of %q", id)
 	}
-	a.confirms = append(a.confirms, r)
+	a.confirms, a.ctxErr = append(a.confirms, r), ctx.Err()
 	if a.viewErrAfterConfirm != nil {
 		a.viewErr = a.viewErrAfterConfirm
 	}
@@ -210,11 +211,25 @@ func (h *dialogHarness) answer(rs ...*mcp.ElicitResult) *dialogHarness {
 	return h
 }
 
-// change calls falar_link_change for the operation of the harness's kind.
+// toolCall is the call that prepares an operation of kind.
+func toolCall(kind string) (tool string, args map[string]any) {
+	switch kind {
+	case daemon.OpDeviceApprove:
+		return toolDeviceChange, map[string]any{"action": "approve"}
+	case daemon.OpDeviceRevoke:
+		return toolDeviceChange, map[string]any{"action": "revoke", "device": testJoiner.String()}
+	case daemon.OpWithdraw:
+		return toolWithdraw, nil
+	}
+	return toolLinkChange, linkKinds[kind]
+}
+
+// change calls the tool for the operation of the harness's kind.
 func (h *dialogHarness) change() (opOut, *mcp.CallToolResult) {
 	h.t.Helper()
 	var out opOut
-	res := callTool(h.t, h.cs, toolLinkChange, linkKinds[h.admin.view.Kind], &out)
+	tool, args := toolCall(h.admin.view.Kind)
+	res := callTool(h.t, h.cs, tool, args, &out)
 	return out, res
 }
 
@@ -350,7 +365,7 @@ func TestFormKeysAreFixedWords(t *testing.T) {
 			t.Errorf("%s: keys %q, want %q", kind, got, want[kind])
 		}
 	}
-	if _, ok := askRound(daemon.OpView{Kind: daemon.OpWithdraw}); ok {
+	if _, ok := askRound(daemon.OpView{Kind: "unknown"}); ok {
 		t.Error("a kind without a form has one")
 	}
 }
@@ -757,7 +772,8 @@ func invalidAnswer(what string) opOut {
 func (h *dialogHarness) manual() (cs *mcp.ClientSession, state string) {
 	h.t.Helper()
 	cs = h.connect(h.tools, multiRound, true)
-	res := callParams(h.t, cs, &mcp.CallToolParams{Name: toolLinkChange, Arguments: linkKinds[h.admin.view.Kind]}, nil)
+	tool, args := toolCall(h.admin.view.Kind)
+	res := callParams(h.t, cs, &mcp.CallToolParams{Name: tool, Arguments: args}, nil)
 	if !res.NeedsInput() || res.RequestState == "" {
 		h.t.Fatalf("no dialog: %+v", res)
 	}
@@ -768,7 +784,8 @@ func (h *dialogHarness) manual() (cs *mcp.ClientSession, state string) {
 // for an operation of kind.
 func reply(t *testing.T, cs *mcp.ClientSession, kind, state string, res mcp.InputResponseMap) (opOut, *mcp.CallToolResult) {
 	t.Helper()
-	r := callParams(t, cs, &mcp.CallToolParams{Name: toolLinkChange, Arguments: linkKinds[kind], RequestState: state, InputResponses: res}, nil)
+	tool, args := toolCall(kind)
+	r := callParams(t, cs, &mcp.CallToolParams{Name: tool, Arguments: args, RequestState: state, InputResponses: res}, nil)
 	var out opOut
 	if !r.NeedsInput() && !r.IsError {
 		b, _ := json.Marshal(r.StructuredContent)

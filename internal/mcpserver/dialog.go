@@ -149,7 +149,7 @@ func readAnswer(res mcp.InputResponseMap, r round) (answer, error) {
 	if _, ok := a.Values[r.Confirm]; !ok {
 		return answer{}, errAnswer
 	}
-	a.Stop = a.yes("stop" + strings.TrimPrefix(r.Confirm, "confirm"))
+	a.Stop = a.yes("stop" + r.Confirm[len(r.Confirm)-1:]) // the same step's
 	a.Run = a.yes(r.Confirm) && !a.Stop
 	return a, nil
 }
@@ -197,8 +197,12 @@ type dialogs struct {
 type dialogOp struct {
 	prepared daemon.OpPrepared
 	view     daemon.OpView
-	done     *opOut
-	last     round // the form that shows the outcome
+	// approving is what the first step of a device approval returned. Once
+	// it is set, the pairing is under way and has to end with a yes or an
+	// abort.
+	approving *daemon.Approving
+	done      *opOut
+	last      round // the form that shows the outcome
 }
 
 func newDialogs(now func() time.Time) *dialogs {
@@ -318,6 +322,9 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 	if err != nil && !expired || !ok || st.Kind != o.view.Kind {
 		return nil, opOut{Status: opPending, Text: textUnmatched}, nil
 	}
+	if o.approving != nil {
+		return t.finishApproval(ctx, st.Op, o, answers, expired)
+	}
 	if o.done != nil { // the round only showed the outcome
 		t.dialogs.release(st.Op)
 		out := *o.done
@@ -337,7 +344,10 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 	if ans.Run {
 		return t.run(ctx, req, st, o, ans)
 	}
-	if err := t.c.DeclineOp(ctx, st.Op, daemon.OpDecline{Stop: ans.Stop, Cancel: ans.Cancel}); err != nil || ans.Cancel {
+	// Closing the dialog leaves a link operation waiting and declines any
+	// other, as the daemon has it.
+	waits := ans.Cancel && strings.HasPrefix(st.Kind, "link_")
+	if err := t.c.DeclineOp(ctx, st.Op, daemon.OpDecline{Stop: ans.Stop, Cancel: ans.Cancel}); err != nil || waits {
 		return t.leave(o.prepared)
 	}
 	t.dialogs.release(st.Op)
@@ -358,12 +368,21 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 		return t.leave(o.prepared)
 	}
 	res, err := a.ConfirmOp(ctx, st.Op, c)
+	if err != nil && st.Kind == daemon.OpWithdraw && mayHaveGone(err) {
+		t.dialogs.release(st.Op)
+		return nil, opOut{}, errors.New(placeholderWithdrawMayHaveGone)
+	}
 	if err != nil && stillWaits(ctx, a, st.Op, err) {
 		return t.leave(o.prepared)
 	}
 	if err != nil {
 		t.dialogs.release(st.Op)
 		return nil, opOut{}, opErr(err)
+	}
+	if res.Approving != nil {
+		t.dialogs.set(st.Op, func(o *dialogOp) { o.approving = res.Approving })
+		st.Step = 2
+		return t.show(ctx, req, st, codeRound(o.view, *res.Approving))
 	}
 	out, err := outcome(o.view, c, res)
 	if err != nil {
