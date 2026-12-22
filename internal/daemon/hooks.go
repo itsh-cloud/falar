@@ -150,6 +150,7 @@ func (d *daemon) hookEvent(ctx context.Context, e HookEvent) (HookAnswer, error)
 type hookRows struct {
 	headers []header // for an event that may inject
 	unread  []int64  // for a Codex stop
+	update  string   // a new release this answer tells of
 }
 
 func (d *daemon) answerHook(e HookEvent, claim *atomic.Int32) (HookAnswer, error) {
@@ -176,6 +177,9 @@ func (d *daemon) answerHook(e HookEvent, claim *atomic.Int32) (HookAnswer, error
 			return HookAnswer{}, err
 		}
 		stopped = d.chain.Stops().Any() // again after the reads, as in checkWake
+		if !stopped && (e.Event == HookSessionStart || e.Event == HookUserPromptSubmit) {
+			pre.update = d.updateNotice()
+		}
 	}
 	a, turnEnded := d.turnHook(s.ID, !s.EndedAt.IsZero(), e, stopped, pre, claim)
 	if turnEnded {
@@ -237,6 +241,9 @@ func (d *daemon) turnHook(session string, gone bool, e HookEvent, stopped bool, 
 		a.Context = headers(pre.headers, t)
 	}
 	t.afterStart = e.Event == HookSessionStart && a.Context != ""
+	if answered && pre.update != "" { // after afterStart, since it counts no messages
+		a.Context = strings.TrimPrefix(a.Context+"\n"+pre.update, "\n")
+	}
 	return a, turnEnded
 }
 

@@ -63,10 +63,14 @@ type Status struct {
 	Stops      Stops        `json:"stops"`
 	Warnings   []Warning    `json:"warnings"`
 	// MoreWarnings counts the stored warnings Warnings leaves out.
-	MoreWarnings int                `json:"more_warnings,omitempty"`
-	Unread       int                `json:"unread"`
-	Version      string             `json:"version"`
-	Sessions     []LocalSessionInfo `json:"sessions"`
+	MoreWarnings int    `json:"more_warnings,omitempty"`
+	Unread       int    `json:"unread"`
+	Version      string `json:"version"`
+	// LatestVersion is the latest release when it is newer than Version;
+	// like the directories, /status sends it only when asked, with
+	// latest=1.
+	LatestVersion string             `json:"latest_version,omitempty"`
+	Sessions      []LocalSessionInfo `json:"sessions"`
 	// Links counts the links that have not ended.
 	Links int `json:"links"`
 }
@@ -768,7 +772,11 @@ func (sv *server) handler(admin bool) http.Handler {
 		if d := sv.core.Load(); d != nil {
 			st = d.status()
 		}
-		if r.URL.Query().Get("dirs") != "1" {
+		q := r.URL.Query()
+		if q.Get("latest") != "1" {
+			st.LatestVersion = ""
+		}
+		if q.Get("dirs") != "1" {
 			for i := range st.Sessions {
 				st.Sessions[i].Dir = ""
 			}

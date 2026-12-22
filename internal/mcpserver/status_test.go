@@ -52,6 +52,19 @@ func TestStatusState(t *testing.T) {
 	}
 }
 
+func TestStatusTellsOfAnUpdate(t *testing.T) {
+	for latest, want := range map[string]string{
+		"":       "",
+		"v0.4.0": "falar v0.4.0 is available, this machine runs v0.3.0. Tell your user. Run falar upgrade only when they ask you to.",
+	} {
+		var out statusOut
+		callTool(t, connect(t, &fakeDaemon{status: &daemon.Status{State: daemon.StateRunning, Version: "v0.3.0", LatestVersion: latest}}), "falar_status", nil, &out)
+		if out.Update != want {
+			t.Errorf("latest %q: update %q", latest, out.Update)
+		}
+	}
+}
+
 func TestStatusAlarms(t *testing.T) {
 	claims := map[devicekey.ID]string{goneID: "advertised a chain head the relay does not serve", betaID: "advertised a chain head that conflicts with the verified chain"}
 	st := daemon.Status{State: daemon.StateRunning, Connected: true, DeviceID: selfID, DeviceName: "alpha",

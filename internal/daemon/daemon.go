@@ -106,6 +106,8 @@ type config struct {
 	hookBudget time.Duration
 	// opCode draws the code of an operation of kind; nil: newOpCode.
 	opCode func(kind string) string
+	// updates looks for new releases; nil: this daemon does not.
+	updates *updates
 }
 
 // daemon is the running state of one device's daemon.
@@ -148,7 +150,8 @@ type daemon struct {
 	linkKeys  keystore.LinkKeys
 	linkSyncs *dirtySet // links an xlink event asks to sync
 
-	opMu sync.Mutex // one prepare at a time, so its limits hold
+	opMu     sync.Mutex // one prepare at a time, so its limits hold
+	updateMu sync.Mutex // one update notice at a time
 
 	mu           sync.Mutex
 	state        string
@@ -609,6 +612,9 @@ func (d *daemon) status() Status {
 	d.mu.Unlock()
 	out := Status{State: state, Account: d.account, DeviceID: d.self, DeviceName: d.deviceName(),
 		ChainSeq: st.Seq(), Stops: d.chain.Stops(), Warnings: []Warning{}, Version: Version, Sessions: []LocalSessionInfo{}}
+	if v, ok := d.newerRelease(); ok {
+		out.LatestVersion = v.String()
+	}
 	if s != nil && state == StateRunning {
 		out.Transport = string(s.Transport())
 		out.Connected = out.Transport != ""
@@ -718,12 +724,13 @@ func Run(ctx context.Context, dirs paths.Dirs) error {
 		case err == nil:
 			log.Info("daemon running", "device", d.self.String())
 			sv.endLoad(d)
-			// Detection and key pruning run outside run, so they go on
-			// while the relay refuses the token.
+			// Detection, key pruning and the look for a new release run
+			// outside run, so they go on while the relay refuses the token.
 			dctx, dcancel := context.WithCancel(ctx)
 			var detect sync.WaitGroup
 			detect.Go(func() { d.detectLoop(dctx) })
 			detect.Go(func() { d.pruneLoop(dctx) })
+			detect.Go(func() { d.updateLoop(dctx) })
 			// A login that stores another token ends run as well: the
 			// relay then refuses the old token on every request, while a
 			// stream opened with it may stay up.
@@ -818,14 +825,15 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 		_ = st.Close()
 		return nil, nil, err
 	}
-	// An unreadable config.json only keeps bypass-mode sessions asleep.
+	// An unreadable config.json only keeps bypass-mode sessions asleep and
+	// the daemon from looking for new releases.
 	conf, err := paths.LoadConfig(dirs)
 	if err != nil {
-		log.Warn("cannot read config.json; sessions in bypass mode are not woken", "err", err)
+		log.Warn("cannot read config.json; sessions in bypass mode are not woken, and falar does not look for new releases", "err", err)
 	}
 	d, err := newDaemon(config{dirs: dirs, store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, linkKeys: linkKeys, linkKeySaver: lks,
 		log: log, rotateEvery: rotation,
-		wakeBypass: conf.WakeBypassSessions})
+		wakeBypass: conf.WakeBypassSessions, updates: newUpdates(conf, Version)})
 	if err != nil {
 		_ = st.Close()
 		return nil, nil, err

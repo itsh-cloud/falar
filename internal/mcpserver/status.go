@@ -53,6 +53,9 @@ func (t *tools) status(ctx context.Context, req *mcp.CallToolRequest, _ struct{}
 	if st.DeviceID != (devicekey.ID{}) {
 		out.DeviceID = st.DeviceID.String()
 	}
+	if st.LatestVersion != "" {
+		out.Update = daemon.TextUpdate(st.LatestVersion, st.Version)
+	}
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil
 }
