@@ -180,7 +180,7 @@ func warnings(st daemon.Status, names deviceNames) []string {
 		if n == 1 {
 			verb = "is"
 		}
-		out = append(out, daemon.Plural(n, "more warning", "more warnings")+" "+verb+" stored but not shown; no falar command lists them.")
+		out = append(out, daemon.Plural(n, "more warning", "more warnings")+" "+verb+" not shown.")
 	}
 	return out
 }
