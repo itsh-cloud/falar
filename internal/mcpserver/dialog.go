@@ -344,9 +344,7 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 	if ans.Run {
 		return t.run(ctx, req, st, o, ans)
 	}
-	// Closing the dialog leaves a link operation waiting and declines any
-	// other, as the daemon has it.
-	waits := ans.Cancel && strings.HasPrefix(st.Kind, "link_")
+	waits := ans.Cancel && daemon.OpWaitsAfterCancel(st.Kind)
 	if err := t.c.DeclineOp(ctx, st.Op, daemon.OpDecline{Stop: ans.Stop, Cancel: ans.Cancel}); err != nil || waits {
 		return t.leave(o.prepared)
 	}
