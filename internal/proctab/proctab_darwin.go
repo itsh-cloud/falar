@@ -2,6 +2,7 @@ package proctab
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"path/filepath"
 	"syscall"
@@ -33,6 +34,11 @@ func Read(pid int) (Proc, error) {
 			if a := argv0(b); a != "" {
 				p.Name = filepath.Base(a)
 			}
+		}
+	}
+	if HarnessName(p.Name) == "" {
+		if path, err := Executable(pid); err == nil {
+			p.Name = cmp.Or(installName(path), p.Name)
 		}
 	}
 	return p, nil

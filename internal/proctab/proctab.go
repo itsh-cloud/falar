@@ -5,6 +5,7 @@ package proctab
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"falar.dev/falar/protocol/api"
@@ -14,7 +15,8 @@ import (
 var ErrGone = os.ErrProcessDone
 
 // Proc is one process. Start is the kernel's start time in its own unit:
-// one PID with equal values is the same process. TTY is the device number
+// one PID with equal values is the same process. Name is the harness's for a
+// process whose executable lies where that harness installs its versions. TTY is the device number
 // of the controlling terminal, 0 when there is none.
 type Proc struct {
 	PID, PPID int
@@ -53,6 +55,18 @@ func Same(read func(int) (Proc, error), pid int, start int64) bool {
 		return !errors.Is(err, ErrGone)
 	}
 	return p.StartedAt(start)
+}
+
+// installName is the known harness whose native install the executable path
+// belongs to, or "": <name>/versions/<file>, where the file is named for
+// the version, so the process can be too.
+func installName(path string) string {
+	versions := filepath.Dir(path)
+	name := filepath.Base(filepath.Dir(versions))
+	if filepath.Base(versions) == "versions" && (name == "claude" || name == "codex") {
+		return name
+	}
+	return ""
 }
 
 // HarnessName is the harness a process of this name is, or "" for none

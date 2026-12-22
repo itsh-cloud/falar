@@ -2,6 +2,7 @@ package proctab
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,7 +23,13 @@ func Read(pid int) (Proc, error) {
 	if err != nil {
 		return Proc{}, err
 	}
-	return parseStat(pid, b)
+	p, err := parseStat(pid, b)
+	if err == nil && HarnessName(p.Name) == "" {
+		if path, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
+			p.Name = cmp.Or(installName(path), p.Name)
+		}
+	}
+	return p, err
 }
 
 // parseStat reads the content of /proc/<pid>/stat. The name sits in
