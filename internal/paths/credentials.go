@@ -168,8 +168,8 @@ type Config struct {
 }
 
 // LoadConfig reads Config/config.json; a missing file or relay means
-// DefaultRelay, and a missing update_check that it is on. The file is not secret, but others must not be able to
-// change where this device logs in.
+// DefaultRelay, and a missing update_check that it is on. The file is not
+// secret, but others must not be able to change where this device logs in.
 func LoadConfig(d Dirs) (Config, error) {
 	c := Config{Relay: DefaultRelay, UpdateCheck: true}
 	b, err := readOwned(d.ConfigFile(), 0o022)
