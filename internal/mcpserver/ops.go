@@ -211,9 +211,14 @@ func askRound(v daemon.OpView) (round, bool) {
 }
 
 // answerField is the decision of a first form. While the form is open
-// nothing else names the code.
+// nothing else names the code. For a device approval the command is no way
+// to look, since it starts the approval at once.
 func answerField(v daemon.OpView, title, yes string) field {
-	return field{Name: "answer1", Title: title, Description: "All details: falar confirm " + v.Code + " in a terminal",
+	hint := "All details: falar confirm " + v.Code + " in a terminal"
+	if v.Kind == daemon.OpDeviceApprove {
+		hint = "Or in a terminal: falar confirm " + v.Code
+	}
+	return field{Name: "answer1", Title: title, Description: hint,
 		Choices: []choice{{answerNo, "No"}, {answerYes, yes}, {answerStop, "No, and stop asking"}}}
 }
 
