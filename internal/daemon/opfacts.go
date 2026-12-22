@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -54,7 +55,7 @@ var opTitles = map[string]string{
 func OpTitle(kind string) string { return opTitles[kind] }
 
 // opFacts is what an operation rests on, read from the daemon's state now,
-// or for a pairing from the relay. Link is the zero link for a kind that
+// or for a pairing and the account from the relay. Link is the zero link for a kind that
 // names none, and its holder is the session itself. Enrolled are the IDs of
 // the devices added through the enrollment keys of device.
 type opFacts struct {
@@ -65,6 +66,7 @@ type opFacts struct {
 	waiting  int // devices that wait for an approval
 	device   DeviceInfo
 	enrolled []string
+	account  api.Account
 }
 
 // unreadFacts is a failure to ask the relay for a fact. It says nothing
@@ -93,6 +95,10 @@ func (d *daemon) readOpFacts(ctx context.Context, o store.Op) (opFacts, error) {
 	switch o.Kind {
 	case OpDeviceApprove, OpDeviceRevoke:
 		err = d.deviceFacts(ctx, o, &f)
+	case OpWithdraw:
+		if f.account, err = d.accountInfo(ctx); err != nil {
+			err = unreadFacts{err}
+		}
 	}
 	return f, err
 }
@@ -120,9 +126,10 @@ func (f opFacts) digest(kind string) string {
 		DeviceName string       `json:"device_name"`
 		ThisDevice bool         `json:"this_device"`
 		Enrolled   []string     `json:"enrolled"`
+		Account    api.Account  `json:"account"`
 	}{kind, f.session.ID, f.session.Name, f.session.Dir, f.link.ID, f.link.Label, f.link.State,
 		f.link.SessionName, f.link.Workdir, f.link.FilesIn, f.link.Wake,
-		f.pairing.ID, f.pairing.JoinerDevice, f.device.ID, f.device.Name, f.device.Self, f.enrolled}) // nothing that can fail to encode
+		f.pairing.ID, f.pairing.JoinerDevice, f.device.ID, f.device.Name, f.device.Self, f.enrolled, f.account}) // nothing that can fail to encode
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -233,6 +240,9 @@ func (d *daemon) viewOp(ctx context.Context, o store.Op) (OpView, error) {
 			fact("Stays active, added through its enrollment keys", id)
 		}
 		v.Chosen = append(v.Chosen, OpFact{"Name the device gave itself", f.device.Name})
+	case OpWithdraw:
+		fact("Contract", "falar account "+f.account.ID+" at "+RelayHost(d.cfg.creds.Relay))
+		fact("Receipt", cmp.Or(f.account.Email, "none stored"))
 	}
 	if o.Kind == OpLinkRedeem || o.Kind == OpLinkScope {
 		fact("Files in your agent proposed", yesNo(valueOr(f.params.Files, false)))

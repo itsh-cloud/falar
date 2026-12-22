@@ -417,6 +417,8 @@ func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time
 			return OpParams{}, err
 		}
 		return OpParams{Device: dev.ID.String()}, nil
+	case OpWithdraw:
+		return OpParams{}, nil // its facts are read next, which needs a login
 	}
 	return OpParams{}, userErr(http.StatusBadRequest, "unknown kind of operation %q", kind)
 }
@@ -495,6 +497,13 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 	case o.Kind == OpDeviceApprove:
 		return d.startApproval(ctx, o)
 	}
+	if o.Kind == OpWithdraw {
+		// Checked before the operation is used up, since a session can
+		// prepare only one an hour.
+		if err := CheckWithdraw(api.Withdraw{Name: r.Name, Email: r.Email}); err != nil {
+			return OpResult{}, userErr(http.StatusBadRequest, "%s", err.Error())
+		}
+	}
 	if _, ok, err := d.store.TakeOp(o.ID, 0); err != nil || !ok {
 		return OpResult{}, cmp.Or(err, errNoOp)
 	}
@@ -520,6 +529,12 @@ func (d *daemon) runOp(ctx context.Context, kind string, f opFacts, r OpConfirm)
 			return OpResult{}, err
 		}
 		return OpResult{Revoked: &rev}, nil
+	case OpWithdraw:
+		w, err := d.withdraw(ctx, api.Withdraw{Name: r.Name, Email: r.Email})
+		if err != nil {
+			return OpResult{}, err
+		}
+		return OpResult{Withdrawn: &w}, nil
 	}
 	l, err := d.heldLink(f.session.ID, f.params.Link)
 	if err != nil {
