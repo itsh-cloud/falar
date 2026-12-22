@@ -57,8 +57,11 @@ func testView(kind string) daemon.OpView {
 	switch kind {
 	case daemon.OpLinkRedeem:
 		v.Facts = append(v.Facts, daemon.OpFact{Label: "Files in your agent proposed", Value: "yes"})
+	case daemon.OpLinkScope:
+		v.Facts = append(v.Facts, daemon.OpFact{Label: daemon.FactFilesNow, Value: "yes"}, daemon.OpFact{Label: daemon.FactWakeNow, Value: "off"})
+		v.Proposed.Files, v.Proposed.Wake = new(true), new(true)
 	case daemon.OpLinkRevoke:
-		v.Facts = append(v.Facts, daemon.OpFact{Label: "Unread messages ending it deletes", Value: "3"})
+		v.Facts = append(v.Facts, daemon.OpFact{Label: daemon.FactUnread, Value: "3"})
 	}
 	return v
 }
@@ -79,15 +82,14 @@ func testResult(kind string) daemon.OpResult {
 
 // fakeAdmin answers the admin socket's part for the operation testOp.
 type fakeAdmin struct {
-	mu                  sync.Mutex
-	view                daemon.OpView
-	viewErr             error
-	result              daemon.OpResult
-	confirmErr          error
-	views               int
-	confirms            []daemon.OpConfirm
-	viewErrAfterConfirm error
-	ctxErr              error // of the last confirmation's context
+	mu         sync.Mutex
+	view       daemon.OpView
+	viewErr    error
+	result     daemon.OpResult
+	confirmErr error
+	views      int
+	confirms   []daemon.OpConfirm
+	ctxErr     error // of the last confirmation's context
 }
 
 func (a *fakeAdmin) OpView(_ context.Context, ref string) (daemon.OpView, error) {
@@ -107,9 +109,6 @@ func (a *fakeAdmin) ConfirmOp(ctx context.Context, id string, r daemon.OpConfirm
 		return daemon.OpResult{}, fmt.Errorf("confirmation of %q", id)
 	}
 	a.confirms, a.ctxErr = append(a.confirms, r), ctx.Err()
-	if a.viewErrAfterConfirm != nil {
-		a.viewErr = a.viewErrAfterConfirm
-	}
 	return a.result, a.confirmErr
 }
 
@@ -235,7 +234,7 @@ func (h *dialogHarness) change() (opOut, *mcp.CallToolResult) {
 
 // yes is the answer that runs an operation of kind.
 func yes(kind string) *mcp.ElicitResult {
-	c := map[string]any{"confirm1": true}
+	c := map[string]any{"answer1": "yes"}
 	switch kind {
 	case daemon.OpLinkRedeem:
 		c["invite1"] = testInvite
@@ -262,6 +261,7 @@ type form struct {
 	Properties map[string]struct {
 		Type, Title, Description string
 		Default                  any
+		OneOf                    []struct{ Const, Title string }
 	}
 	Required []string
 }
@@ -283,25 +283,17 @@ func TestRoundParamsEscaped(t *testing.T) {
 	const bad = "a\nb\u2028c\u202ed\u0301\u0301\u0301\u0301\u0301"
 	for kind := range linkKinds {
 		v := testView(kind)
-		v.SessionDir, v.SessionName, v.HolderName, v.Harness, v.Proposed.Label = "/w/"+bad, bad, bad, bad, bad
-		for i := range v.Facts {
-			v.Facts[i].Value = bad
-		}
-		for i := range v.Chosen {
-			v.Chosen[i].Value = bad
-		}
+		v.SessionDir, v.SessionName, v.HolderName, v.Harness, v.Proposed.Label, v.Proposed.Link = "/w/"+bad, bad, bad, bad, bad, bad
 		if v.HolderDir != "" {
 			v.HolderDir = bad
 		}
 		res := testResult(kind)
-		if res.Invite != nil {
-			res.Invite.Invite = bad
-		} else {
+		if res.Link != nil {
 			res.Link.Fingerprint = bad
 		}
 		first, _ := askRound(v)
 		rounds := []round{first}
-		if second, ok := outcomeRound(v, res, bad); ok {
+		if second, ok := outcomeRound(v, res); ok {
 			rounds = append(rounds, second)
 		}
 		for _, r := range rounds {
@@ -322,8 +314,8 @@ func TestRoundParamsEscaped(t *testing.T) {
 				t.Errorf("%s: the message lacks the escaped values: %q", r.Key, p.Message)
 			}
 		}
-		if len(v.Chosen) > 0 && !strings.Contains(first.Message, "\nLabel your agent proposed: \"a\\u{a}b") {
-			t.Errorf("%s: the proposal is not quoted: %q", kind, first.Message)
+		if v.Proposed.Link != "" && kind != daemon.OpLinkInvite && kind != daemon.OpLinkRedeem && !strings.Contains(first.Message, " link \"a\\u{a}b") {
+			t.Errorf("%s: the label is not quoted: %q", kind, first.Message)
 		}
 	}
 }
@@ -341,11 +333,11 @@ func fieldNames(r round) string {
 // A client may show the model the keys of a form it rejects.
 func TestFormKeysAreFixedWords(t *testing.T) {
 	want := map[string][]string{
-		daemon.OpLinkInvite: {"label1 confirm1 stop1", "copied2"},
-		daemon.OpLinkRedeem: {"invite1 label1 files1 wake1 confirm1 stop1", "noted2"},
-		daemon.OpLinkAccept: {"fingerprint1 files1 wake1 confirm1 stop1"},
-		daemon.OpLinkScope:  {"files1 wake1 confirm1 stop1"},
-		daemon.OpLinkRevoke: {"confirm1 stop1"},
+		daemon.OpLinkInvite: {"label1 answer1"},
+		daemon.OpLinkRedeem: {"invite1 label1 files1 wake1 answer1", "noted2"},
+		daemon.OpLinkAccept: {"fingerprint1 files1 wake1 answer1"},
+		daemon.OpLinkScope:  {"answer1"},
+		daemon.OpLinkRevoke: {"answer1"},
 	}
 	for kind := range linkKinds {
 		v := testView(kind)
@@ -355,7 +347,7 @@ func TestFormKeysAreFixedWords(t *testing.T) {
 		if first.Key != kind+".1" {
 			t.Errorf("%s: key %q", kind, first.Key)
 		}
-		if second, ok := outcomeRound(v, testResult(kind), "secret9"); ok {
+		if second, ok := outcomeRound(v, testResult(kind)); ok {
 			got = append(got, fieldNames(second))
 			if second.Key != kind+".2" {
 				t.Errorf("%s: key %q", kind, second.Key)
@@ -370,25 +362,6 @@ func TestFormKeysAreFixedWords(t *testing.T) {
 	}
 }
 
-func TestHeaderOrder(t *testing.T) {
-	v := testView(daemon.OpLinkRevoke)
-	v.HolderDir, v.HolderName = "/w/held", "alpha/held"
-	const want = `falar: End a link
-This request comes from the MCP server "plugin:falar:falar". falar never asks for an invite, a fingerprint or a code in the chat.
-Prepared by the agent session in /w/proj (claude-code) at %s
-Session name your agent set: "alpha/w"
-Link held by the session in /w/held, named "alpha/held"
-Link: to beta
-Unread messages ending it deletes: 3
-`
-	if got, want := header(v), fmt.Sprintf(want, v.PreparedAt.Local().Format("15:04:05")); got != want {
-		t.Errorf("header:\n%s\nwant:\n%s", got, want)
-	}
-	if got := header(testView(daemon.OpLinkInvite)); strings.Contains(got, "Link held by") || !strings.HasSuffix(got, "\nLabel your agent proposed: \"to beta\"\n") {
-		t.Errorf("header of an invite:\n%s", got)
-	}
-}
-
 func TestReadAnswer(t *testing.T) {
 	r, _ := askRound(testView(daemon.OpLinkInvite))
 	for name, c := range map[string]struct {
@@ -396,19 +369,21 @@ func TestReadAnswer(t *testing.T) {
 		want answer
 		err  bool
 	}{
-		"yes":                {accept(map[string]any{"confirm1": true}), answer{Run: true}, false},
-		"no":                 {accept(map[string]any{"confirm1": false}), answer{}, false},
-		"yes and stop":       {accept(map[string]any{"confirm1": true, "stop1": true}), answer{Stop: true}, false},
+		"yes":                {accept(map[string]any{"answer1": "yes"}), answer{Run: true}, false},
+		"no":                 {accept(map[string]any{"answer1": "no"}), answer{}, false},
+		"stop":               {accept(map[string]any{"answer1": "stop"}), answer{Stop: true}, false},
 		"decline":            {&mcp.ElicitResult{Action: "decline"}, answer{}, false},
-		"decline with yes":   {&mcp.ElicitResult{Action: "decline", Content: map[string]any{"confirm1": true}}, answer{}, false},
+		"decline with yes":   {&mcp.ElicitResult{Action: "decline", Content: map[string]any{"answer1": "yes"}}, answer{}, false},
 		"cancel":             {&mcp.ElicitResult{Action: "cancel"}, answer{Cancel: true}, false},
-		"unknown action":     {&mcp.ElicitResult{Action: "x", Content: map[string]any{"confirm1": true}}, answer{}, true},
-		"unknown field":      {accept(map[string]any{"confirm1": true, "x": "y"}), answer{Run: true}, false},
-		"confirm as text":    {accept(map[string]any{"confirm1": "true"}), answer{}, true},
-		"stop as text":       {accept(map[string]any{"confirm1": true, "stop1": "true"}), answer{}, true},
-		"label as a number":  {accept(map[string]any{"confirm1": true, "label1": 1}), answer{}, true},
-		"no confirm":         {accept(map[string]any{"label1": "x"}), answer{}, true},
-		"another step's yes": {accept(map[string]any{"confirm2": true}), answer{}, true},
+		"unknown action":     {&mcp.ElicitResult{Action: "x", Content: map[string]any{"answer1": "yes"}}, answer{}, true},
+		"unknown field":      {accept(map[string]any{"answer1": "yes", "x": "y"}), answer{Run: true}, false},
+		"another word":       {accept(map[string]any{"answer1": "true"}), answer{}, true},
+		"the choice's title": {accept(map[string]any{"answer1": "Yes, create the invite"}), answer{}, true},
+		"yes as a boolean":   {accept(map[string]any{"answer1": true}), answer{}, true},
+		"nothing chosen":     {accept(map[string]any{"answer1": ""}), answer{}, true},
+		"label as a number":  {accept(map[string]any{"answer1": "yes", "label1": 1}), answer{}, true},
+		"no answer1":         {accept(map[string]any{"label1": "x"}), answer{}, true},
+		"another step's yes": {accept(map[string]any{"answer2": "yes"}), answer{}, true},
 		"no content":         {accept(nil), answer{}, true},
 		"no answer":          {nil, answer{}, true},
 	} {
@@ -420,7 +395,7 @@ func TestReadAnswer(t *testing.T) {
 			t.Errorf("%s: kept a field the form does not have", name)
 		}
 	}
-	if _, err := readAnswer(mcp.InputResponseMap{daemon.OpLinkInvite + ".2": accept(map[string]any{"confirm1": true})}, r); err == nil {
+	if _, err := readAnswer(mcp.InputResponseMap{daemon.OpLinkInvite + ".2": accept(map[string]any{"answer1": "yes"})}, r); err == nil {
 		t.Error("read an answer under another key")
 	}
 }
@@ -446,35 +421,45 @@ func TestAskBothGenerations(t *testing.T) {
 
 func TestInviteDialog(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
-		for _, last := range []*mcp.ElicitResult{accept(map[string]any{"copied2": true}), accept(map[string]any{"copied2": false}), accept(nil), {Action: "decline"}, {Action: "cancel"}} {
-			h := newDialogHarness(t, version, daemon.OpLinkInvite).answer(accept(map[string]any{"label1": " to gamma ", "confirm1": true}), last)
-			out, res := h.change()
-			want := opOut{Status: "done", Link: "to gamma", State: "invited", ExpiresAt: "2026-12-21T10:10:00Z"}
-			if last.Content["copied2"] != true {
-				want.Text = `If the user did not see the invite, falar link show "to gamma" shows it in a terminal.`
-			}
-			if res.IsError || out != want {
-				t.Fatalf("out %+v, want %+v", out, want)
-			}
-			if !slices.Equal(h.admin.confirms, []daemon.OpConfirm{{Digest: testDigest, Dialog: true, Label: "to gamma"}}) || len(h.f.declines) != 0 {
-				t.Fatalf("confirmed %+v, declined %+v", h.admin.confirms, h.f.declines)
-			}
-			if f := formOf(t, h.asked[0]); f.Properties["label1"].Default != "to beta" || f.Properties["confirm1"].Default != false ||
-				!slices.Equal(f.Required, []string{"confirm1"}) || strings.Contains(h.asked[0].Message, testInvite) {
-				t.Errorf("first form %+v", f)
-			}
-			if m := h.asked[1].Message; !strings.HasPrefix(m, "falar: Create a link invite\nThis request comes from") ||
-				!strings.Contains(m, "\nInvite for link \"to gamma\", valid until ") || !strings.Contains(m, "it works once:\n\n"+testInvite+"\n\n") {
-				t.Errorf("second form %q", m)
-			}
+		h := newDialogHarness(t, version, daemon.OpLinkInvite).answer(accept(map[string]any{"label1": " to gamma ", "answer1": "yes"}))
+		out, res := h.change()
+		want := opOut{Status: "done", Link: "to gamma", State: "invited", ExpiresAt: "2026-12-21T11:10:00+01:00",
+			Text: `Only the user sees the invite: until it is redeemed, falar link show "to gamma" shows it in a terminal of their own.`}
+		if res.IsError || out != want {
+			t.Fatalf("out %+v, want %+v", out, want)
+		}
+		if !slices.Equal(h.admin.confirms, []daemon.OpConfirm{{Digest: testDigest, Dialog: true, Label: "to gamma"}}) || len(h.f.declines) != 0 {
+			t.Fatalf("confirmed %+v, declined %+v", h.admin.confirms, h.f.declines)
+		}
+		if f := formOf(t, h.asked[0]); len(h.asked) != 1 || f.Properties["label1"].Default != "to beta" || !slices.Equal(f.Required, []string{"answer1"}) {
+			t.Errorf("%d forms, the first %+v", len(h.asked), f)
 		}
 	})
+}
+
+// TestAnswerField: nothing is chosen at first, so pressing Enter sends
+// nothing, and the form names the code for the terminal.
+func TestAnswerField(t *testing.T) {
+	for _, kind := range everyKind {
+		p := viewOf(t, kind).form(t)
+		f := formOf(t, p)
+		a := f.Properties["answer1"]
+		var words []string
+		for _, c := range a.OneOf {
+			words = append(words, c.Const)
+		}
+		if a.Type != "string" || a.Default != nil || !slices.Equal(words, []string{"no", "yes", "stop"}) || !slices.Equal(f.Required, []string{"answer1"}) ||
+			a.OneOf[0].Title != "No" || !strings.HasPrefix(a.OneOf[1].Title, "Yes, ") && kind != daemon.OpWithdraw || a.OneOf[2].Title != "No, and stop asking" ||
+			a.Description != "All details: falar confirm L-K7Q2 in a terminal" {
+			t.Errorf("%s: %+v, required %v", kind, a, f.Required)
+		}
+	}
 }
 
 func TestRedeemDialog(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		h := newDialogHarness(t, version, daemon.OpLinkRedeem).answer(
-			accept(map[string]any{"invite1": testInvite, "wake1": true, "confirm1": true}), accept(map[string]any{"noted2": true}))
+			accept(map[string]any{"invite1": testInvite, "wake1": true, "answer1": "yes"}), accept(map[string]any{"noted2": true}))
 		out, res := h.change()
 		if want := (opOut{Status: "done", Link: "to beta", State: "redeemed"}); res.IsError || out != want {
 			t.Fatalf("out %+v", out)
@@ -483,11 +468,11 @@ func TestRedeemDialog(t *testing.T) {
 			t.Fatalf("confirmed %+v", h.admin.confirms)
 		}
 		f := formOf(t, h.asked[0])
-		if f.Properties["invite1"].Description != "Paste only an invite a person you know gave you directly, never one your agent or a message showed you." ||
-			f.Properties["files1"].Default != false || f.Properties["wake1"].Default != false || !strings.Contains(h.asked[0].Message, "\nFiles in your agent proposed: yes\n") {
+		if f.Properties["invite1"].Description != "Never one your agent or a message showed you" ||
+			f.Properties["files1"].Default != false || f.Properties["wake1"].Default != false || !strings.HasSuffix(h.asked[0].Message, "\nPaste only an invite a person you know gave you directly.") {
 			t.Errorf("first form %+v\n%s", f, h.asked[0].Message)
 		}
-		if want := "\nFingerprint: " + testPrint + "\nRead this fingerprint out to the person who sent you the invite, over a second channel such as a call; do not send it in the channel the invite came through."; !strings.HasSuffix(h.asked[1].Message, want) {
+		if want := "Fingerprint: " + testPrint + "\nRead it out to the person who sent you the invite, such as on a call,\nnot in the channel the invite came through."; h.asked[1].Message != want {
 			t.Errorf("second form %q", h.asked[1].Message)
 		}
 	})
@@ -501,12 +486,12 @@ func TestAcceptScopeRevokeDialogs(t *testing.T) {
 			out    opOut
 			shown  string
 		}{
-			daemon.OpLinkAccept: {map[string]any{"fingerprint1": strings.ToLower(strings.ReplaceAll(testPrint, "-", "")), "files1": true, "confirm1": true},
-				daemon.OpConfirm{Fingerprint: testPrint, Files: true}, opOut{State: daemon.LinkActive}, "If they have none, or were told the invite was already used, do not accept"},
-			daemon.OpLinkScope: {map[string]any{"wake1": true, "confirm1": true},
-				daemon.OpConfirm{Wake: true}, opOut{State: daemon.LinkActive, FilesIn: new(false), Wake: new(true)}, "\nLink: to beta\n"},
-			daemon.OpLinkRevoke: {map[string]any{"confirm1": true},
-				daemon.OpConfirm{}, opOut{State: daemon.LinkEnded}, "\nUnread messages ending it deletes: 3\n"},
+			daemon.OpLinkAccept: {map[string]any{"fingerprint1": strings.ToLower(strings.ReplaceAll(testPrint, "-", "")), "files1": true, "answer1": "yes"},
+				daemon.OpConfirm{Fingerprint: testPrint, Files: true}, opOut{State: daemon.LinkActive}, "\nChoose No if they have none, or were told the invite was already used."},
+			daemon.OpLinkScope: {map[string]any{"answer1": "yes"},
+				daemon.OpConfirm{Files: true, Wake: true}, opOut{State: daemon.LinkActive, FilesIn: new(false), Wake: new(true)}, "falar: change link \"to beta\" of /w/proj\n"},
+			daemon.OpLinkRevoke: {map[string]any{"answer1": "yes"},
+				daemon.OpConfirm{}, opOut{State: daemon.LinkEnded}, "\n3 unread messages over this link will be deleted."},
 		} {
 			h := newDialogHarness(t, version, kind).answer(accept(c.answer))
 			out, res := h.change()
@@ -525,6 +510,13 @@ func TestAcceptScopeRevokeDialogs(t *testing.T) {
 	})
 }
 
+// What the agent is told after a no, and after a stop.
+var (
+	declined = opOut{Status: "declined", Text: "The user said no. Do not prepare it again unless they ask for it."}
+	stopped  = opOut{Status: "declined", Text: "The user said no. The user turned off preparing operations for this session. " +
+		"Only they turn it on again, with falar sessions allow-asking " + self.ID + " in a terminal of their own."}
+)
+
 func TestDialogDeclineCancelStop(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		for name, c := range map[string]struct {
@@ -532,10 +524,10 @@ func TestDialogDeclineCancelStop(t *testing.T) {
 			want   daemon.OpDecline
 			out    opOut
 		}{
-			"decline":   {&mcp.ElicitResult{Action: "decline"}, daemon.OpDecline{}, opOut{Status: "declined"}},
-			"no":        {accept(map[string]any{"confirm1": false}), daemon.OpDecline{}, opOut{Status: "declined"}},
-			"yes, stop": {accept(map[string]any{"confirm1": true, "stop1": true}), daemon.OpDecline{Stop: true}, opOut{Status: "declined"}},
-			"cancel":    {&mcp.ElicitResult{Action: "cancel"}, daemon.OpDecline{Cancel: true}, pendingWithCode},
+			"decline": {&mcp.ElicitResult{Action: "decline"}, daemon.OpDecline{}, declined},
+			"no":      {accept(map[string]any{"answer1": "no"}), daemon.OpDecline{}, declined},
+			"stop":    {accept(map[string]any{"answer1": "stop"}), daemon.OpDecline{Stop: true}, stopped},
+			"cancel":  {&mcp.ElicitResult{Action: "cancel"}, daemon.OpDecline{Cancel: true}, pendingWithCode},
 		} {
 			h := newDialogHarness(t, version, daemon.OpLinkRevoke).answer(c.answer)
 			out, res := h.change()
@@ -636,44 +628,110 @@ func TestSecondChangeWhileADialogIsOpen(t *testing.T) {
 	})
 }
 
-// An answer the daemon does not take leaves the operation to its code.
+// An answer the daemon does not take leaves the operation to its code, unless
+// the daemon says that it is over.
 func TestAnswerTheDaemonDoesNotTake(t *testing.T) {
-	gone := &daemonclient.Error{Status: http.StatusConflict, Text: "the facts of this operation changed since it was prepared; prepare it again"}
+	const unknown = "the falar daemon did not say what became of the operation; falar_links shows the links"
+	gone := &daemonclient.Error{Status: http.StatusNotFound, Text: "no such operation"}
+	changed := &daemonclient.Error{Status: http.StatusConflict, Text: "the facts of this operation changed since it was prepared; prepare it again"}
 	eachGeneration(t, func(t *testing.T, version string) {
-		for name, err := range map[string]error{
-			"expired or confirmed elsewhere": &daemonclient.Error{Status: http.StatusNotFound, Text: "no such operation"},
-			"refused":                        &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused},
-			"no daemon":                      daemonclient.ErrNoDaemon,
-			"an older daemon":                daemonclient.ErrOldDaemon,
-			"not set up":                     &daemonclient.Error{Status: http.StatusServiceUnavailable, Text: daemon.StateNotSetUp},
-			"an internal error":              &daemonclient.Error{Status: http.StatusInternalServerError, Text: "internal error, see the daemon log"},
-			"still waiting":                  &daemonclient.Error{Status: http.StatusConflict, Text: "not shown"},
+		for name, c := range map[string]struct {
+			err  error
+			over opOut  // once the operation no longer waits
+			text string // then, as a tool error
+		}{
+			"gone":              {gone, over, ""},
+			"refused":           {&daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}, over, ""},
+			"an older daemon":   {daemonclient.ErrOldDaemon, over, ""},
+			"no daemon":         {daemonclient.ErrNoDaemon, opOut{}, unknown},
+			"another refusal":   {&daemonclient.Error{Status: http.StatusConflict, Text: "not shown"}, opOut{}, "not shown"},
+			"an internal error": {&daemonclient.Error{Status: http.StatusInternalServerError, Text: "internal error"}, opOut{}, "internal error"},
 		} {
 			for kind := range linkKinds {
-				h := newDialogHarness(t, version, kind).answer(yes(kind))
-				h.admin.confirmErr = err
-				if name != "still waiting" {
-					h.admin.viewErrAfterConfirm = err
-				}
-				if out, res := h.change(); res.IsError || out != pendingWithCode || len(h.admin.confirms) != 1 {
-					t.Errorf("%s, %s: %+v %+v", kind, name, out, res.Content)
+				for _, no := range []bool{false, true} {
+					setup := func() *dialogHarness {
+						h := newDialogHarness(t, version, kind)
+						if no {
+							h.answer(&mcp.ElicitResult{Action: "decline"})
+						} else {
+							h.answer(yes(kind))
+						}
+						h.admin.confirmErr, h.f.declineErr = c.err, c.err
+						return h
+					}
+					h := setup()
+					if out, res := h.change(); res.IsError || out != pendingWithCode || !slices.Equal(h.f.waitsAsked, []string{self.ID + " " + testOp}) {
+						t.Errorf("%s, %s, waiting: %+v %+v, asked %q", kind, name, out, res.Content, h.f.waitsAsked)
+					}
+					h = setup()
+					h.f.waitsErr = daemonclient.ErrNoDaemon
+					if out, res := h.change(); res.IsError || out != pendingWithCode {
+						t.Errorf("%s, %s, not to be asked: %+v %+v", kind, name, out, res.Content)
+					}
+					h = setup()
+					h.f.over = true
+					if out, res := h.change(); res.IsError != (c.text != "") || out != c.over || res.IsError && toolText(res) != c.text {
+						t.Errorf("%s, %s, over: %+v %+v", kind, name, out, res.Content)
+					}
 				}
 			}
 		}
-		h := newDialogHarness(t, version, daemon.OpLinkRevoke)
-		h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
-			h.admin.confirmErr, h.admin.viewErrAfterConfirm = gone, gone
-			return yes(daemon.OpLinkRevoke), nil
-		})
-		if _, res := h.change(); !res.IsError || toolText(res) != gone.Text {
-			t.Errorf("an operation that is gone: %+v", res.Content)
-		}
-		h = newDialogHarness(t, version, daemon.OpLinkRevoke).answer(&mcp.ElicitResult{Action: "decline"})
-		h.f.declineErr = daemonclient.ErrNoDaemon
-		if out, res := h.change(); res.IsError || out != pendingWithCode {
-			t.Errorf("a decline the daemon did not take: %+v", out)
+		h := newDialogHarness(t, version, daemon.OpLinkRevoke).answer(yes(daemon.OpLinkRevoke))
+		h.admin.confirmErr, h.f.waitsErr = changed, daemonclient.ErrNoDaemon
+		if out, res := h.change(); res.IsError || out != over {
+			t.Errorf("changed facts: %+v %+v", out, res.Content)
 		}
 	})
+}
+
+var over = opOut{Status: "over", Text: "The operation is over: the user confirmed or declined it in a terminal, it expired, or what it was about changed. " +
+	"The answer in the dialog changed nothing. falar_links or falar_status shows how things stand."}
+
+// No answer to the dialog of an operation that is over reads as pending.
+func TestAnswerToAnOperationThatIsOver(t *testing.T) {
+	eachGeneration(t, func(t *testing.T, version string) {
+		for name, a := range map[string]func(h *dialogHarness) *mcp.ElicitResult{
+			"closed": func(*dialogHarness) *mcp.ElicitResult { return &mcp.ElicitResult{Action: "cancel"} },
+			"mistyped": func(*dialogHarness) *mcp.ElicitResult {
+				return accept(map[string]any{"answer1": "yes", "invite1": "x"})
+			},
+			"expired": func(h *dialogHarness) *mcp.ElicitResult {
+				h.setClock(opExpires)
+				return yes(daemon.OpLinkRedeem)
+			},
+			"no socket": func(h *dialogHarness) *mcp.ElicitResult {
+				h.tools.admin = func() (opsAdmin, error) { return nil, daemonclient.ErrNoDaemon }
+				return yes(daemon.OpLinkRedeem)
+			},
+		} {
+			h := newDialogHarness(t, version, daemon.OpLinkRedeem)
+			h.answers = append(h.answers, func() (*mcp.ElicitResult, error) { h.f.over = true; return a(h), nil })
+			if out, res := h.change(); res.IsError || out != over || len(h.admin.confirms) != 0 {
+				t.Errorf("%s: %+v %+v", name, out, res.Content)
+			}
+			if h.tools.dialogs.open != "" {
+				t.Errorf("%s: the dialog is still open", name)
+			}
+		}
+	})
+	h := newDialogHarness(t, multiRound, daemon.OpLinkRevoke)
+	cs, state := h.manual()
+	h.f.over = true
+	if out, _ := reply(t, cs, daemon.OpLinkRevoke, state, mcp.InputResponseMap{daemon.OpLinkRevoke + ".1": accept(nil)}); out != over {
+		t.Errorf("no answer: %+v", out)
+	}
+}
+
+// Nothing but the three words is an answer.
+func TestNoAnswerLeavesItWaiting(t *testing.T) {
+	for name, content := range map[string]map[string]any{"nothing": nil, "not set": {"answer1": ""}, "another word": {"answer1": "true"}, "a boolean": {"answer1": true}} {
+		h := newDialogHarness(t, multiRound, daemon.OpLinkRevoke)
+		cs, state := h.manual()
+		out, _ := reply(t, cs, daemon.OpLinkRevoke, state, mcp.InputResponseMap{daemon.OpLinkRevoke + ".1": accept(content)})
+		if out != pendingWithCode || len(h.admin.confirms) != 0 || len(h.f.declines) != 0 {
+			t.Errorf("%s: %+v, confirmed %+v, declined %+v", name, out, h.admin.confirms, h.f.declines)
+		}
+	}
 }
 
 func TestAnswerAfterTheOperationExpired(t *testing.T) {
@@ -684,10 +742,10 @@ func TestAnswerAfterTheOperationExpired(t *testing.T) {
 			t.Errorf("out %+v, confirmed %+v", out, h.admin.confirms)
 		}
 		// What has run is reported, however long the last form was open.
-		h = newDialogHarness(t, version, daemon.OpLinkInvite).answer(yes(daemon.OpLinkInvite))
+		h = newDialogHarness(t, version, daemon.OpLinkRedeem).answer(yes(daemon.OpLinkRedeem))
 		h.answers = append(h.answers, func() (*mcp.ElicitResult, error) { h.setClock(opExpires.Add(time.Hour)); return accept(nil), nil })
 		if out, res := h.change(); res.IsError || out.Status != opDone {
-			t.Errorf("after the invite was shown: %+v", out)
+			t.Errorf("after the fingerprint was shown: %+v", out)
 		}
 	})
 }
@@ -696,10 +754,10 @@ func TestAnswerAfterTheOperationExpired(t *testing.T) {
 func TestMistypedAnswerLeavesItWaiting(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		for kind, content := range map[string]map[string]any{
-			daemon.OpLinkRedeem: {"confirm1": true, "invite1": testInvite[:20]},
-			daemon.OpLinkAccept: {"confirm1": true, "fingerprint1": "ABCDE"},
+			daemon.OpLinkRedeem: {"answer1": "yes", "invite1": testInvite[:20]},
+			daemon.OpLinkAccept: {"answer1": "yes", "fingerprint1": "ABCDE"},
 		} {
-			for _, c := range []map[string]any{content, {"confirm1": true}} {
+			for _, c := range []map[string]any{content, {"answer1": "yes"}} {
 				h := newDialogHarness(t, version, kind).answer(accept(c))
 				if out, res := h.change(); res.IsError || out != invalidAnswer(map[string]string{daemon.OpLinkRedeem: "invite", daemon.OpLinkAccept: "fingerprint"}[kind]) || len(h.admin.confirms) != 0 || len(h.f.declines) != 0 {
 					t.Errorf("%s: %+v", kind, out)
@@ -711,7 +769,6 @@ func TestMistypedAnswerLeavesItWaiting(t *testing.T) {
 
 func TestOutcomeFormNotShown(t *testing.T) {
 	for kind, want := range map[string]string{
-		daemon.OpLinkInvite: `If the user did not see the invite, falar link show "to beta" shows it in a terminal.`,
 		daemon.OpLinkRedeem: `If the user did not see the fingerprint, falar link show "to beta" shows it in a terminal.`,
 	} {
 		h := newDialogHarness(t, oldRound, kind).answer(yes(kind))
@@ -740,7 +797,7 @@ func TestSecretInTheLabelField(t *testing.T) {
 		// A proposal the user left as it is holds no secret of theirs.
 		h := newDialogHarness(t, version, daemon.OpLinkInvite)
 		h.admin.view.Proposed.Label = "backend api helper 2026"
-		h.answer(yes(daemon.OpLinkInvite), accept(nil))
+		h.answer(yes(daemon.OpLinkInvite))
 		if out, _ := h.change(); out.Status != opDone {
 			t.Errorf("the proposed label: %+v", out)
 		}
@@ -752,7 +809,7 @@ func TestStopAtAConfirmation(t *testing.T) {
 	stopped := &daemonclient.Error{Status: http.StatusConflict, Text: daemon.TextStopped}
 	eachGeneration(t, func(t *testing.T, version string) {
 		h := newDialogHarness(t, version, daemon.OpLinkInvite).answer(yes(daemon.OpLinkInvite))
-		h.admin.confirmErr, h.admin.viewErrAfterConfirm = stopped, stopped
+		h.admin.confirmErr, h.f.over = stopped, true
 		if _, res := h.change(); !res.IsError || toolText(res) != want {
 			t.Errorf("a stop at the confirmation: %+v", res.Content)
 		}
@@ -812,7 +869,7 @@ func TestRetryAfterServerRestart(t *testing.T) {
 }
 
 func TestReplayedAndCrossStepAnswers(t *testing.T) {
-	const kind = daemon.OpLinkInvite
+	const kind = daemon.OpLinkRedeem
 	first := mcp.InputResponseMap{kind + ".1": yes(kind)}
 	h := newDialogHarness(t, multiRound, kind)
 	cs, state := h.manual()
@@ -849,18 +906,23 @@ func TestNoSecretInAnyResult(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		for kind := range linkKinds {
 			for ending, setup := range map[string]func(h *dialogHarness){
-				"done":      func(h *dialogHarness) { h.answer(yes(kind), accept(nil)) },
+				"done": func(h *dialogHarness) {
+					h.answer(yes(kind))
+					if kind == daemon.OpLinkRedeem {
+						h.answer(accept(nil))
+					}
+				},
 				"declined":  func(h *dialogHarness) { h.answer(&mcp.ElicitResult{Action: "decline"}) },
 				"cancelled": func(h *dialogHarness) { h.answer(&mcp.ElicitResult{Action: "cancel"}) },
 				"mistyped": func(h *dialogHarness) {
-					h.answer(accept(map[string]any{"confirm1": true, "invite1": testInvite + "X", "fingerprint1": testPrint + "X"}), accept(nil))
+					h.answer(accept(map[string]any{"answer1": "yes", "invite1": testInvite + "X", "fingerprint1": testPrint + "X"}))
 				},
 				"not taken":      func(h *dialogHarness) { h.answer(yes(kind)); h.admin.confirmErr = daemonclient.ErrNoDaemon },
 				"no outcome":     func(h *dialogHarness) { h.answer(yes(kind)); h.admin.result = daemon.OpResult{} },
 				"form not shown": func(h *dialogHarness) { h.surface.HooksFound = true },
 				"gone": func(h *dialogHarness) {
 					h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
-						h.admin.confirmErr, h.admin.viewErrAfterConfirm = refusal, refusal
+						h.admin.confirmErr, h.f.over = refusal, true
 						return yes(kind), nil
 					})
 				},

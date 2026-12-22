@@ -39,6 +39,7 @@ type daemonAPI interface {
 	Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, error)
 	PrepareOp(context.Context, daemon.OpPrepare) (daemon.OpPrepared, error)
 	DeclineOp(context.Context, string, daemon.OpDecline) error
+	OpWaits(ctx context.Context, session, id string) (bool, error)
 }
 
 // Run registers the calling session and serves MCP on stdin and stdout

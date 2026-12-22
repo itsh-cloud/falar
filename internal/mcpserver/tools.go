@@ -300,6 +300,10 @@ func addTools(s *mcp.Server, t *tools) {
 		Description: "Set this session's label. Its name becomes this machine's name, a slash and the label; other sessions can address it by that name or by its ID."}, t.rename)
 }
 
+// localTime is at in the user's own time, with its offset: agents repeat
+// times as they get them.
+func localTime(at time.Time) string { return at.Local().Format(time.RFC3339) }
+
 // toolErr turns a failure into a tool error carrying client-side text only.
 func toolErr(err error) error {
 	var e *daemonclient.Error
@@ -357,7 +361,7 @@ func (t *tools) sessions(ctx context.Context, req *mcp.CallToolRequest, in sessi
 		po := peerOut{ID: p.ID, Name: p.Name, Machine: p.Machine, DeviceID: p.DeviceID.String(),
 			Harness: p.Harness, Status: p.Status, ThisSession: p.ID == t.session().ID}
 		if p.LastSeenAt != nil {
-			po.LastSeenAt = p.LastSeenAt.UTC().Format(time.RFC3339)
+			po.LastSeenAt = localTime(*p.LastSeenAt)
 		}
 		out.Sessions = append(out.Sessions, po)
 	}
@@ -456,7 +460,7 @@ func (t *tools) sent(ctx context.Context, req *mcp.CallToolRequest, in sentIn) (
 		if m.Error != "" {
 			status += ": " + m.Error
 		}
-		sm := sentMsg{ID: m.ID, To: m.ToSession, Link: m.Link, SentAt: m.SentAt.UTC().Format(time.RFC3339), Status: status}
+		sm := sentMsg{ID: m.ID, To: m.ToSession, Link: m.Link, SentAt: localTime(m.SentAt), Status: status}
 		if m.Link != "" {
 			sm.To = ""
 		}
@@ -483,7 +487,7 @@ func readResult(res daemon.ReadRes) readOut {
 	out := readOut{Messages: make([]messageOut, 0, len(res.Messages)), Unread: res.Unread, Notice: notice(res.Unread), Source: source}
 	for _, m := range res.Messages {
 		mo := messageOut{ID: m.ID, Origin: originAccount, FromSession: m.FromSession, FromSessionName: m.FromSessionName,
-			FromDevice: m.FromDevice.String(), FromMachine: m.FromMachine, Text: m.Text, SentAt: m.SentAt.UTC().Format(time.RFC3339)}
+			FromDevice: m.FromDevice.String(), FromMachine: m.FromMachine, Text: m.Text, SentAt: localTime(m.SentAt)}
 		// A link message names no session or machine, whatever the daemon
 		// passed: the peer's choices appear only in the text.
 		if m.Link != "" {

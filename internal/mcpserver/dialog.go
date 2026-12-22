@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,9 +31,20 @@ type field struct {
 	Name, Title, Description string
 	Bool                     bool
 	Default                  string // of a text field; a boolean starts as no
+	Choices                  []choice
 }
 
-// A round is one form of an operation. Confirm names the field that has to
+// A choice is one answer of a field that has to be answered. None is
+// chosen at first, so the client does not send a form nobody touched.
+type choice struct{ Value, Title string }
+
+const (
+	answerNo   = "no"
+	answerYes  = "yes"
+	answerStop = "stop"
+)
+
+// A round is one form of an operation. Confirm names the choice that has to
 // be yes for the step to run; without it the round only shows something,
 // and any answer ends it.
 type round struct {
@@ -51,12 +62,19 @@ func (r round) params() *mcp.ElicitParams {
 	var props bytes.Buffer
 	for i, f := range r.Fields {
 		p := map[string]any{"type": "string", "title": textsafe.Escape(f.Title), "description": textsafe.Escape(f.Description)}
-		if f.Bool {
+		switch {
+		case f.Choices != nil:
+			of := make([]map[string]string, len(f.Choices))
+			for i, c := range f.Choices {
+				of[i] = map[string]string{"const": c.Value, "title": textsafe.Escape(c.Title)}
+			}
+			p["oneOf"] = of
+		case f.Bool:
 			p["type"], p["default"] = "boolean", false
-		} else if f.Default != "" {
+		case f.Default != "":
 			p["default"] = textsafe.Escape(f.Default)
 		}
-		b, _ := json.Marshal(p) // strings and booleans only
+		b, _ := json.Marshal(p) // nothing that can fail to encode
 		if i > 0 {
 			props.WriteByte(',')
 		}
@@ -69,38 +87,6 @@ func (r round) params() *mcp.ElicitParams {
 	// Written by hand, since a map would lose the order of the fields.
 	schema := fmt.Sprintf(`{"type":"object","properties":{%s}%s}`, &props, required)
 	return &mcp.ElicitParams{Mode: "form", Message: r.Message, RequestedSchema: json.RawMessage(schema)}
-}
-
-// head opens every dialog: the operation in fixed words, who asks, and the
-// session that prepared it, its directory first.
-func head(v daemon.OpView) string {
-	s := fmt.Sprintf("falar: %s\n"+
-		"This request comes from the MCP server \"plugin:falar:falar\". falar never asks for an invite, a fingerprint or a code in the chat.\n"+
-		"Prepared by the agent session in %s (%s) at %s\n"+
-		"Session name your agent set: %s\n",
-		daemon.OpTitle(v.Kind), textsafe.Escape(v.SessionDir), textsafe.Escape(v.Harness), v.PreparedAt.Local().Format("15:04:05"), textsafe.Quote(v.SessionName))
-	if v.HolderDir != "" {
-		s += fmt.Sprintf("Link held by the session in %s, named %s\n", textsafe.Escape(v.HolderDir), textsafe.Quote(v.HolderName))
-	}
-	return s
-}
-
-// header is head with the facts of v, and last the strings an agent chose.
-func header(v daemon.OpView) string {
-	var b strings.Builder
-	b.WriteString(head(v))
-	for _, f := range v.Facts {
-		fmt.Fprintf(&b, "%s: %s\n", textsafe.Escape(f.Label), textsafe.Escape(f.Value))
-	}
-	for _, f := range v.Chosen {
-		fmt.Fprintf(&b, "%s: %s\n", textsafe.Escape(f.Label), textsafe.Quote(f.Value))
-	}
-	return b.String()
-}
-
-func stopField(step int) field {
-	return field{Name: fmt.Sprintf("stop%d", step), Bool: true, Title: "Decline and stop asking",
-		Description: "Declines, and this session prepares nothing more until you allow it again in a terminal"}
 }
 
 // answer is what the person made of a round. One with neither Run nor
@@ -142,13 +128,15 @@ func readAnswer(res mcp.InputResponseMap, r round) (answer, error) {
 		if f.Bool && !isBool || !f.Bool && !isText {
 			return answer{}, errAnswer
 		}
+		if f.Choices != nil && !slices.ContainsFunc(f.Choices, func(c choice) bool { return c.Value == v }) {
+			return answer{}, errAnswer
+		}
 		a.Values[f.Name] = v
 	}
 	if _, ok := a.Values[r.Confirm]; !ok {
 		return answer{}, errAnswer
 	}
-	a.Stop = a.yes("stop" + r.Confirm[len(r.Confirm)-1:]) // the same step's
-	a.Run = a.yes(r.Confirm) && !a.Stop
+	a.Run, a.Stop = a.text(r.Confirm) == answerYes, a.text(r.Confirm) == answerStop
 	return a, nil
 }
 
@@ -333,21 +321,23 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 	}
 	r, ok := askRound(o.view)
 	if !ok || expired {
-		return t.leave(o.prepared)
+		return t.unanswered(ctx, o.prepared)
 	}
 	ans, err := readAnswer(answers, r)
 	if err != nil {
-		return t.leave(o.prepared)
+		return t.unanswered(ctx, o.prepared)
 	}
 	if ans.Run {
 		return t.run(ctx, req, st, o, ans)
 	}
-	waits := ans.Cancel && daemon.OpWaitsAfterCancel(st.Kind)
-	if err := t.c.DeclineOp(ctx, st.Op, daemon.OpDecline{Stop: ans.Stop, Cancel: ans.Cancel}); err != nil || waits {
-		return t.leave(o.prepared)
+	if err := t.c.DeclineOp(ctx, st.Op, daemon.OpDecline{Stop: ans.Stop, Cancel: ans.Cancel}); err != nil {
+		return t.notTaken(ctx, o, err)
+	}
+	if ans.Cancel && daemon.OpWaitsAfterCancel(st.Kind) {
+		return t.unanswered(ctx, o.prepared)
 	}
 	t.dialogs.release(st.Op)
-	return nil, opOut{Status: opDeclined}, nil
+	return nil, opOut{Status: opDeclined, Text: t.textDeclined(ans.Stop)}, nil
 }
 
 // run confirms the operation of o with ans and shows what only the person
@@ -355,27 +345,23 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogState, o dialogOp, ans answer) (*mcp.CallToolResult, opOut, error) {
 	c, invalid := confirmation(o.view, ans)
 	if invalid != "" {
-		res, out, err := t.leave(o.prepared)
-		out.Text += fmt.Sprintf(" The user's answer was not a valid %s, so nothing was changed.", invalid)
+		res, out, err := t.unanswered(ctx, o.prepared)
+		if out.Status == opPending {
+			out.Text += fmt.Sprintf(" The user's answer was not a valid %s, so nothing was changed.", invalid)
+		}
 		return res, out, err
 	}
 	a, err := t.admin()
 	if err != nil {
-		return t.leave(o.prepared)
+		return t.unanswered(ctx, o.prepared)
 	}
 	res, err := a.ConfirmOp(ctx, st.Op, c)
-	switch {
-	case err == nil:
-	case st.Kind == daemon.OpWithdraw && mayHaveGone(err):
-		err = errors.New(placeholderWithdrawMayHaveGone)
-	case stillWaits(ctx, a, st.Op, err):
-		return t.leave(o.prepared)
-	default:
-		err = opErr(err)
+	if err != nil && st.Kind == daemon.OpWithdraw && mayHaveGone(err) {
+		t.dialogs.release(st.Op)
+		return nil, opOut{}, errors.New(placeholderWithdrawMayHaveGone)
 	}
 	if err != nil {
-		t.dialogs.release(st.Op)
-		return nil, opOut{}, err
+		return t.notTaken(ctx, o, err)
 	}
 	if res.Approving != nil {
 		t.dialogs.set(st.Op, func(o *dialogOp) { o.approving = res.Approving })
@@ -383,27 +369,52 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 		return t.show(ctx, req, st, codeRound(o.view, *res.Approving))
 	}
 	out, err := outcome(o.view, c, res)
-	r, ok := outcomeRound(o.view, res, out.Link)
+	r, ok := outcomeRound(o.view, res)
 	if err != nil || !ok {
 		t.dialogs.release(st.Op)
 		return nil, out, err
 	}
-	out.Text = unseenHint(o.view.Kind, out.Link)
+	out.Text = unseenHint(out.Link)
 	t.dialogs.set(st.Op, func(o *dialogOp) { o.done, o.last = &out, r })
 	st.Step, st.Exp = 2, t.dialogs.box.now().Add(shownFor).Unix()
 	return t.show(ctx, req, st, r)
 }
 
-// stillWaits reports whether op may still wait for its code after a
-// confirmation failed with err. A daemon that was replaced meanwhile can
-// refuse this process or not answer, and says the same of an operation that
-// is gone; the code settles which it is. Any other failure is looked into,
-// and only an operation that is gone or has changed is over.
-func stillWaits(ctx context.Context, a opsAdmin, op string, err error) bool {
-	var e *daemonclient.Error
-	if !errors.As(err, &e) || e.Status == http.StatusForbidden || e.Status == http.StatusNotFound {
-		return true
+// unanswered ends the dialog of p without an answer the daemon took. p goes
+// on waiting for its code, unless the daemon says that it is over.
+func (t *tools) unanswered(ctx context.Context, p daemon.OpPrepared) (*mcp.CallToolResult, opOut, error) {
+	if waits, err := t.c.OpWaits(ctx, t.session().ID, p.ID); err != nil || waits {
+		return t.leave(p)
 	}
-	_, err = a.OpView(ctx, op)
-	return !errors.As(err, &e) || e.Status != http.StatusNotFound && e.Status != http.StatusConflict
+	return t.over(p)
+}
+
+// over ends the dialog of p, which had ended before the answer to it came.
+func (t *tools) over(p daemon.OpPrepared) (*mcp.CallToolResult, opOut, error) {
+	t.dialogs.release(p.ID)
+	return nil, opOut{Status: opOver, Text: textOver}, nil
+}
+
+// notTaken ends the dialog of o after the daemon failed an answer to it
+// with err. On the admin socket 403 and 404 can also come from a daemon
+// that was replaced meanwhile, so the socket this process prepared the
+// operation on says whether it still waits.
+func (t *tools) notTaken(ctx context.Context, o dialogOp, err error) (*mcp.CallToolResult, opOut, error) {
+	var e *daemonclient.Error
+	if errors.As(err, &e) && e.Text == daemon.TextOpChanged {
+		return t.over(o.prepared)
+	}
+	if waits, werr := t.c.OpWaits(ctx, t.session().ID, o.prepared.ID); werr != nil || waits {
+		return t.leave(o.prepared)
+	}
+	switch {
+	case e != nil && (e.Status == http.StatusForbidden || e.Status == http.StatusNotFound), errors.Is(err, daemonclient.ErrOldDaemon):
+		return t.over(o.prepared)
+	case e != nil:
+		err = opErr(err)
+	default: // the answer may have been taken before the connection broke
+		_, err = outcome(o.view, daemon.OpConfirm{}, daemon.OpResult{})
+	}
+	t.dialogs.release(o.prepared.ID)
+	return nil, opOut{}, err
 }

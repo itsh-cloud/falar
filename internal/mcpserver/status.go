@@ -25,7 +25,7 @@ const (
 	// the relay.
 	namesTimeout = 2 * time.Second
 
-	timeLayout = "2006-01-02 15:04 UTC"
+	timeLayout = "2006-01-02 15:04 -07:00"
 
 	askStatus = "Ask the user to run falar status in a terminal, which shows how to check this."
 	askRepair = "Ask the user to pair this device again as a new device, in a terminal."
@@ -191,7 +191,7 @@ func warnings(st daemon.Status, names deviceNames) []string {
 	})
 	out := []string{}
 	for _, w := range ws {
-		at := w.LastAt.UTC().Format(timeLayout)
+		at := w.LastAt.Local().Format(timeLayout)
 		count := "once, " + at
 		if w.Count != 1 {
 			count = daemon.Plural(w.Count, "time", "times") + ", last " + at
@@ -243,7 +243,7 @@ func prose(s string, names deviceNames) string {
 		if err != nil {
 			return m
 		}
-		return at.UTC().Format(timeLayout)
+		return at.Local().Format(timeLayout)
 	})
 	return sentence(singular.ReplaceAllString(s, "1 $1"))
 }

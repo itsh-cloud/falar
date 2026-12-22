@@ -92,13 +92,14 @@ func newDeviceHarness(t *testing.T, version, kind string) *dialogHarness {
 	v := &h.admin.view
 	v.HolderName, v.HolderDir = "", ""
 	v.Proposed = daemon.OpParams{Device: testJoiner.String()}
-	v.Facts = []daemon.OpFact{{Label: "Device ID", Value: testJoiner.String()}}
+	v.Facts = []daemon.OpFact{{Label: daemon.FactDeviceID, Value: testJoiner.String()}}
 	if kind == daemon.OpDeviceRevoke {
 		v.Facts = append(v.Facts, daemon.OpFact{Label: daemon.FactThisDevice, Value: "no"})
+		v.Chosen = []daemon.OpFact{{Label: "Name the device gave itself", Value: "phone"}}
 		h.admin.result = daemon.OpResult{Revoked: &daemon.Revoked{}}
 		return h
 	}
-	v.Facts = append(v.Facts, daemon.OpFact{Label: "Asked at", Value: "2026-12-20 10:00 UTC"}, daemon.OpFact{Label: "Devices waiting", Value: "2"})
+	v.Facts = append(v.Facts, daemon.OpFact{Label: "Asked at", Value: "2026-12-20 10:00 UTC"}, daemon.OpFact{Label: daemon.FactWaiting, Value: "2"})
 	h.admin.result = daemon.OpResult{Approving: &daemon.Approving{SAS: testSAS, JoinerName: testJoinerName, JoinerID: testJoiner},
 		Approved: &daemon.Approved{DeviceID: testJoiner}}
 	return h
@@ -107,7 +108,7 @@ func newDeviceHarness(t *testing.T, version, kind string) *dialogHarness {
 // deviceResult starts the approval and answers the second form with answers.
 // The fake's result then holds only what the second step returns.
 func (h *dialogHarness) deviceResult(answers ...func() (*mcp.ElicitResult, error)) *dialogHarness {
-	h.answers = append(h.answers, func() (*mcp.ElicitResult, error) { return accept(map[string]any{"start1": true}), nil })
+	h.answers = append(h.answers, func() (*mcp.ElicitResult, error) { return accept(map[string]any{"answer1": "yes"}), nil })
 	for _, a := range answers {
 		h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
 			h.admin.mu.Lock()
@@ -129,7 +130,7 @@ func approveSteps(accepted bool) []daemon.OpConfirm {
 
 func TestDeviceApproveDialog(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
-		h := newDeviceHarness(t, version, daemon.OpDeviceApprove).deviceResult(answers(accept(map[string]any{"accepted2": true})))
+		h := newDeviceHarness(t, version, daemon.OpDeviceApprove).deviceResult(answers(accept(map[string]any{"accepted2": "yes"})))
 		out, res := h.change()
 		if want := (opOut{Status: "done", Outcome: "approved", Device: testJoiner.String()}); res.IsError || out != want {
 			t.Fatalf("out %+v, %+v", out, res.Content)
@@ -139,25 +140,25 @@ func TestDeviceApproveDialog(t *testing.T) {
 			t.Fatalf("confirmed %+v, %d views", h.admin.confirms, h.admin.views)
 		}
 		first := h.asked[0].Message
-		for _, want := range []string{"\nDevice ID: " + testJoiner.String() + "\n", "\nAsked at: ", "\nDevices waiting: 2\n",
-			"Approve only the device you are setting up, by its ID.", `"This device:"`, "Decline unless you just ran falar login"} {
-			if !strings.Contains(first, want) {
-				t.Errorf("the first form lacks %q:\n%s", want, first)
-			}
+		if want := "falar: add device " + testJoiner.String() + " to your account\n" +
+			"2 devices wait. Compare the ID with \"This device:\" on the new machine.\n" +
+			"Choose No unless you just ran falar login on a machine in front of you."; first != want {
+			t.Errorf("first form:\n%s", first)
 		}
 		for _, secret := range []string{testSAS, testJoinerName} {
 			if strings.Contains(first, secret) {
 				t.Errorf("the first form holds %q", secret)
 			}
 		}
-		if want := testSAS + "\nName the new device gave itself: \"\u2068" + testJoinerName + "\u2069\"\nDevice ID: " + testJoiner.String() + "\n"; !strings.HasPrefix(h.asked[1].Message, want) {
+		if want := testSAS + "\nName the new device gave itself: \"" + testJoinerName + "\"\nDevice ID: " + testJoiner.String(); h.asked[1].Message != want {
 			t.Errorf("second form %q", h.asked[1].Message)
 		}
 		f1, f2 := formOf(t, h.asked[0]), formOf(t, h.asked[1])
-		if len(f1.Properties) != 2 || f1.Properties["start1"].Default != false || f1.Properties["stop1"].Default != false {
+		if len(f1.Properties) != 1 {
 			t.Errorf("first form %+v", f1)
 		}
-		if p := f2.Properties["accepted2"]; len(f2.Properties) != 1 || p.Title != "Has the device showing 771020 accepted it?" || p.Default != false {
+		if p := f2.Properties["accepted2"]; len(f2.Properties) != 1 || p.Title != "Has the device showing 771020 accepted it?" || p.Default != nil || len(p.OneOf) != 2 ||
+			p.OneOf[0].Const != "no" || p.OneOf[0].Title != "No, abort" || p.OneOf[1].Const != "yes" || p.OneOf[1].Title != "Yes, add the device" || !slices.Equal(f2.Required, []string{"accepted2"}) {
 			t.Errorf("second form %+v", f2)
 		}
 	})
@@ -166,14 +167,14 @@ func TestDeviceApproveDialog(t *testing.T) {
 // Only a yes adds the device, and every other end tells the daemon.
 func TestDeviceApproveSecondForm(t *testing.T) {
 	const text = "The pairing was aborted; to join, the new device has to run falar login again."
-	declined := opOut{Status: "declined", Outcome: "aborted", Device: testJoiner.String(), Text: text}
-	aborted := declined // for a user who did not say no
-	aborted.Status = "aborted"
+	aborted := opOut{Status: "aborted", Outcome: "aborted", Device: testJoiner.String(), Text: text}
+	declined := aborted // for a user who said no
+	declined.Status, declined.Text = "declined", "The user said no. Do not prepare it again unless they ask for it."+" "+text
 	eachGeneration(t, func(t *testing.T, version string) {
 		for name, r := range map[string]*mcp.ElicitResult{
-			"no":                 accept(map[string]any{"accepted2": false}),
+			"no":                 accept(map[string]any{"accepted2": "no"}),
 			"decline":            {Action: "decline"},
-			"decline with a yes": {Action: "decline", Content: map[string]any{"accepted2": true}},
+			"decline with a yes": {Action: "decline", Content: map[string]any{"accepted2": "yes"}},
 			"cancel":             {Action: "cancel"},
 		} {
 			h := newDeviceHarness(t, version, daemon.OpDeviceApprove).deviceResult(answers(r))
@@ -184,7 +185,7 @@ func TestDeviceApproveSecondForm(t *testing.T) {
 				t.Errorf("%s: the dialog is still open", name)
 			}
 		}
-		h := newDeviceHarness(t, version, daemon.OpDeviceApprove).deviceResult(answers(accept(map[string]any{"accepted2": true})))
+		h := newDeviceHarness(t, version, daemon.OpDeviceApprove).deviceResult(answers(accept(map[string]any{"accepted2": "yes"})))
 		late := h.answers[1]
 		h.answers[1] = func() (*mcp.ElicitResult, error) { h.setClock(opExpires); return late() }
 		if out, res := h.change(); res.IsError || out != aborted || !slices.Equal(h.admin.confirms, approveSteps(false)) {
@@ -194,17 +195,19 @@ func TestDeviceApproveSecondForm(t *testing.T) {
 	// The client of the tests refuses to send these.
 	for name, r := range map[string]*mcp.ElicitResult{
 		"no content":           accept(nil),
-		"yes as text":          accept(map[string]any{"accepted2": "true"}),
-		"the first form's yes": accept(map[string]any{"start1": true}),
+		"another word":         accept(map[string]any{"accepted2": "true"}),
+		"a boolean":            accept(map[string]any{"accepted2": true}),
+		"a stop":               accept(map[string]any{"accepted2": "stop"}),
+		"the first form's yes": accept(map[string]any{"answer1": "yes"}),
 		"under another key":    nil,
 	} {
 		const kind = daemon.OpDeviceApprove
 		h := newDeviceHarness(t, multiRound, kind)
 		cs, state := h.manual()
-		_, res := reply(t, cs, kind, state, mcp.InputResponseMap{kind + ".1": accept(map[string]any{"start1": true})})
+		_, res := reply(t, cs, kind, state, mcp.InputResponseMap{kind + ".1": accept(map[string]any{"answer1": "yes"})})
 		second := mcp.InputResponseMap{kind + ".2": r}
 		if r == nil {
-			second = mcp.InputResponseMap{kind + ".1": accept(map[string]any{"accepted2": true})}
+			second = mcp.InputResponseMap{kind + ".1": accept(map[string]any{"accepted2": "yes"})}
 		}
 		if out, _ := reply(t, cs, kind, res.RequestState, second); out != aborted || !slices.Equal(h.admin.confirms, approveSteps(false)) {
 			t.Errorf("%s: out %+v, confirmed %+v", name, out, h.admin.confirms)
@@ -255,7 +258,7 @@ func TestDeviceApproveSecondFormFailures(t *testing.T) {
 			h := newDeviceHarness(t, version, daemon.OpDeviceApprove)
 			h.deviceResult(func() (*mcp.ElicitResult, error) {
 				h.admin.confirmErr = c.err
-				return accept(map[string]any{"accepted2": true}), nil
+				return accept(map[string]any{"accepted2": "yes"}), nil
 			})
 			out, res := h.change()
 			if c.aborted {
@@ -272,22 +275,22 @@ func TestDeviceApproveSecondFormFailures(t *testing.T) {
 func TestDeviceDialogFirstForm(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		for _, kind := range []string{daemon.OpDeviceApprove, daemon.OpDeviceRevoke} {
-			yes := "start1"
-			if kind == daemon.OpDeviceRevoke {
-				yes = "confirm1"
-			}
 			for name, c := range map[string]struct {
 				answer *mcp.ElicitResult
 				want   daemon.OpDecline
 			}{
 				"decline": {&mcp.ElicitResult{Action: "decline"}, daemon.OpDecline{}},
-				"no":      {accept(map[string]any{yes: false}), daemon.OpDecline{}},
-				"stop":    {accept(map[string]any{yes: true, "stop1": true}), daemon.OpDecline{Stop: true}},
+				"no":      {accept(map[string]any{"answer1": "no"}), daemon.OpDecline{}},
+				"stop":    {accept(map[string]any{"answer1": "stop"}), daemon.OpDecline{Stop: true}},
 				"cancel":  {&mcp.ElicitResult{Action: "cancel"}, daemon.OpDecline{Cancel: true}},
 			} {
 				h := newDeviceHarness(t, version, kind).answer(c.answer)
 				out, res := h.change()
-				if res.IsError || out != (opOut{Status: "declined"}) || !slices.Equal(h.f.declines, []opDecline{{testOp, c.want}}) || len(h.admin.confirms) != 0 {
+				want := declined
+				if c.want.Stop {
+					want = stopped
+				}
+				if res.IsError || out != want || !slices.Equal(h.f.declines, []opDecline{{testOp, c.want}}) || len(h.admin.confirms) != 0 {
 					t.Errorf("%s, %s: %+v, declined %+v", kind, name, out, h.f.declines)
 				}
 			}
@@ -298,7 +301,7 @@ func TestDeviceDialogFirstForm(t *testing.T) {
 func TestDeviceRevokeDialog(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		for _, self := range []string{"no", "yes"} {
-			h := newDeviceHarness(t, version, daemon.OpDeviceRevoke).answer(accept(map[string]any{"confirm1": true}))
+			h := newDeviceHarness(t, version, daemon.OpDeviceRevoke).answer(accept(map[string]any{"answer1": "yes"}))
 			h.admin.view.Facts[1].Value = self
 			out, res := h.change()
 			if want := (opOut{Status: "done", Outcome: "revoked", Device: testJoiner.String()}); res.IsError || out != want {
@@ -307,7 +310,7 @@ func TestDeviceRevokeDialog(t *testing.T) {
 			if !slices.Equal(h.admin.confirms, []daemon.OpConfirm{{Digest: testDigest, Dialog: true}}) {
 				t.Errorf("confirmed %+v", h.admin.confirms)
 			}
-			if got := strings.Contains(h.asked[0].Message, daemon.TextRevokeSelf); got != (self == "yes") {
+			if got := strings.HasSuffix(h.asked[0].Message, "\nThis is the device you are on: falar stops working here."); got != (self == "yes") {
 				t.Errorf("this device %s: %q", self, h.asked[0].Message)
 			}
 		}
@@ -319,7 +322,7 @@ func TestDeviceApproveReplay(t *testing.T) {
 	const kind = daemon.OpDeviceApprove
 	h := newDeviceHarness(t, multiRound, kind)
 	cs, state := h.manual()
-	start := mcp.InputResponseMap{kind + ".1": accept(map[string]any{"start1": true})}
+	start := mcp.InputResponseMap{kind + ".1": accept(map[string]any{"answer1": "yes"})}
 	_, res := reply(t, cs, kind, state, start)
 	if !res.NeedsInput() {
 		t.Fatalf("no second form: %+v", res)
@@ -327,7 +330,7 @@ func TestDeviceApproveReplay(t *testing.T) {
 	if out, _ := reply(t, cs, kind, state, start); out != unmatched || len(h.admin.confirms) != 1 {
 		t.Errorf("the first answer again: %+v, confirmed %+v", out, h.admin.confirms)
 	}
-	second := mcp.InputResponseMap{kind + ".2": accept(map[string]any{"accepted2": true})}
+	second := mcp.InputResponseMap{kind + ".2": accept(map[string]any{"accepted2": "yes"})}
 	if out, _ := reply(t, cs, daemon.OpWithdraw, res.RequestState, second); out != unmatched || len(h.admin.confirms) != 1 {
 		t.Errorf("the second answer through another tool: %+v", out)
 	}
@@ -343,22 +346,24 @@ func TestDeviceApproveReplay(t *testing.T) {
 func TestDeviceResultsCarryNoCode(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		for name, second := range map[string]func(h *dialogHarness) (*mcp.ElicitResult, error){
-			"approved": func(*dialogHarness) (*mcp.ElicitResult, error) { return accept(map[string]any{"accepted2": true}), nil },
+			"approved": func(*dialogHarness) (*mcp.ElicitResult, error) {
+				return accept(map[string]any{"accepted2": "yes"}), nil
+			},
 			"aborted": func(*dialogHarness) (*mcp.ElicitResult, error) {
-				return accept(map[string]any{"accepted2": false}), nil
+				return accept(map[string]any{"accepted2": "no"}), nil
 			},
 			"closed": func(*dialogHarness) (*mcp.ElicitResult, error) { return &mcp.ElicitResult{Action: "cancel"}, nil },
 			"refused": func(h *dialogHarness) (*mcp.ElicitResult, error) {
 				h.admin.confirmErr = &daemonclient.Error{Status: http.StatusConflict, Text: "refused"}
-				return accept(map[string]any{"accepted2": true}), nil
+				return accept(map[string]any{"accepted2": "yes"}), nil
 			},
 			"no daemon": func(h *dialogHarness) (*mcp.ElicitResult, error) {
 				h.admin.confirmErr = daemonclient.ErrNoDaemon
-				return accept(map[string]any{"accepted2": true}), nil
+				return accept(map[string]any{"accepted2": "yes"}), nil
 			},
 			"no outcome": func(h *dialogHarness) (*mcp.ElicitResult, error) {
 				h.admin.result = daemon.OpResult{}
-				return accept(map[string]any{"accepted2": true}), nil
+				return accept(map[string]any{"accepted2": "yes"}), nil
 			},
 		} {
 			h := newDeviceHarness(t, version, daemon.OpDeviceApprove)
