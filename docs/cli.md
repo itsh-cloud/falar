@@ -54,7 +54,7 @@ falar: only your user confirms this, in a terminal of their own; do not try anot
 
 Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as an editor with built-in terminals or a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
 
-`falar login --rejoin` without `--recover` is refused there too, and so is a `falar login` that has to show a new recovery string because a recovery was interrupted. Every other login is not.
+`falar login --rejoin` without `--recover` is refused there too, and so is a `falar login` that asks for the beta terms, creates an account or has to show a new recovery string because a recovery was interrupted. Every other login is not, such as logging a device in again or joining an account whose terms are accepted.
 
 After `falar sessions end` the session's agent can no longer use falar: Claude Code and other programs until they are restarted, Codex in that conversation. As long as the agent's program runs, its shell stays refused.
 

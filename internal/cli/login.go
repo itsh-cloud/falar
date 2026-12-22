@@ -383,6 +383,23 @@ type loginRun struct {
 	old *daemon.RejoinOld
 	// unlock releases the daemon lock this login holds; nil when none.
 	unlock func()
+	// asked is set once refusal asked the daemon, which answered refused.
+	asked   bool
+	refused error
+}
+
+// refusal is the daemon's refusal of a login an agent may be running, nil
+// without one. No other answer counts, since a login also has to work
+// without a daemon. It asks once, so the answer still holds after this
+// login has stopped the daemon.
+func (l *loginRun) refusal(ctx context.Context) error {
+	if !l.asked {
+		l.asked = true
+		if err := l.c.checkTerminal(ctx); refusedCaller(err) {
+			l.refused = err
+		}
+	}
+	return l.refused
 }
 
 // session gets a working device token: the stored one when it belongs to
@@ -529,13 +546,17 @@ func (l *loginRun) deletionCancelled(res api.LoginResult) {
 }
 
 // acceptTerms asks on the terminal whether the user agrees to the terms of
-// cfg.
+// cfg. Only the user concludes the contract, so the daemon's refusal stops
+// it.
 func (l *loginRun) acceptTerms(ctx context.Context, cfg api.Config) error {
 	term, err := l.c.terminal()
 	if err != nil {
 		return errTermsNoTerminal
 	}
 	defer func() { _ = term.Close() }()
+	if err := l.refusal(ctx); err != nil {
+		return err
+	}
 	ok, err := l.c.askTerms(ctx, term, cfg)
 	if err != nil {
 		return err
@@ -717,13 +738,17 @@ func (l *loginRun) pinGenesis(g chain.Link) error {
 var pinnedHook = func() error { return nil }
 
 // createGenesis creates the account's chain with a new recovery key. The
-// recovery string goes only to the terminal.
+// recovery string goes only to the terminal, and not to one an agent may be
+// using.
 func (l *loginRun) createGenesis(ctx context.Context) error {
 	term, err := l.c.terminal()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = term.Close() }()
+	if err := l.refusal(ctx); err != nil {
+		return err
+	}
 	seed, err := devicekey.NewSeed()
 	if err != nil {
 		return err

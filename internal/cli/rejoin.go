@@ -31,6 +31,7 @@ func (l *loginRun) stopDaemon(ctx context.Context) error {
 	if l.unlock != nil {
 		return nil
 	}
+	_ = l.refusal(ctx) // asked while the daemon still answers
 	f, err := l.c.takeDaemonLock(ctx)
 	if err != nil {
 		return err
@@ -138,7 +139,7 @@ func (l *loginRun) rejoinPinned(ctx context.Context, pin chain.Pin) error {
 		return err
 	}
 	defer func() { _ = term.Close() }()
-	if err := l.c.checkTerminal(ctx); refusedCaller(err) {
+	if err := l.refusal(ctx); err != nil {
 		return err
 	}
 	st, err := l.storedChain(pin)
