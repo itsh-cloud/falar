@@ -260,12 +260,8 @@ func (c *Client) Register(ctx context.Context, r daemon.Register) (daemon.LocalS
 	return call[daemon.LocalSession](ctx, c, http.MethodPost, "/sessions/register", r)
 }
 
-func (c *Client) Peers(ctx context.Context) ([]daemon.Peer, error) {
-	return call[[]daemon.Peer](ctx, c, http.MethodGet, "/peers", nil)
-}
-
-// PeersLastSeen is Peers with each session's last contact; a daemon of
-// an earlier release leaves it out.
+// PeersLastSeen lists the account's sessions with each one's last contact;
+// a daemon of an earlier release leaves it out.
 func (c *Client) PeersLastSeen(ctx context.Context) ([]daemon.Peer, error) {
 	return call[[]daemon.Peer](ctx, c, http.MethodGet, "/peers?last_seen=1", nil)
 }

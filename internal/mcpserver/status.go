@@ -176,11 +176,7 @@ func warnings(st daemon.Status, names deviceNames) []string {
 		out = append(out, warningText(w, names)+" ("+count+")")
 	}
 	if n := st.MoreWarnings; n > 0 {
-		verb := "are"
-		if n == 1 {
-			verb = "is"
-		}
-		out = append(out, daemon.Plural(n, "more warning", "more warnings")+" "+verb+" not shown.")
+		out = append(out, daemon.Plural(n, "more warning is", "more warnings are")+" not shown.")
 	}
 	return out
 }
