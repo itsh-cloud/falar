@@ -36,26 +36,7 @@ func (t *tools) deviceChange(ctx context.Context, req *mcp.CallToolRequest, in d
 	case in.Action != "approve":
 		return nil, opOut{}, errors.New("action is one of approve and revoke")
 	}
-	return t.prepare(ctx, req, toolDeviceChange, kind, daemon.OpParams{Device: in.Device})
-}
-
-// prepare prepares an operation of kind for tool and has the user confirm
-// it, or goes on with the dialog req answers.
-func (t *tools) prepare(ctx context.Context, req *mcp.CallToolRequest, tool, kind string, p daemon.OpParams) (*mcp.CallToolResult, opOut, error) {
-	if err := t.bind(ctx, req); err != nil {
-		return nil, opOut{}, err
-	}
-	if resumes(req) {
-		return t.withUnread(ctx)(t.resume(ctx, req, tool))
-	}
-	op, err := t.c.PrepareOp(ctx, daemon.OpPrepare{Session: t.session().ID, Kind: kind, Params: p})
-	if err != nil {
-		return nil, opOut{}, opErr(err)
-	}
-	if kind == daemon.OpWithdraw && !t.withdrawDialog {
-		return t.withUnread(ctx)(nil, pendingOut(op), nil)
-	}
-	return t.withUnread(ctx)(t.confirmOp(ctx, req, tool, op))
+	return t.prepareOrResume(ctx, req, toolDeviceChange, kind, daemon.OpParams{Device: in.Device})
 }
 
 // askDevice completes r, the first form of a device operation.
@@ -64,7 +45,7 @@ func askDevice(v daemon.OpView, r round) round {
 		if slices.Contains(v.Facts, daemon.OpFact{Label: daemon.FactThisDevice, Value: "yes"}) {
 			r.Message += "\n" + daemon.TextRevokeSelf
 		}
-		r.Fields = []field{{Name: "confirm1", Bool: true, Title: "Revoke the device", Description: "It can no longer use falar with this account"}}
+		r.Fields = []field{confirmField("Revoke the device", "It can no longer use falar with this account")}
 		return r
 	}
 	r.Message += "\nApprove only the device you are setting up, by its ID. Compare the ID with the line \"This device:\" on the new machine. " +

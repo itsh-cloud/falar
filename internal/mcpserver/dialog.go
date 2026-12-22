@@ -368,16 +368,18 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 		return t.leave(o.prepared)
 	}
 	res, err := a.ConfirmOp(ctx, st.Op, c)
-	if err != nil && st.Kind == daemon.OpWithdraw && mayHaveGone(err) {
-		t.dialogs.release(st.Op)
-		return nil, opOut{}, errors.New(placeholderWithdrawMayHaveGone)
-	}
-	if err != nil && stillWaits(ctx, a, st.Op, err) {
+	switch {
+	case err == nil:
+	case st.Kind == daemon.OpWithdraw && mayHaveGone(err):
+		err = errors.New(placeholderWithdrawMayHaveGone)
+	case stillWaits(ctx, a, st.Op, err):
 		return t.leave(o.prepared)
+	default:
+		err = opErr(err)
 	}
 	if err != nil {
 		t.dialogs.release(st.Op)
-		return nil, opOut{}, opErr(err)
+		return nil, opOut{}, err
 	}
 	if res.Approving != nil {
 		t.dialogs.set(st.Op, func(o *dialogOp) { o.approving = res.Approving })
@@ -385,14 +387,10 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 		return t.show(ctx, req, st, codeRound(o.view, *res.Approving))
 	}
 	out, err := outcome(o.view, c, res)
-	if err != nil {
-		t.dialogs.release(st.Op)
-		return nil, opOut{}, err
-	}
 	r, ok := outcomeRound(o.view, res, out.Link)
-	if !ok {
+	if err != nil || !ok {
 		t.dialogs.release(st.Op)
-		return nil, out, nil
+		return nil, out, err
 	}
 	out.Text = unseenHint(o.view.Kind, out.Link)
 	t.dialogs.set(st.Op, func(o *dialogOp) { o.done, o.last = &out, r })
