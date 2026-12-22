@@ -173,7 +173,9 @@ func (s *scanner) cmdline() {
 }
 
 // installed scans the installed plugins but those the settings only switch
-// off: one they do not name can start by default or for another plugin.
+// off: one they do not name can start by default or for another plugin. One
+// they switch on that is not installed has no hooks to run, as when a
+// project's shared settings name a plugin of its team.
 func (s *scanner) installed() {
 	var list struct {
 		Plugins map[string][]struct {
@@ -182,12 +184,6 @@ func (s *scanner) installed() {
 	}
 	dir := filepath.Join(s.ConfigDir, "plugins")
 	s.json(filepath.Join(dir, "installed_plugins.json"), &list)
-	for id, on := range s.plugins {
-		// The other origins are scanned where their plugins are; built-in
-		// plugins are Claude Code's own.
-		_, origin, _ := strings.Cut(id, "@")
-		s.require(!on || len(list.Plugins[id]) > 0 || slices.Contains([]string{"builtin", "inline", "skills-dir", "synced"}, origin))
-	}
 	entries := s.marketplaces(dir)
 	for id, installs := range list.Plugins {
 		on, named := s.plugins[id]
@@ -489,9 +485,11 @@ func mayAnswer(v map[string]any) bool {
 var (
 	// yamlEnd is the line that closes the YAML at the top of a markdown file.
 	yamlEnd = regexp.MustCompile(`(?m)\n---[ \t\r]*$`)
+	// yamlFold is a line break inside a quoted string that YAML leaves out.
+	yamlFold = regexp.MustCompile(`\\\r?\n[ \t]*`)
 	// yamlEvent matches the name of an event of answersDialogs, and an
-	// escape that can write a letter of it in another way.
-	yamlEvent = regexp.MustCompile(`Elicitation|\\[xuU\r\n]`)
+	// escape that writes an ASCII letter.
+	yamlEvent = regexp.MustCompile(`Elicitation|\\(x|u00|U000000)[4-7][0-9A-Fa-f]`)
 )
 
 // markdown scans the YAML at the top of a markdown file, up to the end of
@@ -501,5 +499,5 @@ func (s *scanner) markdown(b []byte) {
 	if end := yamlEnd.FindIndex(b); end != nil {
 		b = b[:end[0]+1]
 	}
-	s.require(!bytes.HasPrefix(b, []byte("---")) || !yamlEvent.Match(b))
+	s.require(!bytes.HasPrefix(b, []byte("---")) || !yamlEvent.Match(yamlFold.ReplaceAll(b, nil)))
 }

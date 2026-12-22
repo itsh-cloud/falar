@@ -301,6 +301,11 @@ func TestHookScanNotLoaded(t *testing.T) {
 		"built-in and synced plugins that are enabled": func(s *scanTree) {
 			s.write("config/settings.json", `{"enabledPlugins":{"a@builtin":true,"b@synced":true}}`)
 		},
+		"an enabled plugin that is not installed": func(s *scanTree) { s.plugin(`{"q@m":true}`, "") },
+		"an enabled plugin and no plugin list":    func(s *scanTree) { s.write("config/settings.json", `{"enabledPlugins":{"p@m":true}}`) },
+		"escapes and folds in a description": func(s *scanTree) {
+			s.write("config/skills/x/SKILL.md", "---\ndescription: \"Ships \\u2014 with\\\n  \\ care \\xE9\\U0001F600\"\n---\n")
+		},
 		"links that lead nowhere": func(s *scanTree) {
 			s.link(s.root+"/gone", "config/skills/x")
 			s.link(s.root+"/gone.md", "config/commands/x.md")
@@ -367,9 +372,7 @@ func TestHookScanUnparsableFailsClosed(t *testing.T) {
 		"permissions not a map":              func(s *scanTree) { s.write("config/settings.json", `{"permissions":1}`) },
 		"additionalDirectories not a list":   func(s *scanTree) { s.write("config/settings.json", `{"permissions":{"additionalDirectories":"/x"}}`) },
 		"additionalDirectories of numbers":   func(s *scanTree) { s.write("config/settings.json", `{"permissions":{"additionalDirectories":[1]}}`) },
-		"no plugin list":                     func(s *scanTree) { s.write("config/settings.json", `{"enabledPlugins":{"p@m":true}}`) },
 		"a plugin list that is not JSON":     func(s *scanTree) { s.plugin(on, ""); s.write("config/plugins/installed_plugins.json", "x") },
-		"a plugin not in the list":           func(s *scanTree) { s.plugin(`{"q@m":true}`, "") },
 		"a plugin that is gone": func(s *scanTree) {
 			s.plugin(on, "")
 			if err := os.RemoveAll(s.root + "/plugin"); err != nil {
@@ -410,8 +413,11 @@ func TestHookScanUnparsableFailsClosed(t *testing.T) {
 		"a name written with escapes": func(s *scanTree) {
 			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"\\x45licitation\": []\n---\n")
 		},
+		"a name written with long escapes": func(s *scanTree) {
+			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"Elicit\\u0061tion\": []\n  \"\\U00000045licitation\": []\n---\n")
+		},
 		"a name on two lines": func(s *scanTree) {
-			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"Elici\\\ntation\": []\n---\n")
+			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"Elici\\\n    tation\": []\n---\n")
 		},
 		"frontmatter that never ends": func(s *scanTree) { s.write("config/agents/x.md", "---\nname: x\nhooks:\n  Elicitation: []\n") },
 		"frontmatter with \\r\\n": func(s *scanTree) {
