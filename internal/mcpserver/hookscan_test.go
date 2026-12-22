@@ -115,7 +115,12 @@ var hookPlaces = map[string]func(s *scanTree, settings, events, markdown string)
 	},
 	"--add-dir, a later value": func(s *scanTree, _, _, md string) {
 		s.write("harness/more/.claude/agents/x.md", md)
+		s.write("other/x", "")
 		s.args("--add-dir", s.root+"/other", "../more", "--resume")
+	},
+	"--add-dir in the home directory": func(s *scanTree, _, _, md string) {
+		s.write("home/more/.claude/agents/x.md", md)
+		s.args("--add-dir=~/more")
 	},
 	"--add-dir= command": func(s *scanTree, _, _, md string) {
 		s.write("more/.claude/commands/x.md", md)
@@ -342,7 +347,17 @@ func TestHookScanUnparsableFailsClosed(t *testing.T) {
 			s.write("market/.claude-plugin/marketplace.json", `{"plugins":[]}`)
 		},
 		"an entry with an unknown hooks form": func(s *scanTree) { s.plugin(on, `,"hooks":7`) },
-		"plugin hooks not JSON":               func(s *scanTree) { s.plugin(on, ""); s.write("plugin/hooks/hooks.json", "x") },
+		"a plugin with code named inline":     func(s *scanTree) { s.plugin(on, `,"hooks":{"modules":["./register.js"]}`) },
+		"two entries of one plugin": func(s *scanTree) {
+			s.plugin(on, "")
+			s.write("market/.claude-plugin/marketplace.json", `{"plugins":[{"name":"p"},{"name":"p"}]}`)
+		},
+		"--add-dir missing":              func(s *scanTree) { s.args("--add-dir", "gone") },
+		"--add-dir, a later one missing": func(s *scanTree) { s.write("more/x", ""); s.args("--add-dir", s.root+"/more", "gone") },
+		"additionalDirectories missing": func(s *scanTree) {
+			s.write("config/settings.json", `{"permissions":{"additionalDirectories":["/gone"]}}`)
+		},
+		"plugin hooks not JSON": func(s *scanTree) { s.plugin(on, ""); s.write("plugin/hooks/hooks.json", "x") },
 		"a plugin with code of its own": func(s *scanTree) {
 			s.plugin(on, "")
 			s.write("plugin/hooks/hooks.json", `{"modules":["./register.js"]}`)

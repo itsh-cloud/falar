@@ -195,9 +195,9 @@ func (s *scanner) cmdline() error {
 		case "--plugin-url":
 			err = errHook
 		case "--add-dir":
-			s.added = append(s.added, path)
-			for j := i + 2; !joined && j < len(s.Cmdline) && !strings.HasPrefix(s.Cmdline[j], "-"); j++ {
-				s.added = append(s.added, from(s.HarnessDir, s.Cmdline[j]))
+			err = s.addDir(value, s.HarnessDir)
+			for j := i + 2; err == nil && !joined && j < len(s.Cmdline) && !strings.HasPrefix(s.Cmdline[j], "-"); j++ {
+				err = s.addDir(s.Cmdline[j], s.HarnessDir)
 			}
 		}
 		if err != nil {
@@ -243,8 +243,8 @@ func (s *scanner) installed() error {
 			if _, err := os.Stat(in.InstallPath); err != nil && !named && errors.Is(err, fs.ErrNotExist) {
 				continue // there is nothing to load
 			}
-			entry, ok := entries[id]
-			if !ok {
+			entry := entries[id]
+			if entry == nil {
 				return errHook
 			}
 			if err := s.plugin(in.InstallPath, entry); err != nil {
@@ -256,7 +256,8 @@ func (s *scanner) installed() error {
 }
 
 // marketplaces returns the entries of the known marketplaces by plugin ID.
-// An entry can bring hooks the plugin's own files do not have.
+// An entry can bring hooks the plugin's own files do not have. An ID that
+// occurs twice has a nil entry, since either could be the one in use.
 func (s *scanner) marketplaces(dir string) (map[string]map[string]any, error) {
 	entries := map[string]map[string]any{}
 	for _, file := range []string{"known_marketplaces.json", "known_marketplaces_claudeai.json"} {
@@ -280,9 +281,12 @@ func (s *scanner) marketplaces(dir string) (map[string]map[string]any, error) {
 				continue
 			}
 			for _, p := range m.Plugins {
-				if plugin, ok := p["name"].(string); ok {
-					entries[plugin+"@"+name] = p
+				plugin, _ := p["name"].(string)
+				id := plugin + "@" + name
+				if _, twice := entries[id]; twice {
+					p = nil
 				}
+				entries[id] = p
 			}
 		}
 	}
@@ -324,19 +328,32 @@ func (s *scanner) settings(b []byte) error {
 	}
 	for _, d := range dirs {
 		dir, ok := d.(string)
-		rest, inHome := strings.CutPrefix(dir, "~")
-		switch {
-		case !ok:
+		if !ok {
 			return errHook
-		case inHome:
-			s.added = append(s.added, filepath.Join(s.Home, rest))
-		case filepath.IsAbs(dir):
-			s.added = append(s.added, dir)
-		default: // from the project's root, which is one of these
-			for _, base := range s.bases {
-				s.added = append(s.added, filepath.Join(base, dir))
-			}
 		}
+		// A relative one starts at the project's root, which is a base.
+		if err := s.addDir(dir, s.bases...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addDir notes the directory dir, which a relative path names from each of
+// bases. There has to be one.
+func (s *scanner) addDir(dir string, bases ...string) error {
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		dir = filepath.Join(s.Home, dir[1:])
+	}
+	n := len(s.added)
+	for _, base := range bases {
+		path := from(base, dir)
+		if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+			s.added = append(s.added, path)
+		}
+	}
+	if len(s.added) == n {
+		return errHook
 	}
 	return nil
 }
@@ -428,7 +445,7 @@ func (s *scanner) components(root string, m map[string]any) error {
 			if err := s.component(root, path, s.hooksFile, nil); err != nil {
 				return err
 			}
-		} else if _, ok := item.(map[string]any); !ok || answersDialogs(item) {
+		} else if inline, ok := item.(map[string]any); !ok || mayAnswer(inline) {
 			return errHook
 		}
 	}
@@ -626,10 +643,17 @@ func parseHooks(b []byte) (map[string]any, error) {
 	if err := json.Unmarshal(b, &v); err != nil {
 		return nil, err
 	}
-	if _, mod := v["modules"]; v == nil || mod || answersDialogs(v) {
+	if v == nil || mayAnswer(v) {
 		return nil, errHook
 	}
 	return v, nil
+}
+
+// mayAnswer reports whether the settings or hooks v name a hook that
+// answers dialogs, or modules, whose code can add one.
+func mayAnswer(v map[string]any) bool {
+	_, modules := v["modules"]
+	return modules || answersDialogs(v)
 }
 
 // answersDialogs reports whether an object anywhere in v has a member named
