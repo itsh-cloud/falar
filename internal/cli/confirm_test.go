@@ -31,7 +31,7 @@ func opHarness(t *testing.T, kind string) *harness {
 			v.Facts = append(v.Facts, daemon.OpFact{Label: daemon.FactFilesNow, Value: "yes"}, daemon.OpFact{Label: daemon.FactWakeNow, Value: "off"})
 		}
 		v.HolderName, v.HolderDir = v.SessionName, v.SessionDir
-		v.Proposed = daemon.OpParams{Link: "acme", Files: new(true), Wake: new(true)}
+		v.Proposed = daemon.OpParams{Link: "acme", Files: new(false), Wake: new(true)}
 	}
 	h.admin.ops = []daemon.OpView{v}
 	return h
@@ -110,8 +110,8 @@ func TestConfirmLinkRedeemAcceptScopeRevoke(t *testing.T) {
 			daemon.OpConfirm{Digest: "d1", Fingerprint: linkFP, Files: true}, link, "Link \"acme\" (01234567) is active; files in no, wake on.\n"},
 		{daemon.OpLinkScope, nil,
 			opHead("Change a link's scope", heldLine, linkLine, "Files in now: yes\n", "Wake now: off\n") +
-				"Files from the other side: on, stays on\nMessages wake the session: off, will be on\nChange link \"acme\"? [y/N] ",
-			daemon.OpConfirm{Digest: "d1", Files: true, Wake: true}, link, "Link \"acme\" (01234567) is active; files in no, wake on.\n"},
+				"Files from the other side: on, will be off\nMessages wake the session: off, will be on\nChange link \"acme\"? [y/N] ",
+			daemon.OpConfirm{Digest: "d1", Wake: true}, link, "Link \"acme\" (01234567) is active; files in no, wake on.\n"},
 		{daemon.OpLinkRevoke, nil,
 			opHead("End a link", heldLine, linkLine) + "This link has 3 unread messages; ending it deletes them.\n" +
 				"End link \"acme\"? The other side will see that it ended. [y/N] ",

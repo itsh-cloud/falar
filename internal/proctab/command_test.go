@@ -18,10 +18,7 @@ func TestArgsAndDir(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestWaitHelper$", "--", "", "two words")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), waitHelperEnv+"=1")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	pid := cmd.Process.Pid
+	pid := startChild(t, cmd)
 	args, argsErr := proctab.Args(pid)
 	got, dirErr := proctab.Dir(pid)
 	_ = cmd.Process.Kill()
