@@ -120,44 +120,42 @@ func printFingerprint(term terminal, fp string) {
 	term.Printf("Fingerprint: %s\n%s\n", st.hi(escape(fp)), st.warn(daemon.TextReadFingerprint))
 }
 
-// showFingerprint shows the fingerprint of a link this side redeemed on
-// the terminal, and reports whether it could.
-func (c *CLI) showFingerprint(ctx context.Context, link string) bool {
+// onUserTerminal has show print a secret of the admin socket on the user's
+// terminal, and says for a row of the output where to see it.
+func (c *CLI) onUserTerminal(ctx context.Context, show func(terminal, adminAPI) error) string {
+	const elsewhere = "shown only to you: run falar link show in a terminal of your own"
 	term, err := c.userTerminal(ctx)
 	if err != nil {
-		return false
+		return elsewhere
 	}
 	defer func() { _ = term.Close() }()
 	a, err := c.admin()
-	if err != nil {
-		return false
+	if err != nil || show(term, a) != nil {
+		return elsewhere
 	}
-	fp, err := a.LinkFingerprint(ctx, link)
-	if err != nil {
-		return false
-	}
-	printFingerprint(term, fp.Fingerprint)
-	return true
+	return "shown above, on your terminal only"
 }
 
-// showInviteAgain shows the invite of a link nobody redeemed yet on the
-// terminal, and reports whether it could.
-func (c *CLI) showInviteAgain(ctx context.Context, l daemon.LinkInfo) bool {
-	term, err := c.userTerminal(ctx)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = term.Close() }()
-	a, err := c.admin()
-	if err != nil {
-		return false
-	}
-	inv, err := a.LinkInviteAgain(ctx, l.ID)
-	if err != nil {
-		return false
-	}
-	c.printInvite(term, l.Label, inv)
-	return true
+// showFingerprint shows the fingerprint of l, which this side redeemed.
+func (c *CLI) showFingerprint(ctx context.Context, l daemon.LinkInfo) string {
+	return c.onUserTerminal(ctx, func(term terminal, a adminAPI) error {
+		fp, err := a.LinkFingerprint(ctx, l.ID)
+		if err == nil {
+			printFingerprint(term, fp.Fingerprint)
+		}
+		return err
+	})
+}
+
+// showInviteAgain shows the invite of l, which nobody redeemed yet.
+func (c *CLI) showInviteAgain(ctx context.Context, l daemon.LinkInfo) string {
+	return c.onUserTerminal(ctx, func(term terminal, a adminAPI) error {
+		inv, err := a.LinkInviteAgain(ctx, l.ID)
+		if err == nil {
+			c.printInvite(term, l.Label, inv)
+		}
+		return err
+	})
 }
 
 // showLink shows one link with everything the list leaves out. An invite
@@ -199,17 +197,11 @@ func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
 		b.add("Fingerprint", txt("none yet; the other side's terminal shows it when they redeem the invite"))
 	case l.Role == daemon.LinkRoleInviter:
 		b.add("Fingerprint", txt("shown on the other side's terminal; ask for it over a second channel such as a call"))
-	case c.showFingerprint(ctx, l.ID):
-		b.add("Fingerprint", txt("shown above, on your terminal only"))
 	default:
-		b.add("Fingerprint", txt("shown only to you: run falar link show in a terminal of your own"))
+		b.add("Fingerprint", txt(c.showFingerprint(ctx, l)))
 	}
 	if l.Role == daemon.LinkRoleInviter && l.State == daemon.LinkInvited {
-		if c.showInviteAgain(ctx, l) {
-			b.add("Invite", txt("shown above, on your terminal only"))
-		} else {
-			b.add("Invite", txt("shown only to you: run falar link show in a terminal of your own"))
-		}
+		b.add("Invite", txt(c.showInviteAgain(ctx, l)))
 	}
 	if l.FilesIn {
 		b.add("Files in", txt("yes: the other side may send files here"))
