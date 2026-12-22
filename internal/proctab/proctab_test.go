@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/protocol/api"
@@ -36,6 +37,42 @@ func TestReadChildAndGone(t *testing.T) {
 	if _, err := proctab.Read(pid); !errors.Is(err, proctab.ErrGone) {
 		t.Fatalf("Read(ended child) = %v, want ErrGone", err)
 	}
+}
+
+const waitHelperEnv = "FALAR_PROCTAB_WAIT_HELPER"
+
+func TestExecutable(t *testing.T) {
+	own, err := proctab.Executable(os.Getpid())
+	if err != nil || own == "" {
+		t.Fatalf("Executable(self) = %q, %v", own, err)
+	}
+	same := exec.Command(os.Args[0], "-test.run=^TestWaitHelper$")
+	same.Env = append(os.Environ(), waitHelperEnv+"=1")
+	for _, c := range []struct {
+		cmd  *exec.Cmd
+		same bool
+	}{{same, true}, {exec.Command("sleep", "60"), false}} {
+		if err := c.cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := c.cmd.Process.Pid
+		got, err := proctab.Executable(pid)
+		_ = c.cmd.Process.Kill()
+		_ = c.cmd.Wait()
+		if err != nil || got == "" || (got == own) != c.same {
+			t.Errorf("%s: %q, %v, own %q", c.cmd.Path, got, err, own)
+		}
+		if got, err := proctab.Executable(pid); err == nil {
+			t.Errorf("%s after it ended: %q", c.cmd.Path, got)
+		}
+	}
+}
+
+func TestWaitHelper(t *testing.T) {
+	if os.Getenv(waitHelperEnv) != "1" {
+		t.Skip("run by TestExecutable")
+	}
+	time.Sleep(time.Minute)
 }
 
 func TestReadFirstProcess(t *testing.T) {

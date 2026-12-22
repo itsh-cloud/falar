@@ -627,8 +627,9 @@ type adminRoute struct {
 }
 
 // ownOpRoutes are the routes that also let in the falar mcp of the session
-// that prepared the operation their path names, which always runs below
-// its harness. confirmOp then takes only the answer to a dialog from it.
+// that prepared the operation their path names, as dialogMCP tells it,
+// which always runs below its harness. confirmOp then takes only the
+// answer to a dialog from it.
 var ownOpRoutes = map[string]bool{
 	"GET " + PathOps + "/{id}":                   true,
 	"POST " + PathOps + "/{id}/" + OpStepConfirm: true,
@@ -737,7 +738,7 @@ func (sv *server) fromOwnMCP(r *http.Request) bool {
 		return false
 	}
 	o, err := d.pendingOp(r.PathValue("id"))
-	return err == nil && d.checkOpPeer(o, peer) == nil
+	return err == nil && d.checkOpPeer(o, peer, d.dialogMCP) == nil
 }
 
 func (sv *server) handler(admin bool) http.Handler {

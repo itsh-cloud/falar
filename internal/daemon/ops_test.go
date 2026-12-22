@@ -24,22 +24,25 @@ var (
 
 const opPeerStart = 70
 
-// opConfig runs a net's daemons on clock and a process table that holds
-// opPeer and strayPeer.
+// opConfig runs a net's daemons on clock and a process table in which
+// opPeer runs below Claude Code and strayPeer does not, both from the
+// daemon's own executable.
 func opConfig(clock *testClock) func(*config) {
 	return func(c *config) {
 		c.now = clock.now
-		c.procs = procTable(proctab.Proc{PID: opPeer.PID, PPID: 1, Name: "falar", Start: opPeerStart},
+		c.executable = func(int) (string, error) { return "falar", nil }
+		c.procs = procTable(proctab.Proc{PID: opPeer.PID, PPID: 7000, Name: "falar", Start: opPeerStart},
+			proctab.Proc{PID: 7000, PPID: 1, Name: "claude", Start: 60},
 			proctab.Proc{PID: strayPeer.PID, PPID: 1, Name: "falar", Start: 71})
 	}
 }
 
-// ownedBy makes the process pid, started at start, the falar mcp of the
-// session id.
+// ownedBy makes the session id one of Claude Code whose falar mcp is the
+// process pid, started at start.
 func ownedBy(t *testing.T, n *node, id string, pid int, start int64) {
 	t.Helper()
 	s := n.stored(id)
-	s.MCPPID, s.MCPStart, s.PermissionMode = pid, start, "acceptEdits"
+	s.Harness, s.MCPPID, s.MCPStart, s.PermissionMode = api.HarnessClaudeCode, pid, start, "acceptEdits"
 	if err := n.d.store.UpsertSession(s); err != nil {
 		t.Fatal(err)
 	}
@@ -545,15 +548,84 @@ func TestConfirmDialogPeerMismatch(t *testing.T) {
 	}
 }
 
+// TestDialogPeer: only the genuine falar mcp of a Claude Code session may
+// see an operation's facts and bring a dialog's answer.
+func TestDialogPeer(t *testing.T) {
+	exes := map[int]string{}
+	parent := proctab.Proc{PID: 7000, PPID: 1, Name: "claude", Start: 60}
+	n := newNetWith(t, func(c *config) {
+		opConfig(&testClock{})(c)
+		c.procs = func(pid int) (proctab.Proc, error) {
+			return procTable(proctab.Proc{PID: opPeer.PID, PPID: 7000, Name: "falar", Start: opPeerStart}, parent)(pid)
+		}
+		c.executable = func(pid int) (string, error) {
+			if exes[pid] == "" {
+				return "", errors.New("permission denied")
+			}
+			return exes[pid], nil
+		}
+	}, "alpha").nodes[0]
+	for _, c := range []struct {
+		what, harness, parent, exe, own string
+		ok                              bool
+	}{
+		{"the genuine one", api.HarnessClaudeCode, "claude", "8:1", "8:1", true},
+		{"another executable", api.HarnessClaudeCode, "claude", "8:2", "8:1", false},
+		{"an executable that cannot be read", api.HarnessClaudeCode, "claude", "", "8:1", false},
+		{"no executable can be read", api.HarnessClaudeCode, "claude", "", "", false},
+		{"a parent that is not the harness", api.HarnessClaudeCode, "bash", "8:1", "8:1", false},
+		{"a parent that is another harness", api.HarnessClaudeCode, "codex", "8:1", "8:1", false},
+		{"a session of another harness", api.HarnessOther, "claude", "8:1", "8:1", false},
+		{"a Codex session", api.HarnessCodex, "claude", "8:1", "8:1", false},
+	} {
+		id := opSession(t, n)
+		s := n.stored(id)
+		s.Harness = c.harness
+		if err := n.d.store.UpsertSession(s); err != nil {
+			t.Fatal(err)
+		}
+		parent.Name = c.parent
+		exes[opPeer.PID], exes[os.Getpid()] = c.exe, c.own
+		op := mustPrepare(t, n, id, OpLinkInvite, OpParams{Label: "l-" + randomHex(4)})
+		o, _ := storedOp(t, n, op.ID)
+		if got := n.d.checkOpPeer(o, opPeer, n.d.dialogMCP) == nil; got != c.ok {
+			t.Errorf("%s: let in %v, want %v", c.what, got, c.ok)
+		}
+		_, err := n.d.confirmOp(bg, opPeer, op.ID, OpConfirm{Digest: o.Digest, Dialog: true})
+		if _, pending := storedOp(t, n, op.ID); pending == c.ok {
+			t.Errorf("%s: still pending %v", c.what, pending)
+		}
+		if c.ok {
+			if err != nil {
+				t.Errorf("%s: %v", c.what, err)
+			}
+			continue
+		}
+		refusedWith(t, c.what, err, http.StatusForbidden, "this request does not come from the session's falar server")
+		// Every harness may prepare and decline.
+		if _, err := n.d.declineOp(bg, opPeer, op.ID, OpDecline{}); err != nil {
+			t.Errorf("%s: decline: %v", c.what, err)
+		}
+	}
+}
+
+// selfBelowClaude is a device whose process table has the test process, the
+// caller of every local request, below Claude Code.
+func selfBelowClaude(t *testing.T) (proctab.Proc, *node) {
+	t.Helper()
+	self := proctab.Proc{PID: os.Getpid(), PPID: 7000, Name: "falar", Start: 5}
+	n := newNetWith(t, func(c *config) {
+		opConfig(&testClock{})(c)
+		c.procs = procTable(self, proctab.Proc{PID: 7000, PPID: 1, Name: "claude", Start: 60})
+	}, "alpha").nodes[0]
+	return self, n
+}
+
 // TestConfirmRouteWaysIn: below a live harness a confirmation is refused
 // unless it is a dialog answer from the operation's own falar mcp, and in
 // the user's own terminal it runs without a dialog.
 func TestConfirmRouteWaysIn(t *testing.T) {
-	self, err := proctab.Read(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := newNet(t, "alpha").nodes[0]
+	self, n := selfBelowClaude(t)
 	own, other := linkSession(t, n, t.TempDir()).ID, linkSession(t, n, t.TempDir()).ID
 	n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
 	serve := func(procs func(int) (proctab.Proc, error)) string {

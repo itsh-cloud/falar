@@ -69,6 +69,7 @@ type config struct {
 	now          func() time.Time
 	pidAlive     func(int) bool
 	procs        func(int) (proctab.Proc, error) // nil: proctab.Read
+	executable   func(int) (string, error)       // nil: proctab.Executable
 	waitTimer    func(time.Duration) <-chan time.Time
 	retryBase    time.Duration // first outbox backoff
 	tick         time.Duration // outbox poll interval
@@ -191,6 +192,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	}
 	if cfg.procs == nil {
 		cfg.procs = proctab.Read
+	}
+	if cfg.executable == nil {
+		cfg.executable = proctab.Executable
 	}
 	if cfg.waitTimer == nil {
 		cfg.waitTimer = time.After

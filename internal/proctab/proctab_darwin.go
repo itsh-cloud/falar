@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"path/filepath"
+	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -46,4 +48,31 @@ func argv0(b []byte) string {
 	rest = bytes.TrimLeft(rest, "\x00")
 	arg, _, _ := bytes.Cut(rest, []byte{0})
 	return string(arg)
+}
+
+// The proc_info call behind libproc's proc_pidpath, from sys/proc_info.h.
+const (
+	procInfoCallPIDInfo = 2
+	procPIDPathInfo     = 11
+	procPIDPathMax      = 4 * unix.PathMax
+)
+
+// Executable names the file process pid runs by the path the kernel has
+// for it. kern.procargs2 has a path too, but in memory the process itself
+// can write.
+func Executable(pid int) (string, error) {
+	buf := make([]byte, procPIDPathMax)
+	_, _, errno := syscall.Syscall6(unix.SYS_PROC_INFO, procInfoCallPIDInfo, uintptr(pid), procPIDPathInfo, 0,
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if errno == unix.ESRCH {
+		return "", ErrGone
+	}
+	if errno != 0 {
+		return "", errno
+	}
+	path := unix.ByteSliceToString(buf)
+	if path == "" {
+		return "", errors.New("proctab: no path for the executable")
+	}
+	return path, nil
 }
