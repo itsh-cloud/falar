@@ -397,12 +397,13 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 // stillWaits reports whether op may still wait for its code after a
 // confirmation failed with err. A daemon that was replaced meanwhile can
 // refuse this process or not answer, and says the same of an operation that
-// is gone; the code settles which it is.
+// is gone; the code settles which it is. Any other failure is looked into,
+// and only an operation that is gone or has changed is over.
 func stillWaits(ctx context.Context, a opsAdmin, op string, err error) bool {
 	var e *daemonclient.Error
 	if !errors.As(err, &e) || e.Status == http.StatusForbidden || e.Status == http.StatusNotFound {
 		return true
 	}
 	_, err = a.OpView(ctx, op)
-	return err == nil
+	return !errors.As(err, &e) || e.Status != http.StatusNotFound && e.Status != http.StatusConflict
 }

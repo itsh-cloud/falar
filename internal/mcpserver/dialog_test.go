@@ -645,6 +645,8 @@ func TestAnswerTheDaemonDoesNotTake(t *testing.T) {
 			"refused":                        &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused},
 			"no daemon":                      daemonclient.ErrNoDaemon,
 			"an older daemon":                daemonclient.ErrOldDaemon,
+			"not set up":                     &daemonclient.Error{Status: http.StatusServiceUnavailable, Text: daemon.StateNotSetUp},
+			"an internal error":              &daemonclient.Error{Status: http.StatusInternalServerError, Text: "internal error, see the daemon log"},
 			"still waiting":                  &daemonclient.Error{Status: http.StatusConflict, Text: "not shown"},
 		} {
 			for kind := range linkKinds {
