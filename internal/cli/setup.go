@@ -46,6 +46,7 @@ type setupOpts struct {
 	// Settings is Claude Code's user settings file, "" when unknown;
 	// Terminal opens the controlling terminal to ask about it.
 	Settings string
+	Deny     []string // the deny rules to offer for it
 	Terminal func() (terminal, error)
 	// Output runs the commands whose standard output is read.
 	Output outputFunc
@@ -194,7 +195,7 @@ func (c *CLI) setupCmd(ctx context.Context, args []string) error {
 		return fmt.Errorf("the path of the falar binary, %q, contains \"=\", which the hook commands cannot hold; move the binary to a path without one and run falar setup again", escape(exe))
 	}
 	o := setupOpts{Remove: remove, Data: c.Dirs.Data, Falar: exe, Version: Version, Shell: c.Getenv("SHELL"), Out: c.Out, Styles: c.outStyles(),
-		LookPath: c.LookPath, Restart: c.restartDaemon, Settings: claudeSettingsPath(c.Getenv), Terminal: c.terminal,
+		LookPath: c.LookPath, Restart: c.restartDaemon, Settings: claudeSettingsPath(c.Getenv), Deny: denyRules(c.Dirs), Terminal: c.terminal,
 		Output: c.CommandOutput}
 	if runtime.GOOS == "linux" {
 		o.Env = map[string]string{}
@@ -233,7 +234,7 @@ func (c *CLI) restartDaemon(ctx context.Context) error {
 // setup installs, updates or removes the falar plugin of each harness it
 // finds. It changes harness state through the harness's own plugin
 // commands, and in Claude Code's settings only the allow rules for
-// falar's read tools.
+// falar's read tools and the deny rules for its private files.
 func setup(ctx context.Context, o setupOpts, run runFunc) error {
 	var failed []string
 	for _, sh := range setupHarnesses {
@@ -253,15 +254,19 @@ func setup(ctx context.Context, o setupOpts, run runFunc) error {
 			o.printf("%s %s\n", o.Styles.bad(sh.name+":"), err)
 			failed = append(failed, sh.name)
 		case sh.h == integrations.ClaudeCode && ours:
-			offerAllowRules(ctx, o)
+			for _, r := range ruleOffers(o) {
+				offerRules(ctx, o, r)
+			}
 		case sh.h == integrations.Codex && !o.Remove:
 			o.printf("%s\n", o.Styles.warn("Codex support is experimental. Report what breaks at https://github.com/itsh-cloud/falar/issues."))
 		}
 	}
 	if o.Remove {
-		// Taking the rules out only narrows what Claude Code allows, so it
+		// The rules are falar's own and mean nothing without it, so this
 		// needs neither the plugin's removal nor Claude Code.
-		removeAllowRules(o)
+		for _, r := range ruleOffers(o) {
+			removeRules(o, r)
+		}
 		return setupFailed(failed)
 	}
 	mcp, err := integrations.MCPConfig(o.Falar, o.Env)

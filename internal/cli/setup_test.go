@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/paths"
 	"golang.org/x/sys/unix"
 )
 
@@ -749,6 +751,7 @@ const allTools = "falar_read, falar_wait, falar_sessions, falar_status and falar
 
 func TestSetupAllowRule(t *testing.T) {
 	h := newSetupHarness(t)
+	h.dirs.Runtime += "/(no deny rules)"
 	h.bins = map[string]bool{"claude": true}
 	settings := filepath.Join(h.env["HOME"], ".claude", "settings.json")
 	question, added, note, noTerm, removed := allowTexts(settings, allTools, readRules)
@@ -1011,5 +1014,109 @@ func TestSetupRemoveRulesAlways(t *testing.T) {
 				t.Fatalf("settings %q %v", b, err)
 			}
 		})
+	}
+}
+
+// denyTexts are the texts falar setup prints about the deny rules rules.
+func denyTexts(path string, rules []string) (question, added, note, noTerm, removed string) {
+	const what = "falar's keys, login, message store and sockets"
+	quoted := `"` + strings.Join(rules, `", "`) + `"`
+	return "Add deny rules to " + path + " that keep Claude Code's file tools from " + what + "? They are " + quoted + ". Received files stay readable. [y/N] ",
+		"Claude Code: added deny rules for " + what + " to " + path + ".\n",
+		"Claude Code: to keep its file tools from " + what + ", add " + quoted + " to permissions.deny in " + path + ".\n",
+		"Claude Code: run falar setup in a terminal to add deny rules for " + what + " to " + path + ".\n",
+		"Claude Code: removed the deny rules for " + what + " from " + path + ".\n"
+}
+
+func TestDenyRules(t *testing.T) {
+	got := denyRules(paths.Dirs{Data: "/home/u/.local/share/falar/", Runtime: "/run/user/1000/falar"})
+	want := []string{"Read(//home/u/.local/share/falar/keys/**)", "Read(//home/u/.local/share/falar/state.db*)",
+		"Read(//home/u/.local/share/falar/credentials.json)", "Read(//run/user/1000/falar/**)"}
+	if !slices.Equal(got, want) {
+		t.Errorf("rules %q, want %q", got, want)
+	}
+	for _, dir := range []string{"/a*b", "/a(b", "/a[b", `/a\b`, "relative"} {
+		if got := denyRules(paths.Dirs{Data: dir, Runtime: "/run"}); got != nil {
+			t.Errorf("%s: rules %q that would not match it", dir, got)
+		}
+	}
+}
+
+func TestSetupOffersDenyRules(t *testing.T) {
+	h := newSetupHarness(t)
+	h.bins = map[string]bool{"claude": true}
+	settings := filepath.Join(h.env["HOME"], ".claude", "settings.json")
+	rules := denyRules(h.dirs)
+	question, added, note, noTerm, _ := denyTexts(settings, rules)
+	allow, _, _, _, _ := allowTexts(settings, allTools, readRules)
+	allowed := `{"model":"opus","permissions":{"deny":["Bash(rm:*)"%s],"allow":["` + strings.Join(readRules, `","`) + `"]},"n":1.50}`
+	plain := fmt.Sprintf(allowed, "")
+	write := func(content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settings, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holds := func(what, want string) {
+		t.Helper()
+		if b, err := os.ReadFile(settings); err != nil || string(b) != want {
+			t.Fatalf("%s: settings %s %v, want %s", what, b, err, want)
+		}
+	}
+
+	// The second question, after the one about the allow rules.
+	write(`{}`)
+	h.term.answer("", "")
+	if code, out := h.run(nil, "setup"); code != 0 || h.term.output() != allow+question || !strings.Contains(out, note) {
+		t.Fatalf("exit %d:\n%s\nterminal %q", code, out, h.term.output())
+	}
+	holds("two times no", `{}`)
+	claudeDir, _ := h.setupDirs()
+	h.listed(claudeDir, "")
+
+	write(plain)
+	h.term.answer("y")
+	if code, out := h.run(nil, "setup"); code != 0 || h.term.output() != question || !strings.Contains(out, added) {
+		t.Fatalf("exit %d:\n%s\nterminal %q", code, out, h.term.output())
+	}
+	full := "{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"deny\": [\n      \"Bash(rm:*)\",\n      \"" + strings.Join(rules, "\",\n      \"") +
+		"\"\n    ],\n    \"allow\": [\n      \"" + strings.Join(readRules, "\",\n      \"") + "\"\n    ]\n  },\n  \"n\": 1.50\n}\n"
+	holds("yes", full)
+
+	lines := h.term.lines
+	if code, out := h.run(nil, "setup"); code != 0 || strings.Contains(out, "deny") || h.term.lines != lines {
+		t.Fatalf("with the rules present: exit %d:\n%s", code, out)
+	}
+
+	h.noTerm = true
+	write(plain)
+	if code, out := h.run(nil, "setup"); code != 0 || !strings.Contains(out, noTerm) {
+		t.Fatalf("no terminal: exit %d:\n%s", code, out)
+	}
+	holds("no terminal", plain)
+}
+
+func TestSetupRemoveTakesDenyRules(t *testing.T) {
+	h := newSetupHarness(t)
+	h.bins = map[string]bool{"claude": true}
+	settings := filepath.Join(h.env["HOME"], ".claude", "settings.json")
+	rules := denyRules(h.dirs)
+	_, _, _, _, removed := denyTexts(settings, rules)
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := `{"permissions":{"deny":["Read(//etc/**)","` + strings.Join(rules, `","`) + `","Bash(rm:*)"]}}`
+	if err := os.WriteFile(settings, []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := h.run(nil, "setup", "--remove"); code != 0 || !strings.Contains(out, removed) || strings.Contains(out, "allow rules") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	want := "{\n  \"permissions\": {\n    \"deny\": [\n      \"Read(//etc/**)\",\n      \"Bash(rm:*)\"\n    ]\n  }\n}\n"
+	if got, err := os.ReadFile(settings); err != nil || string(got) != want {
+		t.Fatalf("settings %s %v", got, err)
 	}
 }
