@@ -131,12 +131,15 @@ type sessionsOut struct {
 	Notice       string    `json:"notice,omitempty"`
 }
 
+// linkOut is a link of this session. AwaitsAcceptance marks one the other
+// side redeemed and the user has not accepted.
 type linkOut struct {
-	Link     string `json:"link"`
-	State    string `json:"state"`
-	FilesIn  bool   `json:"files_in"`
-	FilesOut bool   `json:"files_out"`
-	Wake     bool   `json:"wake"`
+	Link             string `json:"link"`
+	State            string `json:"state"`
+	FilesIn          bool   `json:"files_in"`
+	FilesOut         bool   `json:"files_out"`
+	Wake             bool   `json:"wake"`
+	AwaitsAcceptance bool   `json:"awaits_acceptance"`
 }
 
 type linksOut struct {
@@ -257,7 +260,11 @@ func addTools(s *mcp.Server, t *tools) {
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_links",
 		Description: "List the falar links this session holds. Each connects it with one agent session of another person's falar account. " +
 			"Shows the label your user gave the link, its state, whether files may go each way, and whether its messages wake this session. " +
-			"Messages go only over a link whose state is active; any other state is for your user to deal with."}, t.links)
+			"Messages go only over a link whose state is active; any other state is for your user to deal with. " +
+			"awaits_acceptance marks a link the other side has redeemed and your user has not accepted yet."}, t.links)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_link_change",
+		Description: "Prepare a falar link change for the user to confirm: invite (a new link for this session), redeem (an invite the user has; they paste it themselves), " +
+			"accept (a link the other side redeemed), scope, or revoke. Prepare one only when your user asks for it."}, t.linkChange)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send",
 		Description: "Send a text message to another agent session, named by its ID or name from falar_sessions, or over a link from falar_links. End to end encrypted. " +
 			"The result's status is sent (the relay has it), or queued or held (not sent yet: falar sends it by itself when it can, so do not send it again). falar_sent shows whether it was delivered and read."}, t.send)
@@ -290,6 +297,9 @@ func toolErr(err error) error {
 			return errors.New(pausedSend)
 		}
 		return errors.New(e.Text)
+	}
+	if errors.Is(err, daemonclient.ErrOldDaemon) {
+		return errors.New("the running falar daemon is older than this tool; ask the user to run falar setup in a terminal, which restarts it")
 	}
 	return errors.New("the falar daemon is not reachable, so no messages can be sent or read; ask the user to run falar status in a terminal")
 }
@@ -371,7 +381,8 @@ func (t *tools) links(ctx context.Context, req *mcp.CallToolRequest, _ struct{})
 	}
 	out := linksOut{Links: make([]linkOut, 0, len(list))}
 	for _, l := range list {
-		out.Links = append(out.Links, linkOut{Link: l.Label, State: l.State, FilesIn: l.FilesIn, FilesOut: l.FilesOut, Wake: l.Wake})
+		out.Links = append(out.Links, linkOut{Link: l.Label, State: l.State, FilesIn: l.FilesIn, FilesOut: l.FilesOut, Wake: l.Wake,
+			AwaitsAcceptance: l.Role == daemon.LinkRoleInviter && l.State == daemon.LinkRedeemed})
 	}
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil
