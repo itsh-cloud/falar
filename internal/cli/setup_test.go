@@ -1184,7 +1184,7 @@ func TestSetupRemoveNamesOtherRuntimeRules(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(b), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	left := fmt.Sprintf("Claude Code: left %q, %q in permissions.deny in %s, for a runtime directory other than this one. If falar setup added it, take it out by hand.\n", session, data, settings)
+	left := fmt.Sprintf("Claude Code: left %q, %q in permissions.deny in %s, for a runtime directory other than this one. Take out by hand whatever falar setup added.\n", session, data, settings)
 	for range 2 { // also once the other rules are gone
 		if code, out := h.run(nil, "setup", "--remove"); code != 0 || !strings.Contains(out, left) {
 			t.Fatalf("exit %d:\n%s", code, out)
