@@ -52,7 +52,7 @@ All of them refuse to run below a live agent session, in the terminal of one, or
 falar: only your user confirms this, in a terminal of their own; do not try another way
 ```
 
-Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
+Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as an editor with built-in terminals or a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
 
 After `falar sessions end` the session's agent can no longer use falar: Claude Code and other programs until they are restarted, Codex in that conversation.
 
