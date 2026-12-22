@@ -416,6 +416,9 @@ func TestHookScanUnparsableFailsClosed(t *testing.T) {
 		"a name written with long escapes": func(s *scanTree) {
 			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"Elicit\\u0061tion\": []\n  \"\\U00000045licitation\": []\n---\n")
 		},
+		"a name on two lines, with a lone \\r": func(s *scanTree) {
+			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"Elici\\\r\n\n  tation\": []\n  \"Elici\\\rtation\": []\n---\n")
+		},
 		"a name on two lines": func(s *scanTree) {
 			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"Elici\\\n    tation\": []\n---\n")
 		},

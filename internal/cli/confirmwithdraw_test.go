@@ -30,9 +30,9 @@ func withdrawOpHarness(t *testing.T, email string) *harness {
 	return h
 }
 
-// TestConfirmWithdrawUsesApprovedTexts: after the view, falar confirm shows
+// TestConfirmWithdrawUsesWithdrawTexts: after the view, falar confirm shows
 // and asks, byte for byte, what falar withdraw does with the same answers.
-func TestConfirmWithdrawUsesApprovedTexts(t *testing.T) {
+func TestConfirmWithdrawUsesWithdrawTexts(t *testing.T) {
 	view := opHead("Withdraw from contract", "Contract: falar account "+withdrawAccount+" at relay.falar.dev\n")
 	notSent := &daemonclient.Error{Status: http.StatusBadGateway, Text: "The relay is temporarily unavailable; try again later."}
 	for _, c := range []struct {

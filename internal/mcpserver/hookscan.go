@@ -486,7 +486,7 @@ var (
 	// yamlEnd is the line that closes the YAML at the top of a markdown file.
 	yamlEnd = regexp.MustCompile(`(?m)\n---[ \t\r]*$`)
 	// yamlFold is a line break inside a quoted string that YAML leaves out.
-	yamlFold = regexp.MustCompile(`\\\r?\n[ \t]*`)
+	yamlFold = regexp.MustCompile(`\\[\r\n]\s*`)
 	// yamlEvent matches the name of an event of answersDialogs, and an
 	// escape that writes an ASCII letter.
 	yamlEvent = regexp.MustCompile(`Elicitation|\\(x|u00|U000000)[4-7][0-9A-Fa-f]`)
