@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/protocol/api"
 )
 
 // Kinds of operations an agent can prepare for the user to confirm.
@@ -87,6 +89,44 @@ type OpPrepared struct {
 	PermissionMode string    `json:"permission_mode"`
 }
 
+// OpConfirm is admin POST /ops/{id}/confirm: what the user entered. Digest
+// is that of the view they were shown. Dialog marks an answer the falar
+// mcp of the preparing session collected in a dialog of its harness.
+// Label, when empty, takes the proposed one. Step, Accepted, Name and
+// Email are for device approvals and withdrawals.
+type OpConfirm struct {
+	Digest      string `json:"digest"`
+	Dialog      bool   `json:"dialog"`
+	Step        int    `json:"step"`
+	Label       string `json:"label"`
+	Invite      string `json:"invite"`
+	Fingerprint string `json:"fingerprint"`
+	Files       bool   `json:"files"`
+	Wake        bool   `json:"wake"`
+	Accepted    bool   `json:"accepted"`
+	Name        string `json:"name"`
+	Email       string `json:"email"`
+}
+
+// OpResult answers a confirm with what the handler of its kind answers.
+type OpResult struct {
+	Link      *LinkInfo      `json:"link,omitempty"`
+	Invite    *LinkInvite    `json:"invite,omitempty"`
+	Approving *Approving     `json:"approving,omitempty"`
+	Approved  *Approved      `json:"approved,omitempty"`
+	Revoked   *Revoked       `json:"revoked,omitempty"`
+	Withdrawn *api.Withdrawn `json:"withdrawn,omitempty"`
+	Aborted   bool           `json:"aborted,omitempty"`
+}
+
+// OpDecline is POST /ops/{id}/decline on either socket. Stop also stops
+// the session from preparing more. Cancel marks a dialog the user closed
+// without an answer, which leaves a link operation waiting.
+type OpDecline struct {
+	Stop   bool `json:"stop"`
+	Cancel bool `json:"cancel"`
+}
+
 // opNouns names each kind where a sentence speaks of one operation.
 var opNouns = map[string]string{
 	OpLinkInvite: "link invite", OpLinkRedeem: "link redemption", OpLinkAccept: "link acceptance",
@@ -104,6 +144,9 @@ var hourlyOps = map[string]string{
 
 var (
 	errNotSessionMCP = userErr(http.StatusForbidden, "this request does not come from the session's falar server")
+	errNoOp          = userErr(http.StatusNotFound, "no such operation; it may have expired, or was confirmed or declined already")
+	errOpChanged     = userErr(http.StatusConflict, "the facts of this operation changed since it was prepared; prepare it again")
+	errOpNotShown    = userErr(http.StatusConflict, "the facts shown are not this operation's; nothing was changed")
 	errOpLabel       = userErr(http.StatusBadRequest, `a proposed label has 1 to %d letters, digits, spaces, ".", "_" or "-"`, maxProposedLabel)
 )
 
@@ -324,6 +367,146 @@ func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time
 		return out, err
 	}
 	return OpParams{}, userErr(http.StatusBadRequest, "unknown kind of operation %q", kind)
+}
+
+// pendingOp returns the operation ref names by ID or code while it waits
+// for the user. One whose confirmation has started is not served.
+func (d *daemon) pendingOp(ref string) (store.Op, error) {
+	o, ok, err := d.store.Op(ref)
+	if err == nil && !ok {
+		o, ok, err = d.store.OpByCode(ref)
+	}
+	if err == nil && (!ok || o.Step != 0 || !d.now().Before(o.ExpiresAt)) {
+		err = errNoOp
+	}
+	return o, err
+}
+
+// checkOpPeer refuses a caller that is not the falar mcp of the session
+// that prepared o.
+func (d *daemon) checkOpPeer(o store.Op, peer Cred) error {
+	s, err := d.liveSession(o.SessionID)
+	if errors.Is(err, errUnknownSession) || err == nil && !d.ownMCP(s, peer.PID) {
+		return errNotSessionMCP
+	}
+	return err
+}
+
+// confirmOp runs the operation id once, through the handler of its kind.
+// It runs only on the facts it was prepared on and the user was shown. A
+// confirmation without a dialog relies on its route's terminal check.
+func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfirm) (OpResult, error) {
+	o, err := d.pendingOp(id)
+	if err != nil {
+		return OpResult{}, err
+	}
+	if r.Dialog {
+		if err := d.checkOpPeer(o, peer); err != nil {
+			return OpResult{}, err
+		}
+	} else if own, _ := ctx.Value(ownMCPKey{}).(bool); own {
+		return OpResult{}, userErr(http.StatusForbidden, "%s", TextRefused)
+	}
+	f, err := d.unchangedFacts(o)
+	if err != nil {
+		return OpResult{}, err
+	}
+	if r.Digest != o.Digest {
+		return OpResult{}, errOpNotShown
+	}
+	if _, ok, err := d.store.TakeOp(o.ID, 0); err != nil || !ok {
+		return OpResult{}, cmp.Or(err, errNoOp)
+	}
+	return d.runOp(ctx, o.Kind, f, r)
+}
+
+// runOp runs a taken operation of kind with what the user entered.
+func (d *daemon) runOp(ctx context.Context, kind string, f opFacts, r OpConfirm) (OpResult, error) {
+	label := cmp.Or(r.Label, f.params.Label)
+	switch kind {
+	case OpLinkInvite:
+		inv, err := d.inviteLink(ctx, LinkInviteReq{Session: f.session.ID, Dir: f.session.Dir, Label: label})
+		if err != nil {
+			return OpResult{}, err
+		}
+		return OpResult{Invite: &inv}, nil
+	case OpLinkRedeem:
+		return linkOpResult(d.redeemLink(ctx, LinkRedeemReq{Session: f.session.ID, Dir: f.session.Dir, Invite: r.Invite, Label: label,
+			Files: r.Files, Wake: r.Wake}))
+	}
+	l, err := d.heldLink(f.session.ID, f.params.Link)
+	if err != nil {
+		return OpResult{}, err
+	}
+	if l.ID != f.link.ID {
+		return OpResult{}, errOpChanged
+	}
+	switch kind {
+	case OpLinkAccept:
+		return linkOpResult(d.acceptLink(ctx, l.ID, LinkAcceptReq{Fingerprint: r.Fingerprint, Files: r.Files, Wake: r.Wake}))
+	case OpLinkScope:
+		return linkOpResult(d.scopeLink(ctx, l.ID, LinkScope{Files: r.Files, Wake: r.Wake}))
+	case OpLinkRevoke:
+		return linkOpResult(d.revokeLink(ctx, l.ID))
+	}
+	return OpResult{}, fmt.Errorf("daemon: stored operation of kind %q", kind)
+}
+
+func linkOpResult(l LinkInfo, err error) (OpResult, error) {
+	if err != nil {
+		return OpResult{}, err
+	}
+	return OpResult{Link: &l}, nil
+}
+
+// declineOp ends the operation id for the falar mcp that prepared it.
+func (d *daemon) declineOp(_ context.Context, peer Cred, id string, r OpDecline) (struct{}, error) {
+	o, err := d.pendingOp(id)
+	if err != nil {
+		return struct{}{}, err
+	}
+	if err := d.checkOpPeer(o, peer); err != nil {
+		return struct{}{}, err
+	}
+	if r.Cancel && !r.Stop && strings.HasPrefix(o.Kind, "link_") {
+		return struct{}{}, nil
+	}
+	return struct{}{}, d.dropOp(o, r.Stop)
+}
+
+// adminDeclineOp ends the operation id for falar confirm, where every no
+// is a decline.
+func (d *daemon) adminDeclineOp(_ context.Context, id string, r OpDecline) (struct{}, error) {
+	o, err := d.pendingOp(id)
+	if err != nil {
+		return struct{}{}, err
+	}
+	return struct{}{}, d.dropOp(o, r.Stop)
+}
+
+// dropOp deletes the declined operation o, starts the cool-down of its
+// kind and, with stop, stops its session from preparing more.
+func (d *daemon) dropOp(o store.Op, stop bool) error {
+	now := d.nowSecond()
+	if stop {
+		if err := d.store.SetOpStop(o.SessionID, true, now); err != nil {
+			return err
+		}
+	}
+	if _, ok, err := d.store.TakeOp(o.ID, 0); err != nil || !ok {
+		return cmp.Or(err, errNoOp)
+	}
+	return d.store.AddOpEvent(o.SessionID, o.Kind, store.OpDeclined, now)
+}
+
+// allowAsking lets the live session id prepare operations again after the
+// user stopped it.
+func (d *daemon) allowAsking(id string) (struct{}, error) {
+	s, err := d.liveSession(id)
+	if err != nil {
+		return struct{}{}, err
+	}
+	return struct{}{}, d.store.SetOpStop(s.ID, false, d.nowSecond())
 }
 
 // sweepOps deletes the expired operations and the codes and events no

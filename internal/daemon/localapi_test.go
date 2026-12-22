@@ -249,8 +249,12 @@ func TestAdminRoutesOnlyOnAdminSocket(t *testing.T) {
 		{http.MethodGet, "/devices"}, {http.MethodGet, "/pairings"},
 		{http.MethodPost, "/pairings/" + randomHex(16) + "/approve"}, {http.MethodPost, "/devices/x/revoke"},
 		{http.MethodGet, PathAccount}, {http.MethodPost, PathWithdraw},
+		{http.MethodGet, PathOps}, {http.MethodGet, OpPath("x", "")}, {http.MethodPost, OpPath("x", OpStepConfirm)},
+		{http.MethodGet, LinkPath("x", LinkStepInvite)}, {http.MethodPost, "/sessions/x/asking"},
 	} {
-		if code, _ := call(t, sock, r.method, r.path, nil, nil); code != http.StatusNotFound {
+		// daemon.sock takes POST on /ops, so another method there is 405.
+		code, _ := call(t, sock, r.method, r.path, nil, nil)
+		if code != http.StatusNotFound && (r.path != PathOps || code != http.StatusMethodNotAllowed) {
 			t.Fatalf("%s %s on the daemon socket: %d", r.method, r.path, code)
 		}
 	}
