@@ -476,28 +476,40 @@ func TestAdminRoutesOwnMCP(t *testing.T) {
 	sv.core.Store(n.d)
 	sv.procs = callerBelow("node")
 	_, admin := serveSockets(t, sv)
-	var in []string
-	for _, r := range sv.adminRoutes() {
-		if r.open != "" {
-			continue
+	letIn := func(id string) []string {
+		var in []string
+		for _, r := range sv.adminRoutes() {
+			if r.open != "" {
+				continue
+			}
+			method, path, _ := strings.Cut(r.pattern, " ")
+			body := map[string]any{}
+			if strings.HasSuffix(r.pattern, "/"+OpStepConfirm) && strings.Contains(r.pattern, PathOps) {
+				body["dialog"] = true
+			}
+			code, msg := call(t, admin, method, strings.ReplaceAll(path, "{id}", id), body, nil)
+			if code != http.StatusForbidden || msg != TextRefused {
+				in = append(in, r.pattern)
+			}
 		}
-		method, path, _ := strings.Cut(r.pattern, " ")
-		body := map[string]any{}
-		if strings.HasSuffix(r.pattern, "/"+OpStepConfirm) && strings.Contains(r.pattern, PathOps) {
-			body["dialog"] = true
-		}
-		code, msg := call(t, admin, method, strings.ReplaceAll(path, "{id}", op.ID), body, nil)
-		if code != http.StatusForbidden || msg != TextRefused {
-			in = append(in, r.pattern)
-		}
+		slices.Sort(in)
+		return in
 	}
-	slices.Sort(in)
+	in := letIn(op.ID)
 	want := []string{"GET /ops/{id}", "POST /ops/{id}/confirm"}
 	if !slices.Equal(in, want) || !slices.Equal(slices.Sorted(maps.Keys(ownOpRoutes)), want) {
 		t.Fatalf("let in at %q, want %q", in, want)
 	}
 	if _, ok := storedOp(t, n, op.ID); !ok {
 		t.Fatal("a refused request ended the operation")
+	}
+	o, _ := storedOp(t, n, op.ID)
+	o.ID, o.Code, o.Kind = "withdrawal", "W-0000", OpWithdraw
+	if err := n.d.store.PutOp(o, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if in := letIn(o.ID); in != nil {
+		t.Fatalf("let in at %q for a withdrawal", in)
 	}
 }
 
