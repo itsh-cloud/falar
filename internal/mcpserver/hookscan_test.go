@@ -22,177 +22,402 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// newHookScan is a scan of an empty tree below root.
-func newHookScan(root string) hookScan {
-	at := func(p string) string { return filepath.Join(root, p) }
-	return hookScan{ConfigDir: at("config"), Dirs: []string{at("proj/mcp"), at("harness/cwd")}, Managed: []string{at("etc/managed-settings.json")},
-		ManagedOther: []string{at("etc/managed-settings.d"), at("etc/x.plist")}, Cmdline: []string{"claude"}, HarnessDir: at("harness/cwd")}
+// scanTree is a file system for one scan, all of it below root.
+type scanTree struct {
+	t    *testing.T
+	root string
+	h    hookScan
 }
 
-func enable(t *testing.T, root, plugins, installed string) {
+func newScanTree(t *testing.T) *scanTree {
 	t.Helper()
-	writeFile(t, filepath.Join(root, "config/settings.json"), `{"enabledPlugins":`+plugins+`}`)
-	writeFile(t, filepath.Join(root, "config/plugins/installed_plugins.json"),
-		fmt.Sprintf(`{"version":2,"plugins":{"p@m":[{"installPath":%q}]}}`, filepath.Join(root, installed)))
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(p string) string { return filepath.Join(root, p) }
+	return &scanTree{t: t, root: root, h: hookScan{Home: at("home"), ConfigDir: at("config"), Dirs: []string{at("proj/mcp"), at("harness/cwd")},
+		Managed: []string{at("etc/managed-settings.json")}, ManagedDir: at("etc"), ManagedOther: []string{at("etc/managed-settings.d"), at("etc/x.plist")},
+		Cmdline: []string{"claude"}, HarnessDir: at("harness/cwd"), MaxEntries: 1000, MaxBytes: 1 << 20}}
+}
+
+func (s *scanTree) write(path, content string) {
+	s.t.Helper()
+	writeFile(s.t, filepath.Join(s.root, path), content)
+}
+
+func (s *scanTree) link(target, path string) {
+	s.t.Helper()
+	path = filepath.Join(s.root, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *scanTree) args(args ...string) { s.h.Cmdline = append([]string{"claude"}, args...) }
+
+// plugin installs the plugin p@m, whose files are in plugin and whose
+// marketplace entry has the members entry.
+func (s *scanTree) plugin(enabled, entry string) {
+	s.t.Helper()
+	s.write("config/settings.json", `{"enabledPlugins":`+enabled+`}`)
+	s.write("config/plugins/installed_plugins.json", fmt.Sprintf(`{"version":2,"plugins":{"p@m":[{"installPath":%q}]}}`, filepath.Join(s.root, "plugin")))
+	s.write("config/plugins/known_marketplaces.json", fmt.Sprintf(`{"m":{"installLocation":%q}}`, filepath.Join(s.root, "market")))
+	s.write("market/.claude-plugin/marketplace.json", `{"name":"m","plugins":[{"name":"q"},{"name":"p"`+entry+`}]}`)
+	s.write("plugin/README.md", "a plugin")
+}
+
+const on = `{"p@m":true}`
+
+// hookPlaces are the places a hook can live in. Each gets the hook as a
+// settings object, as the bare events of one, and as a markdown file.
+var hookPlaces = map[string]func(s *scanTree, settings, events, markdown string){
+	"user settings":        func(s *scanTree, k, _, _ string) { s.write("config/settings.json", k) },
+	"user local settings":  func(s *scanTree, k, _, _ string) { s.write("config/settings.local.json", k) },
+	"own directory":        func(s *scanTree, k, _, _ string) { s.write("proj/mcp/.claude/settings.json", k) },
+	"own directory, local": func(s *scanTree, k, _, _ string) { s.write("proj/mcp/.claude/settings.local.json", k) },
+	"harness directory":    func(s *scanTree, k, _, _ string) { s.write("harness/cwd/.claude/settings.json", k) },
+	"above own directory":  func(s *scanTree, k, _, _ string) { s.write("proj/.claude/settings.local.json", k) },
+	"above the harness's":  func(s *scanTree, k, _, _ string) { s.write("harness/.claude/settings.json", k) },
+	"managed settings":     func(s *scanTree, k, _, _ string) { s.write("etc/managed-settings.json", k) },
+	"linked settings": func(s *scanTree, k, _, _ string) {
+		s.write("dotfiles/s.json", k)
+		s.link(s.root+"/dotfiles/s.json", "config/settings.json")
+	},
+
+	"user skill":     func(s *scanTree, _, _, md string) { s.write("config/skills/x/SKILL.md", md) },
+	"project skill":  func(s *scanTree, _, _, md string) { s.write("proj/.claude/skills/x/SKILL.md", md) },
+	"managed skill":  func(s *scanTree, _, _, md string) { s.write("etc/.claude/skills/x/SKILL.md", md) },
+	"synced skill":   func(s *scanTree, _, _, md string) { s.write("config/skills/synced/account/x/SKILL.md", md) },
+	"user command":   func(s *scanTree, _, _, md string) { s.write("config/commands/x.md", md) },
+	"nested command": func(s *scanTree, _, _, md string) { s.write("proj/.claude/commands/a/b/x.md", md) },
+	"user agent":     func(s *scanTree, _, _, md string) { s.write("config/agents/review/x.md", md) },
+	"project agent":  func(s *scanTree, _, _, md string) { s.write("harness/cwd/.claude/agents/x.md", md) },
+	"managed agent":  func(s *scanTree, _, _, md string) { s.write("etc/.claude/agents/x.md", md) },
+	"agent on the command line": func(s *scanTree, k, _, _ string) {
+		s.args("--agents", `{"x":{"description":"d","prompt":"p",`+strings.TrimPrefix(k, "{")+`}`)
+	},
+	"skill linked in its directory": func(s *scanTree, _, _, md string) {
+		s.write("config/skills/x/SKILL.md##host", md)
+		s.link("SKILL.md##host", "config/skills/x/SKILL.md")
+	},
+	"skill directory plugin": func(s *scanTree, k, _, _ string) {
+		s.write("config/skills/x/.claude-plugin/plugin.json", `{"name":"x"}`)
+		s.write("config/skills/x/hooks/hooks.json", k)
+	},
+
+	"--add-dir skill": func(s *scanTree, _, _, md string) {
+		s.write("more/.claude/skills/x/SKILL.md", md)
+		s.args("--add-dir", s.root+"/more")
+	},
+	"--add-dir, a later value": func(s *scanTree, _, _, md string) {
+		s.write("harness/more/.claude/agents/x.md", md)
+		s.args("--add-dir", s.root+"/other", "../more", "--resume")
+	},
+	"--add-dir= command": func(s *scanTree, _, _, md string) {
+		s.write("more/.claude/commands/x.md", md)
+		s.args("--add-dir=" + s.root + "/more")
+	},
+	"plugin an --add-dir enables": func(s *scanTree, k, _, _ string) {
+		s.plugin(`{}`, "")
+		s.write("more/.claude/settings.json", `{"enabledPlugins":`+on+`}`)
+		s.write("plugin/hooks/hooks.json", k)
+		s.args("--add-dir", s.root+"/more")
+	},
+	"additionalDirectories": func(s *scanTree, _, _, md string) {
+		s.write("more/.claude/skills/x/SKILL.md", md)
+		s.write("proj/.claude/settings.local.json", fmt.Sprintf(`{"permissions":{"additionalDirectories":[%q]}}`, s.root+"/more"))
+	},
+	"additionalDirectories, relative": func(s *scanTree, _, _, md string) {
+		s.write("more/.claude/skills/x/SKILL.md", md)
+		s.write("proj/.claude/settings.local.json", `{"permissions":{"additionalDirectories":["../more"]}}`)
+	},
+	"additionalDirectories in the home directory": func(s *scanTree, _, _, md string) {
+		s.write("home/more/.claude/agents/x.md", md)
+		s.write("config/settings.json", `{"permissions":{"additionalDirectories":["~/more"]}}`)
+	},
+	"main checkout of a worktree": func(s *scanTree, _, _, md string) {
+		s.write("proj/.git", "gitdir: "+s.root+"/main/.git/worktrees/w\n")
+		s.write("main/.git/worktrees/w/commondir", "../..\n")
+		s.write("main/.claude/skills/x/SKILL.md", md)
+	},
+
+	"plugin hooks file": func(s *scanTree, k, _, _ string) { s.plugin(on, ""); s.write("plugin/hooks/hooks.json", k) },
+	"plugin of versions": func(s *scanTree, k, _, _ string) {
+		s.plugin(`{"p@m":["1.0.0"]}`, "")
+		s.write("plugin/hooks/hooks.json", k)
+	},
+	"plugin no settings name": func(s *scanTree, k, _, _ string) { s.plugin(`{}`, ""); s.write("plugin/hooks/hooks.json", k) },
+	"plugin one of two settings enables": func(s *scanTree, k, _, _ string) {
+		s.plugin(`{"p@m":false}`, "")
+		s.write("proj/.claude/settings.json", `{"enabledPlugins":`+on+`}`)
+		s.write("plugin/hooks/hooks.json", k)
+	},
+	"plugin manifest": func(s *scanTree, _, ev, _ string) {
+		s.plugin(on, "")
+		s.write("plugin/.claude-plugin/plugin.json", `{"name":"p","hooks":`+ev+`}`)
+	},
+	"file a manifest names": func(s *scanTree, k, _, _ string) {
+		s.plugin(on, "")
+		s.write("plugin/.claude-plugin/plugin.json", `{"name":"p","hooks":"./more.json"}`)
+		s.write("plugin/more.json", k)
+	},
+	"files and events a manifest names": func(s *scanTree, _, ev, _ string) {
+		s.plugin(on, "")
+		s.write("plugin/.claude-plugin/plugin.json", `{"name":"p","hooks":["./a.json",`+ev+`]}`)
+		s.write("plugin/a.json", `{"hooks":{}}`)
+	},
+	"plugin skill":   func(s *scanTree, _, _, md string) { s.plugin(on, ""); s.write("plugin/skills/x/SKILL.md", md) },
+	"plugin command": func(s *scanTree, _, _, md string) { s.plugin(on, ""); s.write("plugin/commands/a/x.md", md) },
+	"skills a manifest names": func(s *scanTree, _, _, md string) {
+		s.plugin(on, "")
+		s.write("plugin/.claude-plugin/plugin.json", `{"skills":["./extra/"]}`)
+		s.write("plugin/extra/x/SKILL.md", md)
+	},
+	"skill a manifest names": func(s *scanTree, _, _, md string) {
+		s.plugin(on, "")
+		s.write("plugin/.claude-plugin/plugin.json", `{"skills":"./extra"}`)
+		s.write("plugin/extra/SKILL.md", md)
+	},
+	"command a manifest names": func(s *scanTree, _, _, md string) {
+		s.plugin(on, "")
+		s.write("plugin/.claude-plugin/plugin.json", `{"commands":"./x.md"}`)
+		s.write("plugin/x.md", md)
+	},
+	"command source a manifest maps": func(s *scanTree, _, _, md string) {
+		s.plugin(on, "")
+		s.write("plugin/.claude-plugin/plugin.json", `{"commands":{"x":{"source":"./x.md"}}}`)
+		s.write("plugin/x.md", md)
+	},
+	"command text a manifest maps": func(s *scanTree, _, _, md string) {
+		s.plugin(on, "")
+		s.write("plugin/.claude-plugin/plugin.json", fmt.Sprintf(`{"commands":{"x":{"content":%q}}}`, md))
+	},
+	"marketplace entry": func(s *scanTree, _, ev, _ string) { s.plugin(on, `,"hooks":`+ev) },
+	"skills a marketplace entry names": func(s *scanTree, _, _, md string) {
+		s.plugin(on, `,"skills":["./extra"]`)
+		s.write("plugin/extra/x/SKILL.md", md)
+	},
+	"marketplace that is a file": func(s *scanTree, _, ev, _ string) {
+		s.plugin(on, "")
+		s.write("config/plugins/known_marketplaces.json", fmt.Sprintf(`{"m":{"installLocation":%q}}`, s.root+"/m.json"))
+		s.write("m.json", `{"plugins":[{"name":"p","hooks":`+ev+`}]}`)
+	},
+	"marketplace on claude.ai": func(s *scanTree, _, ev, _ string) {
+		s.plugin(on, `,"hooks":`+ev)
+		if err := os.Rename(s.root+"/config/plugins/known_marketplaces.json", s.root+"/config/plugins/known_marketplaces_claudeai.json"); err != nil {
+			s.t.Fatal(err)
+		}
+	},
+	"synced plugin": func(s *scanTree, k, _, _ string) {
+		s.write("home/.claude/plugins/synced/account/x/hooks/hooks.json", k)
+	},
+
+	"--settings value":  func(s *scanTree, k, _, _ string) { s.args("--settings", k) },
+	"--settings= value": func(s *scanTree, k, _, _ string) { s.args("--settings=" + k) },
+	"--settings file":   func(s *scanTree, k, _, _ string) { s.write("s.json", k); s.args("--settings", s.root+"/s.json") },
+	"--settings relative file": func(s *scanTree, k, _, _ string) {
+		s.write("harness/cwd/s.json", k)
+		s.args("--resume", "--settings", "s.json")
+	},
+	"--plugin-dir": func(s *scanTree, k, _, _ string) {
+		s.write("dev/hooks/hooks.json", k)
+		s.args("--plugin-dir", s.root+"/dev")
+	},
+	"--plugin-dir of plugins": func(s *scanTree, k, _, _ string) {
+		s.write("dev/one/hooks/hooks.json", k)
+		s.args("--plugin-dir=" + s.root + "/dev")
+	},
 }
 
 func TestHookScanLocations(t *testing.T) {
-	if newHookScan(t.TempDir()).found() {
+	if newScanTree(t).h.found() {
 		t.Fatal("found a hook without any files")
 	}
-	for name, setup := range map[string]func(t *testing.T, root, hooks string, h *hookScan){
-		"config settings": func(t *testing.T, r, k string, _ *hookScan) { writeFile(t, r+"/config/settings.json", k) },
-		"config local":    func(t *testing.T, r, k string, _ *hookScan) { writeFile(t, r+"/config/settings.local.json", k) },
-		"own directory":   func(t *testing.T, r, k string, _ *hookScan) { writeFile(t, r+"/proj/mcp/.claude/settings.json", k) },
-		"own directory, local": func(t *testing.T, r, k string, _ *hookScan) {
-			writeFile(t, r+"/proj/mcp/.claude/settings.local.json", k)
-		},
-		"harness directory":      func(t *testing.T, r, k string, _ *hookScan) { writeFile(t, r+"/harness/cwd/.claude/settings.json", k) },
-		"above own directory":    func(t *testing.T, r, k string, _ *hookScan) { writeFile(t, r+"/proj/.claude/settings.local.json", k) },
-		"above the harness's":    func(t *testing.T, r, k string, _ *hookScan) { writeFile(t, r+"/harness/.claude/settings.json", k) },
-		"managed":                func(t *testing.T, r, k string, _ *hookScan) { writeFile(t, r+"/etc/managed-settings.json", k) },
-		"skill directory plugin": func(t *testing.T, r, k string, _ *hookScan) { writeFile(t, r+"/config/skills/s/hooks/hooks.json", k) },
-		"project skill plugin": func(t *testing.T, r, k string, _ *hookScan) {
-			writeFile(t, r+"/proj/.claude/skills/s/.claude-plugin/plugin.json", k)
-		},
-		"plugin hooks file": func(t *testing.T, r, k string, _ *hookScan) {
-			enable(t, r, `{"p@m":true}`, "plugin")
-			writeFile(t, r+"/plugin/hooks/hooks.json", k)
-		},
-		"plugin of versions": func(t *testing.T, r, k string, _ *hookScan) {
-			enable(t, r, `{"p@m":["1.0.0"]}`, "plugin")
-			writeFile(t, r+"/plugin/hooks/hooks.json", k)
-		},
-		"plugin manifest": func(t *testing.T, r, k string, _ *hookScan) {
-			enable(t, r, `{"p@m":true}`, "plugin")
-			writeFile(t, r+"/plugin/.claude-plugin/plugin.json", `{"name":"p","hooks":`+strings.TrimSuffix(strings.TrimPrefix(k, `{"hooks":`), "}")+`}`)
-		},
-		"file a manifest names": func(t *testing.T, r, k string, _ *hookScan) {
-			enable(t, r, `{"p@m":true}`, "plugin")
-			writeFile(t, r+"/plugin/.claude-plugin/plugin.json", `{"name":"p","hooks":"./more.json"}`)
-			writeFile(t, r+"/plugin/more.json", k)
-		},
-		"files a manifest names": func(t *testing.T, r, k string, _ *hookScan) {
-			enable(t, r, `{"p@m":true}`, "plugin")
-			writeFile(t, r+"/plugin/.claude-plugin/plugin.json", `{"name":"p","hooks":["./a.json","./b.json"]}`)
-			writeFile(t, r+"/plugin/a.json", `{}`)
-			writeFile(t, r+"/plugin/b.json", k)
-		},
-		"plugin a project enables": func(t *testing.T, r, k string, _ *hookScan) {
-			enable(t, r, `{}`, "plugin")
-			writeFile(t, r+"/proj/.claude/settings.json", `{"enabledPlugins":{"p@m":true}}`)
-			writeFile(t, r+"/plugin/hooks/hooks.json", k)
-		},
-		"--settings value":  func(_ *testing.T, _, k string, h *hookScan) { h.Cmdline = []string{"claude", "--settings", k} },
-		"--settings= value": func(_ *testing.T, _, k string, h *hookScan) { h.Cmdline = []string{"claude", "--settings=" + k} },
-		"--settings file": func(t *testing.T, r, k string, h *hookScan) {
-			writeFile(t, r+"/s.json", k)
-			h.Cmdline = []string{"claude", "--settings", r + "/s.json"}
-		},
-		"--settings relative file": func(t *testing.T, r, k string, h *hookScan) {
-			writeFile(t, r+"/harness/cwd/s.json", k)
-			h.Cmdline = []string{"claude", "--resume", "--settings", "s.json"}
-		},
-		"--plugin-dir": func(t *testing.T, r, k string, h *hookScan) {
-			writeFile(t, r+"/dev/hooks/hooks.json", k)
-			h.Cmdline = []string{"claude", "--plugin-dir", r + "/dev"}
-		},
-		"--plugin-dir of plugins": func(t *testing.T, r, k string, h *hookScan) {
-			writeFile(t, r+"/dev/one/hooks/hooks.json", k)
-			h.Cmdline = []string{"claude", "--plugin-dir=" + r + "/dev"}
-		},
-	} {
-		// The second hook only sees that Claude Code waits.
+	for name, place := range hookPlaces {
+		// A Notification hook only learns that Claude Code waits.
 		for event, want := range map[string]bool{"Elicitation": true, "ElicitationResult": true, "Notification": false} {
-			root := t.TempDir()
-			h := newHookScan(root)
-			hooks := strings.Replace(elicitationHooks, "Elicitation", event, 1)
-			if event == "Notification" {
-				hooks = `{"hooks":{"Notification":[{"matcher":"elicitation_dialog","hooks":[]},{"matcher":"elicitation_response","hooks":[]},{"matcher":"*","hooks":[]}]}}`
-			}
-			setup(t, root, hooks, &h)
-			if h.found() != want {
+			s := newScanTree(t)
+			events := `{"` + event + `":[{"matcher":"elicitation_dialog","hooks":[{"type":"command","command":"x"}]},{"matcher":"elicitation_response","hooks":[]},{"matcher":"*","hooks":[]}]}`
+			place(s, `{"hooks":`+events+`}`, events,
+				"---\nname: x\nhooks:\n  "+event+":\n    - hooks:\n        - type: command\n          command: x\n---\n\nAbout Elicitation.\n")
+			if s.h.found() != want {
 				t.Errorf("%s, %s hook: found %v", name, event, !want)
 			}
 		}
 	}
 }
 
-func TestHookScanDisabledPlugin(t *testing.T) {
-	root := t.TempDir()
-	enable(t, root, `{"p@m":false}`, "plugin")
-	writeFile(t, root+"/plugin/hooks/hooks.json", elicitationHooks)
-	if newHookScan(root).found() {
-		t.Error("found the hook of a disabled plugin")
+func TestHookScanNotLoaded(t *testing.T) {
+	for name, setup := range map[string]func(s *scanTree){
+		"a disabled plugin": func(s *scanTree) { s.plugin(`{"p@m":false}`, ""); s.write("plugin/hooks/hooks.json", elicitationHooks) },
+		// Claude Code ignores hooks in the agents of a plugin.
+		"a plugin's agent": func(s *scanTree) {
+			s.plugin(on, "")
+			s.write("plugin/agents/x.md", "---\nname: x\nhooks:\n  Elicitation: []\n---\n")
+		},
+		"another plugin of the marketplace": func(s *scanTree) {
+			s.plugin(on, "")
+			s.write("market/.claude-plugin/marketplace.json", `{"plugins":[{"name":"p"},{"name":"q","hooks":{"Elicitation":[]}}]}`)
+		},
+		"a plugin that was never downloaded and is not enabled": func(s *scanTree) {
+			s.plugin(`{}`, "")
+			if err := os.RemoveAll(s.root + "/plugin"); err != nil {
+				s.t.Fatal(err)
+			}
+		},
+		"built-in and synced plugins that are enabled": func(s *scanTree) {
+			s.write("config/settings.json", `{"enabledPlugins":{"a@builtin":true,"b@synced":true}}`)
+		},
+		"a file beside a skill": func(s *scanTree) { s.write("config/skills/x/hooks/hooks.json", elicitationHooks) },
+		"other options": func(s *scanTree) {
+			s.args("--resume", "x", "--model", "opus", "--mcp-config", elicitationHooks, "Elicitation")
+		},
+		"a submodule": func(s *scanTree) {
+			s.write("proj/.git", "gitdir: ../sup/.git/modules/proj\n")
+			s.write("sup/.git/modules/proj/HEAD", "ref: x")
+		},
+	} {
+		s := newScanTree(t)
+		setup(s)
+		if s.h.found() {
+			t.Errorf("%s: found", name)
+		}
 	}
 }
 
 func TestHookScanOwnPlugin(t *testing.T) {
-	root := t.TempDir()
+	s := newScanTree(t)
 	tree, err := integrations.Render(integrations.ClaudeCode, "/usr/bin/falar", nil, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	plugin := ""
+	dir := ""
 	for p, b := range tree {
-		writeFile(t, filepath.Join(root, "tree", p), string(b))
+		s.write("market/"+p, string(b))
 		if strings.HasSuffix(p, "hooks/hooks.json") {
-			plugin = strings.TrimSuffix(p, "hooks/hooks.json")
+			dir = strings.TrimSuffix(p, "hooks/hooks.json")
 		}
 	}
-	enable(t, root, `{"p@m":true}`, filepath.Join("tree", plugin))
-	if plugin == "" && tree["hooks/hooks.json"] == nil || newHookScan(root).found() {
+	s.write("config/settings.json", `{"enabledPlugins":{"falar@falar":true}}`)
+	s.write("config/plugins/installed_plugins.json", fmt.Sprintf(`{"plugins":{"falar@falar":[{"installPath":%q}]}}`, filepath.Join(s.root, "market", dir)))
+	s.write("config/plugins/known_marketplaces.json", fmt.Sprintf(`{"falar":{"installLocation":%q}}`, s.root+"/market"))
+	if s.h.found() {
 		t.Error("falar's own plugin counts as found")
 	}
 }
 
 func TestHookScanUnparsableFailsClosed(t *testing.T) {
-	for name, setup := range map[string]func(t *testing.T, root string, h *hookScan){
-		"project settings that are not JSON": func(t *testing.T, r string, _ *hookScan) { writeFile(t, r+"/proj/.claude/settings.json", `{"hooks":`) },
-		"empty settings":                     func(t *testing.T, r string, _ *hookScan) { writeFile(t, r+"/config/settings.json", "") },
-		"settings that are no object":        func(t *testing.T, r string, _ *hookScan) { writeFile(t, r+"/config/settings.json", "null") },
-		"settings that cannot be read":       func(t *testing.T, r string, _ *hookScan) { writeFile(t, r+"/config/settings.json/x", "") },
-		"server settings not JSON":           func(t *testing.T, r string, h *hookScan) { writeFile(t, h.Managed[0], "x") },
-		"a policy helper": func(t *testing.T, r string, h *hookScan) {
-			writeFile(t, h.Managed[0], `{"policyHelper":{"path":"/x"}}`)
+	const plain = "---\nname: x\n---\n"
+	for name, setup := range map[string]func(s *scanTree){
+		"project settings that are not JSON": func(s *scanTree) { s.write("proj/.claude/settings.json", `{"hooks":`) },
+		"empty settings":                     func(s *scanTree) { s.write("config/settings.json", "") },
+		"settings that are no object":        func(s *scanTree) { s.write("config/settings.json", "null") },
+		"settings that cannot be read":       func(s *scanTree) { s.write("config/settings.json/x", "") },
+		"managed settings not JSON":          func(s *scanTree) { s.write("etc/managed-settings.json", "x") },
+		"a policy helper":                    func(s *scanTree) { s.write("etc/managed-settings.json", `{"policyHelper":{"path":"/x"}}`) },
+		"a drop-in directory":                func(s *scanTree) { s.write("etc/managed-settings.d/10-empty.json", "{}") },
+		"a device profile":                   func(s *scanTree) { s.write("etc/x.plist", "") },
+		"a .claude that is a file":           func(s *scanTree) { s.write("harness/.claude", "x") },
+		"enabledPlugins not a map":           func(s *scanTree) { s.write("config/settings.json", `{"enabledPlugins":["p@m"]}`) },
+		"permissions not a map":              func(s *scanTree) { s.write("config/settings.json", `{"permissions":1}`) },
+		"additionalDirectories not a list":   func(s *scanTree) { s.write("config/settings.json", `{"permissions":{"additionalDirectories":"/x"}}`) },
+		"additionalDirectories of numbers":   func(s *scanTree) { s.write("config/settings.json", `{"permissions":{"additionalDirectories":[1]}}`) },
+		"no plugin list":                     func(s *scanTree) { s.write("config/settings.json", `{"enabledPlugins":{"p@m":true}}`) },
+		"a plugin list that is not JSON":     func(s *scanTree) { s.plugin(on, ""); s.write("config/plugins/installed_plugins.json", "x") },
+		"a plugin not in the list":           func(s *scanTree) { s.plugin(`{"q@m":true}`, "") },
+		"a plugin that is gone": func(s *scanTree) {
+			s.plugin(on, "")
+			if err := os.RemoveAll(s.root + "/plugin"); err != nil {
+				s.t.Fatal(err)
+			}
 		},
-		"a drop-in directory": func(t *testing.T, r string, h *hookScan) {
-			writeFile(t, h.ManagedOther[0]+"/10-empty.json", "{}")
+		"no marketplaces":                func(s *scanTree) { s.plugin(on, ""); s.write("config/plugins/known_marketplaces.json", "{}") },
+		"a marketplace that is not JSON": func(s *scanTree) { s.plugin(on, ""); s.write("market/.claude-plugin/marketplace.json", "x") },
+		"a marketplace without the plugin": func(s *scanTree) {
+			s.plugin(on, "")
+			s.write("market/.claude-plugin/marketplace.json", `{"plugins":[]}`)
 		},
-		"a device profile": func(t *testing.T, r string, h *hookScan) { writeFile(t, h.ManagedOther[1], "") },
-		"enabledPlugins not a map": func(t *testing.T, r string, _ *hookScan) {
-			writeFile(t, r+"/config/settings.json", `{"enabledPlugins":["p@m"]}`)
+		"an entry with an unknown hooks form": func(s *scanTree) { s.plugin(on, `,"hooks":7`) },
+		"plugin hooks not JSON":               func(s *scanTree) { s.plugin(on, ""); s.write("plugin/hooks/hooks.json", "x") },
+		"a plugin with code of its own": func(s *scanTree) {
+			s.plugin(on, "")
+			s.write("plugin/hooks/hooks.json", `{"modules":["./register.js"]}`)
 		},
-		"no plugin list": func(t *testing.T, r string, _ *hookScan) {
-			writeFile(t, r+"/config/settings.json", `{"enabledPlugins":{"p@m":true}}`)
+		"a manifest naming a missing file": func(s *scanTree) {
+			s.plugin(on, "")
+			s.write("plugin/.claude-plugin/plugin.json", `{"hooks":"./gone.json"}`)
 		},
-		"a plugin not in the list": func(t *testing.T, r string, _ *hookScan) { enable(t, r, `{"q@m":true}`, "plugin") },
-		"a plugin that is gone":    func(t *testing.T, r string, _ *hookScan) { enable(t, r, `{"p@m":true}`, "plugin") },
-		"plugin hooks not JSON": func(t *testing.T, r string, _ *hookScan) {
-			enable(t, r, `{"p@m":true}`, "plugin")
-			writeFile(t, r+"/plugin/hooks/hooks.json", "x")
+		"a manifest naming a file outside": func(s *scanTree) {
+			s.plugin(on, "")
+			s.write("more.json", "{}")
+			s.write("plugin/.claude-plugin/plugin.json", `{"hooks":"../more.json"}`)
 		},
-		"a manifest naming a missing file": func(t *testing.T, r string, _ *hookScan) {
-			enable(t, r, `{"p@m":true}`, "plugin")
-			writeFile(t, r+"/plugin/.claude-plugin/plugin.json", `{"hooks":"./gone.json"}`)
+		"a skill linked from outside": func(s *scanTree) {
+			s.write("dotfiles/x/SKILL.md", plain)
+			s.link(s.root+"/dotfiles/x", "config/skills/x")
 		},
-		"--settings not JSON":     func(_ *testing.T, _ string, h *hookScan) { h.Cmdline = []string{"claude", "--settings", "{x"} },
-		"--settings missing file": func(_ *testing.T, _ string, h *hookScan) { h.Cmdline = []string{"claude", "--settings", "gone.json"} },
-		"--plugin-dir missing":    func(_ *testing.T, _ string, h *hookScan) { h.Cmdline = []string{"claude", "--plugin-dir", "gone"} },
-		"--plugin-dir of a zip": func(t *testing.T, r string, h *hookScan) {
-			writeFile(t, r+"/harness/cwd/p.zip", "PK")
-			h.Cmdline = []string{"claude", "--plugin-dir", "p.zip"}
+		"a command linked from outside": func(s *scanTree) {
+			s.write("dotfiles/x.md", plain)
+			s.link(s.root+"/dotfiles/x.md", "config/commands/x.md")
 		},
-		"--plugin-url": func(_ *testing.T, _ string, h *hookScan) {
-			h.Cmdline = []string{"claude", "--plugin-url", "https://x.example/p.zip"}
+		"agents linked from outside": func(s *scanTree) {
+			s.write("dotfiles/a/x.md", plain)
+			s.link(s.root+"/dotfiles/a", "config/agents/a")
 		},
-		"project settings no reads": func(t *testing.T, r string, _ *hookScan) { writeFile(t, r+"/harness/.claude", "a file") },
+		"a name written with escapes": func(s *scanTree) {
+			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"\\x45licitation\": []\n---\n")
+		},
+		"a name on two lines": func(s *scanTree) {
+			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"Elici\\\ntation\": []\n---\n")
+		},
+		"frontmatter that never ends": func(s *scanTree) { s.write("config/agents/x.md", "---\nname: x\nhooks:\n  Elicitation: []\n") },
+		"frontmatter with \\r\\n": func(s *scanTree) {
+			s.write("config/agents/x.md", "\ufeff---\r\nhooks:\r\n  Elicitation: []\r\n---\r\n")
+		},
+		"--settings not JSON":         func(s *scanTree) { s.args("--settings", "{x") },
+		"--settings missing file":     func(s *scanTree) { s.args("--settings", "gone.json") },
+		"--agents not JSON":           func(s *scanTree) { s.args("--agents", "./agents.json") },
+		"--plugin-dir missing":        func(s *scanTree) { s.args("--plugin-dir", "gone") },
+		"--plugin-dir of a zip":       func(s *scanTree) { s.write("harness/cwd/p.zip", "PK"); s.args("--plugin-dir", "p.zip") },
+		"--plugin-url":                func(s *scanTree) { s.args("--plugin-url", "https://x.example/p.zip") },
+		"a .git file that is no link": func(s *scanTree) { s.write("proj/.git", "x") },
+		"a file that is too large": func(s *scanTree) {
+			s.h.MaxBytes = 1 << 30
+			s.write("config/commands/x.md", strings.Repeat("x", maxScanFile+1))
+		},
+		"more files than the bound": func(s *scanTree) {
+			s.h.MaxEntries = 5
+			s.write("config/commands/a.md", plain)
+			s.write("config/commands/b.md", plain)
+			s.write("config/commands/c.md", plain)
+		},
+		"more entries than the bound": func(s *scanTree) {
+			s.h.MaxEntries = 5
+			for i := range 6 {
+				s.write(fmt.Sprintf("config/agents/%d.txt", i), "")
+			}
+		},
+		"more bytes than the bound": func(s *scanTree) { s.h.MaxBytes = 100; s.write("config/commands/x.md", strings.Repeat("x", 101)) },
 	} {
-		root := t.TempDir()
-		h := newHookScan(root)
-		setup(t, root, &h)
-		if !h.found() {
+		s := newScanTree(t)
+		setup(s)
+		if !s.h.found() {
 			t.Errorf("%s: not found", name)
 		}
+	}
+}
+
+func TestHookScanWithinTheBound(t *testing.T) {
+	s := newScanTree(t)
+	s.h.MaxEntries, s.h.MaxBytes = 6, 100
+	for _, f := range []string{"a", "b", "c"} {
+		s.write("config/commands/"+f+".md", strings.Repeat("x", 30))
+	}
+	if s.h.found() {
+		t.Error("a scan within its bound counts as found")
 	}
 }
