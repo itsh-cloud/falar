@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -30,19 +31,12 @@ const (
 // buildOf tells the build of the version stamped, "dev" when none was. Only
 // a build in a checkout records its revision.
 func buildOf(stamped string, bi *debug.BuildInfo, ok bool) build {
-	if stamped != "dev" {
-		if _, ok := release.Parse(stamped); ok {
-			return buildRelease
-		}
-		return buildSource
+	if _, released := release.Parse(stamped); released {
+		return buildRelease
 	}
-	if buildVersion(stamped, bi, ok) == stamped {
+	checkout := func(s debug.BuildSetting) bool { return s.Key == "vcs.revision" }
+	if buildVersion(stamped, bi, ok) == stamped || slices.ContainsFunc(bi.Settings, checkout) {
 		return buildSource
-	}
-	for _, s := range bi.Settings {
-		if s.Key == "vcs.revision" {
-			return buildSource
-		}
 	}
 	return buildModule
 }
