@@ -378,6 +378,12 @@ func (c *Client) LinkRevoke(ctx context.Context, link string) (daemon.LinkInfo, 
 	return call[daemon.LinkInfo](ctx, c, http.MethodPost, daemon.LinkPath(link, daemon.LinkStepRevoke), nil)
 }
 
+// PrepareOp prepares an operation for the user to confirm. Only the falar
+// mcp of the session r names may.
+func (c *Client) PrepareOp(ctx context.Context, r daemon.OpPrepare) (daemon.OpPrepared, error) {
+	return call[daemon.OpPrepared](ctx, c, http.MethodPost, daemon.PathOps, r)
+}
+
 // Account reads the account's ID and stored email address on the admin
 // socket.
 func (c *Client) Account(ctx context.Context) (api.Account, error) {

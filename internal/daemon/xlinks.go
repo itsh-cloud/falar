@@ -547,6 +547,14 @@ func redeemText(code string) (string, bool) {
 	return rr.text, ok
 }
 
+// acceptable refuses a link that does not wait for this side's acceptance.
+func acceptable(l store.Link) error {
+	if l.Role != store.LinkInviter || l.State != store.LinkRedeemed || l.PeerSign == nil {
+		return userErr(http.StatusConflict, "link %q is not waiting for an acceptance", l.Label)
+	}
+	return nil
+}
+
 // acceptLink accepts the pinned redemption of an inviter's link, bound to
 // the fingerprint the other side read out. The store holds only its hash
 // until one matches, so no output on this side shows the answer. The
@@ -562,8 +570,8 @@ func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (L
 	if err != nil {
 		return LinkInfo{}, err
 	}
-	if l.Role != store.LinkInviter || l.State != store.LinkRedeemed || l.PeerSign == nil {
-		return LinkInfo{}, userErr(http.StatusConflict, "link %q is not waiting for an acceptance", l.Label)
+	if err := acceptable(l); err != nil {
+		return LinkInfo{}, err
 	}
 	typed, err := xlink.ParseFingerprint(r.Fingerprint)
 	if err != nil {
@@ -614,6 +622,21 @@ func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (L
 	return d.linkInfoByID(l.ID)
 }
 
+// scopable refuses a scope change of l that takes files as files says.
+func scopable(l store.Link, files bool) error {
+	switch {
+	case l.State == store.LinkEnded:
+		return userErr(http.StatusConflict, "link %q has ended", l.Label)
+	case files == l.FilesIn:
+		return nil
+	case l.State != store.LinkActive:
+		return userErr(http.StatusConflict, "link %q is not active yet; its files scope can change once it is", l.Label)
+	case l.Pending != nil:
+		return userErr(http.StatusConflict, "link %q: an earlier change has not reached the relay yet; try again once it has", l.Label)
+	}
+	return nil
+}
+
 // scopeLink changes this side's inbound scope. Wake alone stays local; a
 // change of files is announced, stored before the post.
 func (d *daemon) scopeLink(ctx context.Context, ref string, r LinkScope) (LinkInfo, error) {
@@ -626,16 +649,10 @@ func (d *daemon) scopeLink(ctx context.Context, ref string, r LinkScope) (LinkIn
 	if err != nil {
 		return LinkInfo{}, err
 	}
-	if l.State == store.LinkEnded {
-		return LinkInfo{}, userErr(http.StatusConflict, "link %q has ended", l.Label)
+	if err := scopable(l, r.Files); err != nil {
+		return LinkInfo{}, err
 	}
 	if r.Files != l.FilesIn {
-		if l.State != store.LinkActive {
-			return LinkInfo{}, userErr(http.StatusConflict, "link %q is not active yet; its files scope can change once it is", l.Label)
-		}
-		if l.Pending != nil {
-			return LinkInfo{}, userErr(http.StatusConflict, "link %q: an earlier change has not reached the relay yet; try again once it has", l.Label)
-		}
 		req, err := d.announcement(l, r.Files, nil)
 		if err != nil {
 			return LinkInfo{}, err

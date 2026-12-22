@@ -103,6 +103,8 @@ type config struct {
 	beforeHookRows func(session string)
 	// hookBudget bounds a hook answer; zero: 3 s.
 	hookBudget time.Duration
+	// opCode draws the code of an operation of kind; nil: newOpCode.
+	opCode func(kind string) string
 }
 
 // daemon is the running state of one device's daemon.
@@ -144,6 +146,8 @@ type daemon struct {
 	linkKeyMu sync.Mutex
 	linkKeys  keystore.LinkKeys
 	linkSyncs *dirtySet // links an xlink event asks to sync
+
+	opMu sync.Mutex // one prepare at a time, so its limits hold
 
 	mu           sync.Mutex
 	state        string
@@ -202,6 +206,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	}
 	if cfg.hookBudget == 0 {
 		cfg.hookBudget = hookBudget
+	}
+	if cfg.opCode == nil {
+		cfg.opCode = newOpCode
 	}
 	if cfg.afterFunc == nil {
 		cfg.afterFunc = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
@@ -441,6 +448,7 @@ func (d *daemon) maintenance(ctx context.Context) {
 	if err := d.store.ExpireSigned(d.now()); err != nil {
 		d.log.Warn("cannot expire messages", "err", err)
 	}
+	d.sweepOps(ctx)
 }
 
 // syncChain syncs the chain, then clears the warnings about revoked
