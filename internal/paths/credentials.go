@@ -115,11 +115,15 @@ func readOwned(path string, deny os.FileMode) ([]byte, error) {
 	return b, nil
 }
 
+// TempPattern matches the names of the temporary files that replace the
+// private file at path. A crash can leave one behind.
+func TempPattern(path string) string { return "." + filepath.Base(path) + ".*.tmp" }
+
 // writePrivate replaces path with data through a synced 0600 temporary file
 // in the same directory.
 func writePrivate(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	tmp, err := os.CreateTemp(dir, TempPattern(path))
 	if err != nil {
 		return err
 	}
