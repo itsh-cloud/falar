@@ -465,7 +465,7 @@ func (r *recovery) replace(ctx context.Context, term terminal) error {
 	if err := l.settleReplacement(ctx, term); err != nil {
 		return err
 	}
-	return l.done()
+	return l.done(ctx)
 }
 
 // newReplacement shows a new recovery string on the terminal, waits for the

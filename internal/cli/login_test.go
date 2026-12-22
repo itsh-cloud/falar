@@ -722,3 +722,49 @@ func TestRecoverTermsRefusedBelowAgent(t *testing.T) {
 		t.Fatal("a refused recovery changed something")
 	}
 }
+
+// TestLoginWaitsForDaemon: a login returns once the daemon that runs has
+// loaded it, and also when that never happens.
+func TestLoginWaitsForDaemon(t *testing.T) {
+	oldWait, oldPoll := loadedWait, loadedPoll
+	t.Cleanup(func() { loadedWait, loadedPoll = oldWait, oldPoll })
+	loadedPoll = time.Millisecond
+	for name, c := range map[string]struct {
+		wait   time.Duration
+		answer func(ctx context.Context, asked int) (daemon.Status, error)
+		asked  int // 0 for any number
+	}{
+		"loaded at the fourth look": {time.Minute, func(_ context.Context, asked int) (daemon.Status, error) {
+			return daemon.Status{State: []string{daemon.StateNotSetUp, daemon.StateTokenRevoked, daemon.StateNotSetUp, daemon.StateRunning}[asked-1]}, nil
+		}, 4},
+		"never loaded": {50 * time.Millisecond, func(context.Context, int) (daemon.Status, error) {
+			return daemon.Status{State: daemon.StateNotSetUp}, nil
+		}, 0},
+		"no answer": {50 * time.Millisecond, func(ctx context.Context, _ int) (daemon.Status, error) {
+			<-ctx.Done()
+			return daemon.Status{}, ctx.Err()
+		}, 1},
+		"gone": {time.Minute, func(context.Context, int) (daemon.Status, error) { return daemon.Status{}, daemonclient.ErrNoDaemon }, 1},
+	} {
+		loadedWait = c.wait
+		h := newHarness(t, newCLIRelay(t))
+		asked := 0
+		h.daemon.onStatus = func(ctx context.Context) (daemon.Status, error) { asked++; return c.answer(ctx, asked) }
+		code, out := h.login(true)
+		if code != 0 || h.starts != 1 || !strings.HasSuffix(out, "This device is set up as \"laptop\".\n") {
+			t.Errorf("%s: exit %d, %d starts:\n%s", name, code, h.starts, out)
+		}
+		if asked == 0 || c.asked != 0 && asked != c.asked {
+			t.Errorf("%s: asked %d times", name, asked)
+		}
+	}
+}
+
+func TestLoginWithoutDaemon(t *testing.T) {
+	h := newHarness(t, newCLIRelay(t))
+	h.startErr = errors.New("no such file")
+	code, out := h.login(true)
+	if code != 0 || h.daemon.calls != 0 || !strings.HasSuffix(out, "falar: the daemon did not start: no such file\n") {
+		t.Errorf("exit %d, asked %d times:\n%s", code, h.daemon.calls, out)
+	}
+}

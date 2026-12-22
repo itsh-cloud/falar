@@ -36,6 +36,9 @@ func (f *fakeAdmin) Links(context.Context, daemon.LinksReq) ([]daemon.LinkInfo, 
 
 func (f *fakeAdmin) LinkFingerprint(_ context.Context, link string) (daemon.LinkFingerprint, error) {
 	fp, ok := f.fingerprints[link]
+	if f.fingerprintErr != nil {
+		return daemon.LinkFingerprint{}, f.fingerprintErr
+	}
 	if f.terminalErr != nil || !ok {
 		return daemon.LinkFingerprint{}, errors.New("refused")
 	}
@@ -265,6 +268,16 @@ func TestLinkShowFingerprint(t *testing.T) {
 	h.admin.terminalErr = &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}
 	if code, out := h.run(nil, "link", "show", "acme"); code != 0 || !strings.Contains(out, hidden) || h.term.output() != "" {
 		t.Fatalf("refused: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	for what, fail := range map[string]func(*fakeAdmin, error){
+		"the terminal check": func(a *fakeAdmin, err error) { a.terminalErr = err },
+		"the fingerprint":    func(a *fakeAdmin, err error) { a.fingerprintErr = err },
+	} {
+		h = setup()
+		fail(h.admin, &daemonclient.Error{Status: http.StatusServiceUnavailable, Text: daemon.StateNotSetUp})
+		if code, out := h.run(nil, "link", "show", "acme"); code != 0 || !strings.Contains(out, "\nFingerprint  not shown: "+daemon.StateNotSetUp+"\n") || h.term.output() != "" {
+			t.Fatalf("%s fails: exit %d:\n%s\nterminal:\n%s", what, code, out, h.term.output())
+		}
 	}
 	h = setup()
 	if code, out := h.run(nil, "link", "show", "acme", "--json"); code != 0 || !strings.Contains(out, `"fingerprint": null`) || h.term.output() != "" {
