@@ -637,3 +637,21 @@ func TestDeviceApproveRelayRefuses(t *testing.T) {
 		t.Error("the device was added")
 	}
 }
+
+func TestApprovalLogsNoCode(t *testing.T) {
+	tn, n, _ := newOpNet(t, "alpha")
+	_, jn, id := joinerFor(t, tn, "delta")
+	op := mustPrepare(t, n, opSession(t, n), OpDeviceApprove, OpParams{})
+	digest := mustView(t, n, op.ID).Digest
+	revealWhenOffered(t, tn, jn, id)
+	res, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(n.log.String(), res.Approving.SAS) {
+		t.Error("the log holds the code")
+	}
+}
