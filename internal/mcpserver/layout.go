@@ -22,8 +22,9 @@ func message(lines ...string) string {
 	return strings.Join(slices.DeleteFunc(lines, func(l string) bool { return l == "" }), "\n")
 }
 
-// minName is what a name keeps of a line it shares with a directory.
-const minName = 24
+// minName is what a quoted name keeps of a line it shares with a directory:
+// 32 columns and its quotes.
+const minName = 32 + 2
 
 // nameAndDir writes the quoted name, the text between and the directory
 // in left columns, cutting name and directory to fit.

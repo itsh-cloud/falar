@@ -58,6 +58,33 @@ const (
 	NoReceipt      = "none stored"
 )
 
+// Fact is the value v gives for label, or "".
+func (v OpView) Fact(label string) string {
+	for _, f := range v.Facts {
+		if f.Label == label {
+			return f.Value
+		}
+	}
+	return ""
+}
+
+// ScopeLines says what a scope change does to files and to wake, or false
+// when v lacks what they state. A yes sets the proposed values.
+func (v OpView) ScopeLines() (files, wake string, ok bool) {
+	filesNow, wakeNow := v.Fact(FactFilesNow), v.Fact(FactWakeNow)
+	if filesNow == "" || wakeNow == "" || v.Proposed.Files == nil || v.Proposed.Wake == nil {
+		return "", "", false
+	}
+	change := func(now, next bool) string {
+		if now == next {
+			return onOff(now) + ", stays " + onOff(now)
+		}
+		return onOff(now) + ", will be " + onOff(next)
+	}
+	return "Files from the other side: " + change(filesNow == "yes", *v.Proposed.Files),
+		"Messages wake the session: " + change(wakeNow == "on", *v.Proposed.Wake), true
+}
+
 var opTitles = map[string]string{
 	OpLinkInvite: "Create a link invite", OpLinkRedeem: "Redeem a link invite", OpLinkAccept: "Accept a link",
 	OpLinkScope: "Change a link's scope", OpLinkRevoke: "End a link",

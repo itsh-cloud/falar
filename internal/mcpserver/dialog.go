@@ -315,7 +315,7 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 		t.dialogs.release(st.Op)
 		out := *o.done
 		if seen(answers, o.last) {
-			out.Text = ""
+			out.Text = textReadOut
 		}
 		return nil, out, nil
 	}
