@@ -42,6 +42,7 @@ const (
 
 	OpStepConfirm = "confirm"
 	OpStepDecline = "decline"
+	OpStepWaiting = "waiting"
 )
 
 // OpPath is the route of step for the operation ref, or of the operation
@@ -136,6 +137,18 @@ type OpDecline struct {
 	Cancel bool `json:"cancel"`
 }
 
+// OpWaitingReq is daemon POST /ops/{id}/waiting: whether the operation still
+// waits for the user, asked by the falar mcp of the session that prepared
+// it.
+type OpWaitingReq struct {
+	Session string `json:"session"`
+}
+
+// OpWaiting answers it, and says nothing else of the operation.
+type OpWaiting struct {
+	Waiting bool `json:"waiting"`
+}
+
 // opNouns names each kind where a sentence speaks of one operation.
 var opNouns = map[string]string{
 	OpLinkInvite: "link invite", OpLinkRedeem: "link redemption", OpLinkAccept: "link acceptance",
@@ -153,11 +166,19 @@ var hourlyOps = map[string]error{
 var (
 	errNotSessionMCP = userErr(http.StatusForbidden, "this request does not come from the session's falar server")
 	errNoOp          = userErr(http.StatusNotFound, "no such operation; it may have expired, or was confirmed or declined already")
-	errOpChanged     = userErr(http.StatusConflict, "the facts of this operation changed since it was prepared; prepare it again")
+	errOpChanged     = userErr(http.StatusConflict, "%s", TextOpChanged)
 	errOpNotShown    = userErr(http.StatusConflict, "the facts shown are not this operation's; nothing was changed")
-	errOpsStopped    = userErr(http.StatusForbidden, "the user turned off preparing operations for this session")
 	errOpLabel       = userErr(http.StatusBadRequest, `a proposed label has 1 to %d letters, digits, spaces, ".", "_" or "-"`, maxProposedLabel)
 )
+
+// TextOpChanged ends an operation whose facts moved since it was prepared.
+const TextOpChanged = "the facts of this operation changed since it was prepared; prepare it again"
+
+// TextOpsStopped tells the agent of session that its user stopped it from
+// preparing operations, and how only they undo that.
+func TextOpsStopped(session string) string {
+	return fmt.Sprintf("The user turned off preparing operations for this session. Only they turn it on again, with falar sessions allow-asking %s in a terminal of their own.", session)
+}
 
 // opSymbols are Crockford's base 32 digits, which leave out the letters
 // that read like others.
@@ -274,10 +295,15 @@ func (d *daemon) prepareOp(ctx context.Context, peer Cred, r OpPrepare) (OpPrepa
 	if !d.ownMCP(s, peer.PID) {
 		return OpPrepared{}, errNotSessionMCP
 	}
+	if stopped, err := d.store.OpStopped(s.ID); err != nil {
+		return OpPrepared{}, err
+	} else if stopped {
+		return OpPrepared{}, userErr(http.StatusForbidden, "%s", TextOpsStopped(s.ID))
+	}
 	now := d.nowSecond()
 	o, err := d.newOp(ctx, s, r, now)
 	if err != nil {
-		if r.Kind == OpDeviceApprove && !errors.Is(err, errOpsStopped) {
+		if r.Kind == OpDeviceApprove {
 			err = d.refuseApproval(s.ID, now, err)
 		}
 		return OpPrepared{}, err
@@ -325,16 +351,10 @@ func (d *daemon) newOp(ctx context.Context, s store.Session, r OpPrepare, now ti
 	return o, err
 }
 
-// checkOpBudget refuses a prepare the user stopped, or that would have
-// session ask too often or leave too much waiting.
+// checkOpBudget refuses a prepare that would have session ask too often or
+// leave too much waiting. One the user confirmed and that ran counts only
+// for the kinds limited to one an hour.
 func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
-	stopped, err := d.store.OpStopped(session)
-	if err != nil {
-		return err
-	}
-	if stopped {
-		return errOpsStopped
-	}
 	events, err := d.store.OpEvents(session, now.Add(-opBudgetSpan))
 	if err != nil {
 		return err
@@ -342,8 +362,10 @@ func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
 	prepared := 0
 	for _, e := range events {
 		switch {
-		case e.Event == store.OpPrepared:
-			prepared++
+		case e.Event != store.OpDeclined:
+			if e.Event == store.OpPrepared {
+				prepared++
+			}
 			if err := hourlyOps[kind]; err != nil && e.Kind == kind {
 				return err
 			}
@@ -493,7 +515,11 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 	}
 	switch {
 	case o.Step > 0:
-		return d.finishApproval(ctx, o, r.Accepted)
+		res, err := d.finishApproval(ctx, o, r.Accepted)
+		if err == nil && res.Approved != nil {
+			d.opRan(o)
+		}
+		return res, err
 	case o.Kind == OpDeviceApprove:
 		return d.startApproval(ctx, o)
 	}
@@ -508,7 +534,39 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 		return OpResult{}, cmp.Or(err, errNoOp)
 	}
 	res, err := d.runOp(ctx, o.Kind, f, r)
+	if err == nil {
+		d.opRan(o)
+	}
 	return res, ended(err)
+}
+
+// opRan gives the place of o in its session's hourly budget back.
+func (d *daemon) opRan(o store.Op) {
+	if err := d.store.OpRan(o); err != nil {
+		d.log.Error("cannot record that an operation ran", "err", err)
+	}
+}
+
+// opWaits answers the falar mcp of a session whether its operation id still
+// waits for the user. One of another session does not wait for this one.
+func (d *daemon) opWaits(ctx context.Context, peer Cred, id string, r OpWaitingReq) (OpWaiting, error) {
+	if err := d.checkOpPeer(store.Op{SessionID: r.Session}, peer, d.ownMCP); err != nil {
+		return OpWaiting{}, err
+	}
+	o, err := d.pendingOp(id)
+	if err == nil && o.SessionID != r.Session {
+		err = errNoOp
+	}
+	if err == nil {
+		_, err = d.unchangedFacts(ctx, o)
+	}
+	switch {
+	case err == nil || isUnread(err):
+		return OpWaiting{Waiting: true}, nil
+	case errors.Is(err, errNoOp) || errors.Is(err, errOpChanged):
+		return OpWaiting{}, nil
+	}
+	return OpWaiting{}, err
 }
 
 // runOp runs a taken operation of kind with what the user entered.
@@ -609,13 +667,17 @@ func (d *daemon) dropOp(ctx context.Context, o store.Op, stop bool) error {
 }
 
 // allowAsking lets the live session id prepare operations again after the
-// user stopped it.
+// user stopped it, and ends the wait after its declines: the user asks for
+// more.
 func (d *daemon) allowAsking(id string) (struct{}, error) {
 	s, err := d.liveSession(id)
 	if err != nil {
 		return struct{}{}, err
 	}
-	return struct{}{}, d.store.SetOpStop(s.ID, false, d.nowSecond())
+	if err := d.store.SetOpStop(s.ID, false, d.nowSecond()); err != nil {
+		return struct{}{}, err
+	}
+	return struct{}{}, d.store.ForgetDeclines(s.ID)
 }
 
 // sweepOps deletes the expired operations and the codes and events no

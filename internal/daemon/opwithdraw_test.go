@@ -132,6 +132,9 @@ func TestWithdrawAccountChanged(t *testing.T) {
 	if _, ok := storedOp(t, n, op.ID); !ok || tn.relay.withdrawCount() != 0 {
 		t.Fatal("the operation is gone, or was sent")
 	}
+	if w, err := n.d.opWaits(bg, opPeer, op.ID, OpWaitingReq{Session: storedSession(t, n, op.ID)}); err != nil || !w.Waiting {
+		t.Fatalf("a relay that does not answer ended it: %+v %v", w, err)
+	}
 }
 
 func TestWithdrawOpRoutesRefuse(t *testing.T) {
@@ -141,4 +144,27 @@ func TestWithdrawOpRoutesRefuse(t *testing.T) {
 	if tn.relay.withdrawCount() != 0 {
 		t.Fatal("a refused request withdrew")
 	}
+}
+
+func storedSession(t *testing.T, n *node, op string) string {
+	t.Helper()
+	o, ok := storedOp(t, n, op)
+	if !ok {
+		t.Fatal("no operation")
+	}
+	return o.SessionID
+}
+
+// One that ran still counts toward the limit of one an hour.
+func TestWithdrawRanCountsForTheHour(t *testing.T) {
+	_, n, _ := newWithdrawNet(t, opEmail)
+	s := opSession(t, n)
+	if _, err := confirm(t, n, mustPrepare(t, n, s, OpWithdraw, OpParams{}), OpConfirm{}); err != nil {
+		t.Fatal(err)
+	}
+	if opEvents(t, n, s, OpWithdraw, store.OpRan) != 1 || opEvents(t, n, s, OpWithdraw, store.OpPrepared) != 0 {
+		t.Fatal("the withdrawal still counts among the five")
+	}
+	_, err := prepare(n, s, OpWithdraw, OpParams{})
+	refusedWith(t, "a second within the hour", err, http.StatusTooManyRequests, "a withdrawal was prepared from this session in the last hour")
 }

@@ -396,6 +396,13 @@ func (c *Client) DeclineOp(ctx context.Context, id string, r daemon.OpDecline) e
 	return c.do(ctx, http.MethodPost, daemon.OpPath(id, daemon.OpStepDecline), r, nil)
 }
 
+// OpWaits reports whether an operation of session still waits for the user,
+// for the session's own falar mcp.
+func (c *Client) OpWaits(ctx context.Context, session, id string) (bool, error) {
+	w, err := call[daemon.OpWaiting](ctx, c, http.MethodPost, daemon.OpPath(id, daemon.OpStepWaiting), daemon.OpWaitingReq{Session: session})
+	return w.Waiting, err
+}
+
 // Ops lists the operations that wait for the user on the admin socket.
 func (c *Client) Ops(ctx context.Context) ([]daemon.OpView, error) {
 	return call[[]daemon.OpView](ctx, c, http.MethodGet, daemon.PathOps, nil)

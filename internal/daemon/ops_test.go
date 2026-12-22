@@ -148,7 +148,8 @@ func TestPrepareLinkKinds(t *testing.T) {
 func TestPrepareScopeKeepsWhatIsLeftOut(t *testing.T) {
 	p, _ := newOpPair(t)
 	id := p.active(false, false)
-	for _, c := range []struct{ files, wake *bool }{{new(true), nil}, {nil, new(true)}, {new(false), nil}, {nil, new(false)}} {
+	for _, c := range []struct{ files, wake *bool }{{new(true), nil}, {nil, new(true)}, {new(false), nil}, {nil, new(false)},
+		{nil, nil}, {new(true), new(false)}, {new(false), new(true)}} {
 		for _, now := range []LinkScope{{}, {Files: true}, {Wake: true}, {Files: true, Wake: true}} {
 			l := storedLink(t, p.na, id)
 			l.FilesIn, l.Wake = now.Files, now.Wake
@@ -361,7 +362,8 @@ func TestPrepareBudget(t *testing.T) {
 	}
 	for _, kind := range []string{OpLinkInvite, OpLinkRevoke, OpDeviceApprove, OpDeviceRevoke, OpWithdraw} {
 		_, err := prepare(n, s, kind, OpParams{Label: "x"})
-		refusedWith(t, kind+" after a stop", err, http.StatusForbidden, "the user turned off preparing operations for this session")
+		refusedWith(t, kind+" after a stop", err, http.StatusForbidden, "The user turned off preparing operations for this session. "+
+			"Only they turn it on again, with falar sessions allow-asking "+s+" in a terminal of their own.")
 	}
 }
 
@@ -823,10 +825,18 @@ func TestDeclineAndCancel(t *testing.T) {
 	if _, err := n.d.allowAsking("nobody"); !errors.Is(err, errUnknownSession) {
 		t.Fatalf("allow asking for no session: %v", err)
 	}
+	// Another session's decline is no business of this one.
+	other := opSession(t, n)
+	if err := n.d.store.AddOpEvent(other, OpLinkInvite, store.OpDeclined, n.d.nowSecond()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := n.d.allowAsking(s); err != nil {
 		t.Fatal(err)
 	}
-	mustPrepare(t, n, s, OpLinkRedeem, OpParams{Label: "x"})
+	mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "x"}) // the kind just declined
+	if declines(s) != 0 || declines(other) != 1 {
+		t.Fatalf("%d declines left, %d of another session", declines(s), declines(other))
+	}
 }
 
 func TestInviteAgain(t *testing.T) {
@@ -890,5 +900,133 @@ func TestDialogPeerReads(t *testing.T) {
 		if _, pending := storedOp(t, n, op.ID); !pending {
 			t.Errorf("%s: the operation no longer waits", c.what)
 		}
+	}
+}
+
+// TestBudgetGivesBackWhatRan: only an operation the user confirmed and that
+// ran frees its place in the hour.
+func TestBudgetGivesBackWhatRan(t *testing.T) {
+	p, clock := newOpPair(t)
+	n, s := p.na, p.sa.ID
+	id := p.redeemed(false, false)
+	fp := storedLink(t, p.nb, id).Fingerprint
+	counted := func() int {
+		return opEvents(t, n, s, OpLinkAccept, store.OpPrepared) + opEvents(t, n, s, OpLinkScope, store.OpPrepared)
+	}
+	op := mustPrepare(t, n, s, OpLinkAccept, OpParams{Link: "to beta"})
+	if _, err := confirm(t, n, op, OpConfirm{Fingerprint: "ABCDE-FGHJK-MNPQR-STVWX"}); err == nil || counted() != 1 {
+		t.Fatalf("one that failed: %v, %d counted", err, counted())
+	}
+	op = mustPrepare(t, n, s, OpLinkAccept, OpParams{Link: "to beta"})
+	if _, err := confirm(t, n, op, OpConfirm{Fingerprint: fp}); err != nil || counted() != 1 {
+		t.Fatalf("one that ran: %v, %d counted", err, counted())
+	}
+	for i := range 2 * maxOpsInBudget {
+		clock.add(time.Second)
+		op := mustPrepare(t, n, s, OpLinkScope, OpParams{Link: "to beta", Wake: new(i%2 == 0)})
+		if _, err := confirm(t, n, op, OpConfirm{Wake: i%2 == 0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if counted() != 1 {
+		t.Fatalf("%d counted after those that ran", counted())
+	}
+	op = mustPrepare(t, n, s, OpLinkScope, OpParams{Link: "to beta", Wake: new(true)}) // changed
+	setWake(t, n, id, true)
+	if _, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: "x"}); !errors.Is(err, errOpChanged) {
+		t.Fatal(err)
+	}
+	mustPrepare(t, n, s, OpLinkScope, OpParams{Link: "to beta", Wake: new(true)}) // expired
+	clock.add(opLife + time.Second)
+	n.d.sweepOps(bg)
+	op = mustPrepare(t, n, s, OpLinkScope, OpParams{Link: "to beta", Wake: new(true)})
+	if _, err := n.d.declineOp(bg, opPeer, op.ID, OpDecline{}); err != nil {
+		t.Fatal(err)
+	}
+	if counted() != 4 {
+		t.Fatalf("%d counted, want the failed, changed, expired and declined one", counted())
+	}
+}
+
+func TestOpWaits(t *testing.T) {
+	p, clock := newOpPair(t)
+	n, s := p.na, p.sa.ID
+	p.redeemed(false, false)
+	waits := func(what, session, ref string, want bool) {
+		t.Helper()
+		if got, err := n.d.opWaits(bg, opPeer, ref, OpWaitingReq{Session: session}); err != nil || got.Waiting != want {
+			t.Errorf("%s: %+v %v", what, got, err)
+		}
+	}
+	op := mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "x"})
+	waits("prepared", s, op.ID, true)
+	other := opSession(t, n)
+	waits("asked for another session", other, op.ID, false)
+	waits("unknown", s, "nothing", false)
+	for what, r := range map[string]OpWaitingReq{"another process": {Session: s}, "no session": {}, "an unknown session": {Session: "nobody"}} {
+		peer := opPeer
+		if what == "another process" {
+			peer = strayPeer
+		}
+		_, err := n.d.opWaits(bg, peer, op.ID, r)
+		refusedWith(t, what, err, http.StatusForbidden, "falar server")
+	}
+	if _, err := confirm(t, n, op, OpConfirm{}); err != nil {
+		t.Fatal(err)
+	}
+	waits("confirmed", s, op.ID, false)
+	op = mustPrepare(t, n, s, OpLinkRevoke, OpParams{Link: "to beta"})
+	if _, err := n.d.adminDeclineOp(bg, op.ID, OpDecline{}); err != nil {
+		t.Fatal(err)
+	}
+	waits("declined", s, op.ID, false)
+	op = mustPrepare(t, n, s, OpLinkAccept, OpParams{Link: "to beta"})
+	link, _, err := n.d.store.LinkByLabel("to beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setWake(t, n, link.ID, true)
+	waits("changed", s, op.ID, false)
+	op = mustPrepare(t, n, s, OpLinkAccept, OpParams{Link: "to beta"})
+	clock.add(opLife + time.Second)
+	waits("expired", s, op.ID, false)
+}
+
+func TestOpWaitsOverSocket(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	sock, admin := serveNode(t, n, nil)
+	self, err := proctab.Read(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := linkSession(t, n, t.TempDir()).ID
+	ownedBy(t, n, s, self.PID, self.Start)
+	var op OpPrepared
+	if code, msg := call(t, sock, http.MethodPost, PathOps, OpPrepare{Session: s, Kind: OpLinkInvite, Params: OpParams{Label: "x"}}, &op); code != http.StatusOK {
+		t.Fatal(code, msg)
+	}
+	var raw map[string]any
+	if code, msg := call(t, sock, http.MethodPost, OpPath(op.ID, OpStepWaiting), OpWaitingReq{Session: s}, &raw); code != http.StatusOK || len(raw) != 1 || raw["waiting"] != true {
+		t.Fatalf("%d %s %v", code, msg, raw)
+	}
+	if code, _ := call(t, admin, http.MethodPost, OpPath(op.ID, OpStepWaiting), OpWaitingReq{Session: s}, nil); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+		t.Fatalf("on the admin socket: %d", code)
+	}
+	ownedBy(t, n, s, self.PID, self.Start+1)
+	if code, _ := call(t, sock, http.MethodPost, OpPath(op.ID, OpStepWaiting), OpWaitingReq{Session: s}, nil); code != http.StatusForbidden {
+		t.Fatalf("from another process: %d", code)
+	}
+}
+
+func TestRevokedLinkLog(t *testing.T) {
+	n, s, _ := newOpNode(t)
+	if _, err := confirm(t, n, mustPrepare(t, n, s, OpLinkInvite, OpParams{Label: "x"}), OpConfirm{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := confirm(t, n, mustPrepare(t, n, s, OpLinkRevoke, OpParams{Link: "x"}), OpConfirm{}); err != nil {
+		t.Fatal(err)
+	}
+	if log := n.log.String(); !strings.Contains(log, "revoked by the user") || strings.Contains(log, "from a terminal") {
+		t.Errorf("log:\n%s", log)
 	}
 }

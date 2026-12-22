@@ -799,6 +799,7 @@ func (sv *server) handler(admin bool) http.Handler {
 	mux.HandleFunc("POST "+PathLinks, route(sv, (*daemon).links))
 	mux.HandleFunc("POST "+PathOps, routePeer(sv, (*daemon).prepareOp))
 	mux.HandleFunc("POST "+PathOps+"/{id}/"+OpStepDecline, routePeerID(sv, (*daemon).declineOp))
+	mux.HandleFunc("POST "+PathOps+"/{id}/"+OpStepWaiting, routePeerID(sv, (*daemon).opWaits))
 	return mux
 }
 

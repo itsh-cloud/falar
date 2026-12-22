@@ -47,8 +47,14 @@ type OpView struct {
 
 // Facts whose value a form depends on.
 const (
-	FactThisDevice = "This device" // yes or no
-	FactReceipt    = "Receipt"     // the stored address or NoReceipt
+	FactFilesNow   = "Files in now"                      // yes or no
+	FactWakeNow    = "Wake now"                          // on or off
+	FactUnread     = "Unread messages ending it deletes" // a count
+	FactDeviceID   = "Device ID"
+	FactWaiting    = "Devices waiting"                                 // a count
+	FactEnrolled   = "Stays active, added through its enrollment keys" // one per device
+	FactThisDevice = "This device"                                     // yes or no
+	FactReceipt    = "Receipt"                                         // the stored address or NoReceipt
 	NoReceipt      = "none stored"
 )
 
@@ -231,23 +237,23 @@ func (d *daemon) viewOp(ctx context.Context, o store.Op) (OpView, error) {
 	case OpLinkInvite, OpLinkRedeem:
 		v.Chosen = append(v.Chosen, OpFact{"Label your agent proposed", f.params.Label})
 	case OpLinkScope:
-		fact("Files in now", yesNo(f.link.FilesIn))
-		fact("Wake now", onOff(f.link.Wake))
+		fact(FactFilesNow, yesNo(f.link.FilesIn))
+		fact(FactWakeNow, onOff(f.link.Wake))
 	case OpLinkRevoke:
 		n, err := d.store.LinkUnread(f.link.ID)
 		if err != nil {
 			return OpView{}, err
 		}
-		fact("Unread messages ending it deletes", strconv.Itoa(n))
+		fact(FactUnread, strconv.Itoa(n))
 	case OpDeviceApprove:
-		fact("Device ID", f.pairing.JoinerDevice.String())
+		fact(FactDeviceID, f.pairing.JoinerDevice.String())
 		fact("Asked at", f.pairing.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
-		fact("Devices waiting", strconv.Itoa(f.waiting))
+		fact(FactWaiting, strconv.Itoa(f.waiting))
 	case OpDeviceRevoke:
-		fact("Device ID", f.device.ID.String())
+		fact(FactDeviceID, f.device.ID.String())
 		fact(FactThisDevice, yesNo(f.device.Self))
 		for _, id := range f.enrolled {
-			fact("Stays active, added through its enrollment keys", id)
+			fact(FactEnrolled, id)
 		}
 		v.Chosen = append(v.Chosen, OpFact{"Name the device gave itself", f.device.Name})
 	case OpWithdraw:
