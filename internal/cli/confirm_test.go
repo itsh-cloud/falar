@@ -222,7 +222,7 @@ func TestConfirmLists(t *testing.T) {
 		t.Fatalf("none: exit %d:\n%s", code, h.term.output())
 	}
 	h.noTerm = true
-	if code, out := h.run(nil, "confirm"); code != 1 || !strings.Contains(out, errNoTerminal.Error()) {
+	if code, out := h.run(nil, "confirm"); code != 1 || !strings.Contains(out, daemon.TextRefused) {
 		t.Fatalf("no terminal: exit %d:\n%s", code, out)
 	}
 }
