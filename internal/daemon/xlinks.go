@@ -549,7 +549,7 @@ func redeemText(code string) (string, bool) {
 
 // acceptLink accepts the pinned redemption of an inviter's link, bound to
 // the fingerprint the other side read out. The store holds only its hash
-// until one matches, so nothing on this side can supply the answer. The
+// until one matches, so no output on this side shows the answer. The
 // acceptance is stored before the post and resent until the relay takes it;
 // only then is the link active.
 func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (LinkInfo, error) {

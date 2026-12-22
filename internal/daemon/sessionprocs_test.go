@@ -367,3 +367,16 @@ func TestHookLeavesOtherHarness(t *testing.T) {
 		}
 	}
 }
+
+// An orphaned falar mcp records a shared parent as its harness, so the end
+// of its session says nothing about the next one below that parent.
+func TestUserEndBelowSharedParent(t *testing.T) {
+	n := newNetWith(t, withProcs(proctab.Proc{PID: 77, PPID: 1, Name: "systemd", Start: 200}), "alpha").nodes[0]
+	ls := n.mustRegister(Register{HarnessPID: 77, HarnessStart: 200, Harness: "other"})
+	if _, err := n.d.endSession(bg, ls.ID); err != nil {
+		t.Fatal(err)
+	}
+	if next := n.mustRegister(Register{HarnessPID: 77, HarnessStart: 200, Harness: "other"}); next.ID == ls.ID {
+		t.Fatal("the ended session came back")
+	}
+}

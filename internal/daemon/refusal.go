@@ -80,14 +80,14 @@ func sharedParent(p proctab.Proc) bool {
 var errRefused = userErr(http.StatusForbidden, "%s", TextRefused)
 
 // terminalCheck refuses the calling terminal command when an agent may be
-// running it.
-func (sv *server) terminalCheck(ctx context.Context) error {
+// running it. d is nil on a device that is not set up.
+func (sv *server) terminalCheck(ctx context.Context, d *daemon) error {
 	peer, ok := peerFrom(ctx)
 	if !ok {
 		return errRefused
 	}
 	var procs []sessionProc
-	if d := sv.core.Load(); d != nil {
+	if d != nil {
 		var err error
 		if procs, err = d.sessionProcs(); err != nil {
 			return err
@@ -99,7 +99,9 @@ func (sv *server) terminalCheck(ctx context.Context) error {
 	return nil
 }
 
-// sessionProcs lists the processes of the live sessions.
+// sessionProcs lists the processes of the live sessions, and the harnesses
+// whose session the user ended: ending it takes falar from an agent, not
+// the refusal. Those may have quit since, so only an ancestor counts.
 func (d *daemon) sessionProcs() ([]sessionProc, error) {
 	d.sessMu.Lock()
 	defer d.sessMu.Unlock()
@@ -117,6 +119,15 @@ func (d *daemon) sessionProcs() ([]sessionProc, error) {
 		}
 		for pid, start := range d.mcpPIDs[s.ID] {
 			out = append(out, sessionProc{PID: pid, Start: start})
+		}
+	}
+	ended, err := d.store.UserEndedSessions()
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range ended {
+		if s.HarnessPID != 0 && s.HarnessStart != 0 {
+			out = append(out, sessionProc{PID: s.HarnessPID, Start: s.HarnessStart})
 		}
 	}
 	return out, nil

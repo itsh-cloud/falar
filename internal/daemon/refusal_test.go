@@ -152,10 +152,10 @@ func TestRefusalUnreadablePeer(t *testing.T) {
 	sv := newServer(nil)
 	sv.procs = func(int) (proctab.Proc, error) { return proctab.Proc{}, errors.New("permission denied") }
 	ctx := context.WithValue(context.Background(), peerKey{}, Cred{UID: os.Getuid(), PID: 50})
-	if err := sv.terminalCheck(ctx); userText(err) != TextRefused {
+	if err := sv.terminalCheck(ctx, nil); userText(err) != TextRefused {
 		t.Fatalf("an unreadable process: %v", err)
 	}
-	if err := sv.terminalCheck(context.Background()); userText(err) != TextRefused {
+	if err := sv.terminalCheck(context.Background(), nil); userText(err) != TextRefused {
 		t.Fatalf("no process: %v", err)
 	}
 }
@@ -168,11 +168,10 @@ func TestRefusesBelowDaemonAncestor(t *testing.T) {
 	n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
 	for _, daemonParent := range []int{900, 800} {
 		sv := newServer(nil)
-		sv.core.Store(n.d)
 		sv.procs = procTable(proctab.Proc{PID: os.Getpid(), PPID: daemonParent, Name: "falar", TTY: 9},
 			proctab.Proc{PID: 900, PPID: 800, Name: "sh"}, proctab.Proc{PID: 800, PPID: 1, Name: "node", Start: 7})
 		ctx := context.WithValue(context.Background(), peerKey{}, Cred{UID: os.Getuid(), PID: os.Getpid()})
-		if err := sv.terminalCheck(ctx); userText(err) != TextRefused {
+		if err := sv.terminalCheck(ctx, n.d); userText(err) != TextRefused {
 			t.Errorf("daemon below %d: %v", daemonParent, err)
 		}
 	}
@@ -214,6 +213,56 @@ func TestTerminalCheckRoute(t *testing.T) {
 	}
 	if code, msg := check(admin); code != http.StatusOK {
 		t.Fatalf("below an ended session: %d %s", code, msg)
+	}
+}
+
+// TestRefusesAfterUserEnd: the agent of a session the user ended still
+// runs, so its shell is refused as before. A later process with the
+// harness's PID is not, nor is another terminal.
+func TestRefusesAfterUserEnd(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	ls := n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
+	if _, err := n.d.endSession(bg, ls.ID); err != nil {
+		t.Fatal(err)
+	}
+	procs, err := n.d.sessionProcs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	below := func(start int64) bool {
+		table := procTable(proctab.Proc{PID: 30, PPID: 800, Name: "sh", TTY: 9},
+			proctab.Proc{PID: 800, PPID: 1, Name: "node", Start: start, TTY: 9}, proctab.Proc{PID: 1, Name: "init"})
+		return refuses(proctab.Ancestors(table, 30, maxAncestry), procs, table)
+	}
+	if !below(7) || below(8) {
+		t.Fatalf("refused below the ended session's harness: %v, below a later process: %v", below(7), below(8))
+	}
+	table := procTable(proctab.Proc{PID: 40, PPID: 1, Name: "bash", TTY: 9},
+		proctab.Proc{PID: 800, PPID: 1, Name: "node", Start: 7, TTY: 9}, proctab.Proc{PID: 1, Name: "init"})
+	if refuses(proctab.Ancestors(table, 40, maxAncestry), procs, table) {
+		t.Fatal("refused in the ended session's terminal outside its harness")
+	}
+}
+
+// TestUserOnlyWaitsForState: a request that arrives while the state loads
+// must not pass a check that saw no sessions.
+func TestUserOnlyWaitsForState(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	ls := n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
+	sv := newServer(n.d.log)
+	table := callerBelow("node")
+	sv.procs = func(pid int) (proctab.Proc, error) {
+		sv.core.Store(n.d)
+		return table(pid)
+	}
+	_, admin := serveSockets(t, sv)
+	path := "/sessions/" + ls.ID + "/end"
+	if code, msg := call(t, admin, http.MethodPost, path, nil, nil); code != http.StatusServiceUnavailable || msg != StateNotSetUp {
+		t.Fatalf("while the state loads: %d %s", code, msg)
+	}
+	sv.core.Store(n.d)
+	if code, msg := call(t, admin, http.MethodPost, path, nil, nil); code != http.StatusForbidden || !n.stored(ls.ID).EndedAt.IsZero() {
+		t.Fatalf("once it is loaded: %d %s", code, msg)
 	}
 }
 
