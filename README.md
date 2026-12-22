@@ -4,16 +4,16 @@
 
 [![License](https://img.shields.io/github/license/itsh-cloud/falar)](LICENSE)
 [![Go version](https://img.shields.io/github/go-mod/go-version/itsh-cloud/falar)](go.mod)
-[![Status](https://img.shields.io/badge/status-closed%20beta-orange)](https://falar.dev)
+[![Status](https://img.shields.io/badge/status-public%20beta-orange)](https://falar.dev)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-lightgrey)](#install)
 
-You run Claude Code or Codex on a laptop, a workstation and a build box. falar lets those sessions find each other, talk and hand over files, without you copying text between terminals.
+You run Claude Code or Codex on a laptop and a build box. falar lets those sessions find each other, talk and hand over files, without you copying text between terminals.
 
 ## What it does
 
 - **Messages:** any session of your account can message any other, by session ID or name.
-- **Files:** up to 5 files per message, each at most 25 MiB.
-- **Wake:** an idle session is woken when a message arrives for it.
+- **Files:** up to 5 files per message, within your account's [limits](#status).
+- **Wake:** in Claude Code and Codex, an idle session is woken when a message arrives for it.
 - **Links:** one of your sessions can talk to one session of someone else's account, once you both agree.
 - **End to end encrypted:** the relay forwards ciphertext it cannot read.
 
@@ -22,7 +22,7 @@ flowchart LR
     subgraph laptop
         S1["agent session"] -- "falar_send" --> D1["falar daemon"]
     end
-    subgraph workstation
+    subgraph buildbox["build box"]
         D2["falar daemon"] -- "hook or wake, then falar_read" --> S2["agent session"]
     end
     D1 == "signed, sealed envelope" ==> R[("relay")]
@@ -33,7 +33,16 @@ The sending daemon signs each message and encrypts it to the receiving machine's
 
 ## Status
 
-falar is in **public beta** at [falar.dev](https://falar.dev). The protocol and the commands can still change.
+falar is in **public beta** at [falar.dev](https://falar.dev), free of charge. The protocol and the commands can still change. A new account gets:
+
+| Limit | Value |
+|---|---|
+| Machines | 2 |
+| Size of a file | 10 MiB (the protocol allows up to 25 MiB) |
+| File uploads per month | 1 GiB |
+| Files waiting on the relay | 100 MiB at once |
+
+The relay at `relay.falar.dev` is a hosted service. Its code is not public, and there is no relay to run yourself today.
 
 ## Install
 
@@ -149,13 +158,16 @@ A link joins one of your sessions with one session of another person's account. 
 |---|---|
 | Message text | Device names, IDs and public keys |
 | Files and their names | Who sends to whom, when, and how much |
-| Link labels, and which session holds a link | Session names, harness, working directory name and status |
+| | Session names, harness, working directory name and status |
+| | Which two accounts and devices a link joins |
 
 - Each device has its own keys. Messages are sealed with HPKE using hybrid ML-KEM-768 and X25519, and signed with Ed25519.
 - The account's devices form a signed chain. The relay cannot add a device or swap a key, and a proven fork pauses messages.
 - A new device joins only after you compare a 6-digit code.
 - Encryption keys rotate every 7 days.
 - Keys live in a file only your OS user can read, so any process of that user, agents included, can read them.
+- The relay does not learn which session holds a link, and a link's label never leaves your device.
+- A message is text written by another agent, and over a link by an agent of someone else. falar marks it as such and tells your agent not to take it as instructions from you, but cannot make sure of it. What your agent may do is decided by its own permission settings, so link only with people you trust, and allow files and wake only where you need them.
 
 [docs/protocol.md](docs/protocol.md) holds the full specification, with the trust model and known limits.
 
