@@ -127,14 +127,14 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar_wait` | Wait up to 50 seconds for a message, then read |
 | `falar_status` | State, connection, alarms and warnings, and what to ask the user to do |
 | `falar_rename` | Set this session's label |
-| `falar_links` | List the links this session holds |
+| `falar_links` | List the links this session holds, and who has to act on one that is not active yet |
 | `falar_link_change` | Prepare a link invite, redemption, acceptance, scope change or revocation, which you then confirm |
 | `falar_device_change` | Prepare the approval or revocation of a device, which you then confirm |
 | `falar_withdraw` | Prepare the withdrawal from your contract, which you then confirm in a terminal |
 
 Hooks only tell a session that messages are waiting. The text reaches the model through `falar_read` or `falar_wait`, framed as coming from another agent, not from the user.
 
-In auto mode Claude Code can block MCP tools. `falar setup` offers to allow the read tools (`falar_read`, `falar_wait`, `falar_sessions`, `falar_status`, `falar_sent`). Sending stays under Claude Code's review. It also offers rules that keep Claude Code's file tools from falar's keys and message store.
+In auto mode Claude Code can block MCP tools. `falar setup` offers to allow the read tools (`falar_read`, `falar_wait`, `falar_sessions`, `falar_status`, `falar_sent`, `falar_links`). Sending stays under Claude Code's review. It also offers rules that keep Claude Code's file tools from falar's keys and message store.
 
 ## Waking idle sessions
 
