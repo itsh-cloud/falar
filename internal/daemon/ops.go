@@ -31,6 +31,10 @@ const (
 	OpWithdraw      = "withdraw"
 )
 
+// OpWaitsAfterCancel reports whether an operation of kind goes on waiting
+// when the user closes its dialog without an answer. Any other is declined.
+func OpWaitsAfterCancel(kind string) bool { return strings.HasPrefix(kind, "link_") }
+
 // PathOps prepares an operation on daemon.sock. OpPath names one operation
 // for the other routes.
 const (
@@ -60,8 +64,9 @@ const (
 	maxDeviceOps   = 10
 	maxOpsInBudget = 5
 
-	maxProposedLabel = 32
-	opCodeTries      = 16
+	maxProposedLabel   = 32
+	proposedLabelChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-"
+	opCodeTries        = 16
 )
 
 // OpParams are what the agent proposes: Label for an invite or a
@@ -125,7 +130,7 @@ type OpResult struct {
 
 // OpDecline is POST /ops/{id}/decline on either socket. Stop also stops
 // the session from preparing more. Cancel marks a dialog the user closed
-// without an answer, which leaves a link operation waiting.
+// without an answer; OpWaitsAfterCancel says what becomes of the operation.
 type OpDecline struct {
 	Stop   bool `json:"stop"`
 	Cancel bool `json:"cancel"`
@@ -192,14 +197,8 @@ func ParseOpCode(s string) (string, error) {
 // checkProposedLabel limits a label an agent chose to characters that
 // cannot pass for anything else where the user reads it.
 func checkProposedLabel(label string) error {
-	if len(label) < 1 || len(label) > maxProposedLabel {
+	if label == "" || len(label) > maxProposedLabel || strings.Trim(label, proposedLabelChars) != "" {
 		return errOpLabel
-	}
-	for i := range len(label) {
-		c := label[i]
-		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune(" ._-", rune(c)) {
-			return errOpLabel
-		}
 	}
 	return nil
 }
@@ -570,7 +569,7 @@ func (d *daemon) declineOp(ctx context.Context, peer Cred, id string, r OpDeclin
 	if err := d.checkOpPeer(o, peer, d.ownMCP); err != nil {
 		return struct{}{}, err
 	}
-	if r.Cancel && !r.Stop && strings.HasPrefix(o.Kind, "link_") {
+	if r.Cancel && !r.Stop && OpWaitsAfterCancel(o.Kind) {
 		return struct{}{}, nil
 	}
 	return struct{}{}, d.dropOp(ctx, o, r.Stop)
