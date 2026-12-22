@@ -78,9 +78,9 @@ func head(v daemon.OpView) string {
 		"This request comes from the MCP server \"plugin:falar:falar\". falar never asks for an invite, a fingerprint or a code in the chat.\n"+
 		"Prepared by the agent session in %s (%s) at %s\n"+
 		"Session name your agent set: %s\n",
-		daemon.OpTitle(v.Kind), textsafe.Escape(v.SessionDir), textsafe.Escape(v.Harness), v.PreparedAt.Local().Format("15:04:05"), quoted(v.SessionName))
+		daemon.OpTitle(v.Kind), textsafe.Escape(v.SessionDir), textsafe.Escape(v.Harness), v.PreparedAt.Local().Format("15:04:05"), textsafe.Quote(v.SessionName))
 	if v.HolderDir != "" {
-		s += fmt.Sprintf("Link held by the session in %s, named %s\n", textsafe.Escape(v.HolderDir), quoted(v.HolderName))
+		s += fmt.Sprintf("Link held by the session in %s, named %s\n", textsafe.Escape(v.HolderDir), textsafe.Quote(v.HolderName))
 	}
 	return s
 }
@@ -93,12 +93,10 @@ func header(v daemon.OpView) string {
 		fmt.Fprintf(&b, "%s: %s\n", textsafe.Escape(f.Label), textsafe.Escape(f.Value))
 	}
 	for _, f := range v.Chosen {
-		fmt.Fprintf(&b, "%s: %s\n", textsafe.Escape(f.Label), quoted(f.Value))
+		fmt.Fprintf(&b, "%s: %s\n", textsafe.Escape(f.Label), textsafe.Quote(f.Value))
 	}
 	return b.String()
 }
-
-func quoted(s string) string { return `"` + textsafe.Escape(s) + `"` }
 
 func stopField(step int) field {
 	return field{Name: fmt.Sprintf("stop%d", step), Bool: true, Title: "Decline and stop asking",

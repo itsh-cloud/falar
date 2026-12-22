@@ -182,12 +182,12 @@ func outcomeRound(v daemon.OpView, res daemon.OpResult, label string) (round, bo
 	case v.Kind == daemon.OpLinkInvite && res.Invite != nil:
 		r.Message = head(v) + fmt.Sprintf("\nInvite for link %s, valid until %s. Send it to the other person; it works once:\n\n%s\n\n"+
 			"Once they have redeemed it, the link waits for you to accept it.",
-			quoted(label), res.Invite.ExpiresAt.Local().Format("2006-01-02 15:04"), textsafe.Escape(res.Invite.Invite))
+			textsafe.Quote(label), res.Invite.ExpiresAt.Local().Format("2006-01-02 15:04"), textsafe.Escape(res.Invite.Invite))
 		r.Fields = []field{{Name: "copied2", Bool: true, Title: "I have copied the invite",
 			Description: "Until it is redeemed, falar link show in a terminal shows it again"}}
 	case v.Kind == daemon.OpLinkRedeem && res.Link != nil:
 		r.Message = head(v) + fmt.Sprintf("\nLink %s is active once the other side accepts it.\n\nFingerprint: %s\n%s",
-			quoted(label), textsafe.Escape(res.Link.Fingerprint), daemon.TextReadFingerprint)
+			textsafe.Quote(label), textsafe.Escape(res.Link.Fingerprint), daemon.TextReadFingerprint)
 		r.Fields = []field{{Name: "noted2", Bool: true, Title: "I have noted the fingerprint",
 			Description: "Until the link is active, falar link show in a terminal shows it again"}}
 	default:

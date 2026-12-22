@@ -57,11 +57,17 @@ type ruleOffer struct {
 	left     string // when the rules could not be taken out
 }
 
-func allowOffer(path string) ruleOffer {
+// readToolRules are the allow rules for the read tools.
+func readToolRules() []string {
 	rules := make([]string, len(readTools))
 	for i, tool := range readTools {
 		rules[i] = toolRule(tool)
 	}
+	return rules
+}
+
+func allowOffer(path string) ruleOffer {
+	rules := readToolRules()
 	return ruleOffer{list: "allow", rules: rules, missing: (*settings).missingTools,
 		question: func(missing []string) string {
 			tools := make([]string, len(missing))
@@ -81,9 +87,9 @@ func allowOffer(path string) ruleOffer {
 
 // denyRules are the rules that keep Claude Code's file tools from what
 // falar keeps for its user: the keys, the store with its fingerprints, the
-// relay login, what a login moved aside of these, and the sockets. Received files stay readable, since agents
-// open them by their paths. A path with a character that means something in
-// a rule gets none.
+// relay login, what a login moved aside of these, and the sockets. Received
+// files stay readable, since agents open them by their paths. A path with a
+// character that means something in a rule gets none.
 func denyRules(d paths.Dirs) []string {
 	data, runtime := filepath.Clean(d.Data), filepath.Clean(d.Runtime)
 	if !filepath.IsAbs(data) || !filepath.IsAbs(runtime) || strings.ContainsAny(data+runtime, "*?[]!\\()") {
@@ -378,7 +384,7 @@ func (s *settings) missingTools() ([]string, error) {
 			}
 		}
 	}
-	return s.lacks("allow", allowOffer("").rules)
+	return s.lacks("allow", readToolRules())
 }
 
 // lacks returns those of rules that the permission list name lacks.

@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
+
+	"falar.dev/falar/internal/textsafe"
 )
 
 // timeLayout writes a time that is not recent, in local time.
@@ -103,7 +105,7 @@ func orNull(s string) *string {
 }
 
 // quote quotes a name for prose; cells of tables and blocks are unquoted.
-func quote(name string) string { return `"` + escape(name) + `"` }
+func quote(name string) string { return textsafe.Quote(name) }
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
 
