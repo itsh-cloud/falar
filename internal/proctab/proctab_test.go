@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,12 +24,25 @@ func TestReadSelf(t *testing.T) {
 	}
 }
 
-func TestReadChildAndGone(t *testing.T) {
-	cmd := exec.Command("sleep", "60")
+// startChild starts cmd and returns its process ID once it shows its own
+// command line. Right after Start a child can still show this test's program.
+func startChild(t *testing.T, cmd *exec.Cmd) int {
+	t.Helper()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	pid := cmd.Process.Pid
+	for range 1000 {
+		if args, err := proctab.Args(cmd.Process.Pid); err == nil && slices.Equal(args, cmd.Args) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return cmd.Process.Pid
+}
+
+func TestReadChildAndGone(t *testing.T) {
+	cmd := exec.Command("sleep", "60")
+	pid := startChild(t, cmd)
 	p, err := proctab.Read(pid)
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
@@ -53,10 +67,7 @@ func TestExecutable(t *testing.T) {
 		cmd  *exec.Cmd
 		same bool
 	}{{same, true}, {exec.Command("sleep", "60"), false}} {
-		if err := c.cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		pid := c.cmd.Process.Pid
+		pid := startChild(t, c.cmd)
 		got, err := proctab.Executable(pid)
 		_ = c.cmd.Process.Kill()
 		_ = c.cmd.Wait()
@@ -86,10 +97,7 @@ func TestReadInstalledHarness(t *testing.T) {
 		}
 		cmd := exec.Command(path, "-test.run=^TestWaitHelper$")
 		cmd.Env = append(os.Environ(), waitHelperEnv+"=1")
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		p, err := proctab.Read(cmd.Process.Pid)
+		p, err := proctab.Read(startChild(t, cmd))
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		if err != nil || proctab.HarnessName(p.Name) != want || want == "" && p.Name != "2.1.353" {
