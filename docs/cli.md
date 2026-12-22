@@ -54,7 +54,9 @@ falar: only your user confirms this, in a terminal of their own; do not try anot
 
 Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as an editor with built-in terminals or a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
 
-After `falar sessions end` the session's agent can no longer use falar: Claude Code and other programs until they are restarted, Codex in that conversation.
+`falar login --rejoin` without `--recover` is refused there too, and so is a `falar login` that has to show a new recovery string because a recovery was interrupted. Every other login is not.
+
+After `falar sessions end` the session's agent can no longer use falar: Claude Code and other programs until they are restarted, Codex in that conversation. As long as the agent's program runs, its shell stays refused.
 
 Before a link is active, only the side that redeemed the invite sees its fingerprint: `falar link redeem` and `falar link show` write it to the controlling terminal, never to standard output. `falar link accept` asks for it, and takes it with dashes, spaces and case ignored, and with `I` and `L` read as `1` and `O` as `0`.
 
