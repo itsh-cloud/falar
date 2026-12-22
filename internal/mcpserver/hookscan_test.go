@@ -104,6 +104,30 @@ var hookPlaces = map[string]func(s *scanTree, settings, events, markdown string)
 		s.write("config/skills/x/SKILL.md##host", md)
 		s.link("SKILL.md##host", "config/skills/x/SKILL.md")
 	},
+	"skill linked from outside": func(s *scanTree, _, _, md string) {
+		s.write("dotfiles/x/SKILL.md", md)
+		s.link(s.root+"/dotfiles/x", "config/skills/x")
+	},
+	"skills directory linked from outside": func(s *scanTree, _, _, md string) {
+		s.write("dotfiles/x/SKILL.md", md)
+		s.link(s.root+"/dotfiles", "config/skills")
+	},
+	"command linked from outside": func(s *scanTree, _, _, md string) {
+		s.write("dotfiles/x.md", md)
+		s.link(s.root+"/dotfiles/x.md", "config/commands/x.md")
+	},
+	"agents linked from outside": func(s *scanTree, _, _, md string) {
+		s.write("dotfiles/a/x.md", md)
+		s.link(s.root+"/dotfiles/a", "config/agents/a")
+	},
+	"agents beside a loop of links": func(s *scanTree, _, _, md string) {
+		s.link(s.root+"/config/agents", "config/agents/a/again")
+		s.write("config/agents/b/x.md", md)
+	},
+	"marketplace entry of a plugin seen before": func(s *scanTree, _, ev, _ string) {
+		s.plugin(on, `,"hooks":`+ev)
+		s.args("--plugin-dir", s.root+"/plugin")
+	},
 	"skill directory plugin": func(s *scanTree, k, _, _ string) {
 		s.write("config/skills/x/.claude-plugin/plugin.json", `{"name":"x"}`)
 		s.write("config/skills/x/hooks/hooks.json", k)
@@ -277,6 +301,18 @@ func TestHookScanNotLoaded(t *testing.T) {
 		"built-in and synced plugins that are enabled": func(s *scanTree) {
 			s.write("config/settings.json", `{"enabledPlugins":{"a@builtin":true,"b@synced":true}}`)
 		},
+		"links that lead nowhere": func(s *scanTree) {
+			s.link(s.root+"/gone", "config/skills/x")
+			s.link(s.root+"/gone.md", "config/commands/x.md")
+			s.link("SKILL.md", "config/skills/y/SKILL.md")
+			s.link("a", "config/agents/a")
+		},
+		"loops of links": func(s *scanTree) {
+			s.link(s.root+"/config/agents", "config/agents/again")
+			s.link(s.root+"/config/skills", "config/skills/synced/synced")
+			s.write("config/skills/x/.claude-plugin/plugin.json", "{}")
+			s.link(s.root+"/config/skills/x", "config/skills/x/skills/x")
+		},
 		"a file beside a skill": func(s *scanTree) { s.write("config/skills/x/hooks/hooks.json", elicitationHooks) },
 		"other options": func(s *scanTree) {
 			s.args("--resume", "x", "--model", "opus", "--mcp-config", elicitationHooks, "Elicitation")
@@ -370,18 +406,6 @@ func TestHookScanUnparsableFailsClosed(t *testing.T) {
 			s.plugin(on, "")
 			s.write("more.json", "{}")
 			s.write("plugin/.claude-plugin/plugin.json", `{"hooks":"../more.json"}`)
-		},
-		"a skill linked from outside": func(s *scanTree) {
-			s.write("dotfiles/x/SKILL.md", plain)
-			s.link(s.root+"/dotfiles/x", "config/skills/x")
-		},
-		"a command linked from outside": func(s *scanTree) {
-			s.write("dotfiles/x.md", plain)
-			s.link(s.root+"/dotfiles/x.md", "config/commands/x.md")
-		},
-		"agents linked from outside": func(s *scanTree) {
-			s.write("dotfiles/a/x.md", plain)
-			s.link(s.root+"/dotfiles/a", "config/agents/a")
 		},
 		"a name written with escapes": func(s *scanTree) {
 			s.write("config/skills/x/SKILL.md", "---\nhooks:\n  \"\\x45licitation\": []\n---\n")
