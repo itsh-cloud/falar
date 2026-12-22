@@ -259,6 +259,10 @@ func TestPreparePeerMustBeSessionMCP(t *testing.T) {
 	ownedBy(t, n, s, 6999, 70)
 	refusedWith(t, "a falar mcp that has exited", from(s, 6999), http.StatusForbidden, text)
 	ownedBy(t, n, s, 7001, 70)
+	table := n.d.cfg.procs
+	n.d.cfg.procs = func(int) (proctab.Proc, error) { return proctab.Proc{}, errors.New("too many open files") }
+	refusedWith(t, "a falar mcp that cannot be read", from(s, 7001), http.StatusForbidden, text)
+	n.d.cfg.procs = table
 	if err := from(s, 7001); err != nil {
 		t.Errorf("the session's falar mcp: %v", err)
 	}
@@ -479,6 +483,15 @@ func TestConfirmRunsTheHandler(t *testing.T) {
 	}
 	if end := run(p.na, p.sa.ID, OpLinkRevoke, OpParams{Link: "to beta"}, OpConfirm{}).Link; end == nil || end.State != LinkEnded {
 		t.Fatalf("revoked %+v", end)
+	}
+	log := p.na.log.String() + p.nb.log.String()
+	if !strings.Contains(log, "link ended") {
+		t.Fatal("the end was not logged; the check below checks nothing")
+	}
+	for what, secret := range map[string]string{"invite": inv.Invite, "fingerprint": red.Fingerprint} {
+		if strings.Contains(strings.ReplaceAll(log, "-", ""), strings.ReplaceAll(secret, "-", "")) {
+			t.Errorf("a log holds the %s", what)
+		}
 	}
 }
 
@@ -840,4 +853,42 @@ func TestInviteAgain(t *testing.T) {
 	late := p.invite("late")
 	clock.add(8 * 24 * time.Hour)
 	none("an expired invite", p.na, late.ID)
+}
+
+// TestDialogPeerReads: the start time the session recorded has to be the
+// caller's, and whatever cannot be read of the caller or its parent refuses.
+func TestDialogPeerReads(t *testing.T) {
+	unreadable := errors.New("too many open files")
+	for _, c := range []struct {
+		what  string
+		start int64
+		fail  func(pid, read int) bool // read counts the reads of pid
+		ok    bool
+	}{
+		{"the genuine one", opPeerStart, func(int, int) bool { return false }, true},
+		{"a process that took the falar mcp's PID", opPeerStart - 1, func(int, int) bool { return false }, false},
+		{"a falar mcp without a start time", 0, func(int, int) bool { return false }, false},
+		{"a process that cannot be read", opPeerStart, func(pid, _ int) bool { return pid == opPeer.PID }, false},
+		{"a parent that cannot be read", opPeerStart, func(pid, _ int) bool { return pid == 7000 }, false},
+		{"a process that cannot be read for its start time", opPeerStart, func(pid, read int) bool { return pid == opPeer.PID && read > 1 }, false},
+	} {
+		n, id, _ := newOpNode(t)
+		op := mustPrepare(t, n, id, OpLinkInvite, OpParams{Label: "to beta"})
+		o, _ := storedOp(t, n, op.ID)
+		ownedBy(t, n, id, opPeer.PID, c.start)
+		table, reads := n.d.cfg.procs, map[int]int{}
+		n.d.cfg.procs = func(pid int) (proctab.Proc, error) {
+			reads[pid]++
+			if c.fail(pid, reads[pid]) {
+				return proctab.Proc{}, unreadable
+			}
+			return table(pid)
+		}
+		if got := n.d.checkOpPeer(o, opPeer, n.d.dialogMCP) == nil; got != c.ok {
+			t.Errorf("%s: let in %v, want %v", c.what, got, c.ok)
+		}
+		if _, pending := storedOp(t, n, op.ID); !pending {
+			t.Errorf("%s: the operation no longer waits", c.what)
+		}
+	}
 }

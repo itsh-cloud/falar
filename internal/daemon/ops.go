@@ -212,7 +212,8 @@ func (d *daemon) ownMCP(s store.Session, pid int) bool {
 	if !ok && pid == s.MCPPID {
 		start = s.MCPStart
 	}
-	return pid > 0 && start != 0 && d.alive(pid, start)
+	p, err := d.cfg.procs(pid)
+	return start != 0 && err == nil && p.Start == start
 }
 
 // dialogMCP reports whether the process pid may bring the answer to a
