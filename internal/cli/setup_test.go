@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1031,13 +1032,61 @@ func denyTexts(path string, rules []string) (question, added, note, noTerm, remo
 func TestDenyRules(t *testing.T) {
 	got := denyRules(paths.Dirs{Data: "/home/u/.local/share/falar/", Runtime: "/run/user/1000/falar"})
 	want := []string{"Read(//home/u/.local/share/falar/keys/**)", "Read(//home/u/.local/share/falar/state.db*)",
-		"Read(//home/u/.local/share/falar/credentials.json)", "Read(//run/user/1000/falar/**)"}
+		"Read(//home/u/.local/share/falar/credentials.json)", "Read(//home/u/.local/share/falar/.credentials.json.*.tmp)",
+		"Read(//home/u/.local/share/falar/keys-*/**)", "Read(//home/u/.local/share/falar/rejoin-*/**)", "Read(//run/user/1000/falar/**)"}
 	if !slices.Equal(got, want) {
 		t.Errorf("rules %q, want %q", got, want)
 	}
 	for _, dir := range []string{"/a*b", "/a(b", "/a[b", `/a\b`, "relative"} {
 		if got := denyRules(paths.Dirs{Data: dir, Runtime: "/run"}); got != nil {
 			t.Errorf("%s: rules %q that would not match it", dir, got)
+		}
+	}
+}
+
+func TestDenyRulesCoverPrivateFiles(t *testing.T) {
+	h := newSetupHarness(t)
+	d := h.dirs
+	var private []string
+	add := func(dir string) {
+		for _, f := range []string{"keys/keys.json", "keys/links.json", "keys/.keys-1.tmp", "state.db", "state.db-wal", "state.db-shm", "credentials.json"} {
+			private = append(private, filepath.Join(dir, f))
+		}
+	}
+	add(d.Data)
+	private = append(private, d.KeysFile(), d.LinkKeysFile(), d.StateDB(), d.CredentialsFile(), d.DaemonSocket(), d.AdminSocket())
+	aside, err := newDataDir(d.Data, daemon.RejoinDirPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(filepath.Join(d.Data, filepath.Base(aside)))
+	replaced, err := newDataDir(d.Data, daemon.KeysDirPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private = append(private, filepath.Join(d.Data, filepath.Base(replaced), "keys.json"))
+	tmp, err := os.CreateTemp(d.Data, paths.TempPattern(d.CredentialsFile()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tmp.Close()
+	private = append(private, tmp.Name())
+
+	matched := func(path string) bool {
+		return slices.ContainsFunc(denyRules(d), func(rule string) bool {
+			glob := regexp.QuoteMeta(strings.TrimSuffix(strings.TrimPrefix(rule, "Read(/"), ")"))
+			glob = strings.NewReplacer(`\*\*`, ".*", `\*`, "[^/]*").Replace(glob)
+			return regexp.MustCompile("^" + glob + "$").MatchString(path)
+		})
+	}
+	for _, path := range private {
+		if !matched(path) {
+			t.Errorf("no rule covers %s", path)
+		}
+	}
+	for _, path := range []string{filepath.Join(d.Inbox(), "s", "report.pdf"), d.DaemonLog()} {
+		if matched(path) {
+			t.Errorf("a rule covers %s, which agents or their user read", path)
 		}
 	}
 }

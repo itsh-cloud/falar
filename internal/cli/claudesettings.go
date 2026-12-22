@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/paths"
 )
 
@@ -80,7 +81,7 @@ func allowOffer(path string) ruleOffer {
 
 // denyRules are the rules that keep Claude Code's file tools from what
 // falar keeps for its user: the keys, the store with its fingerprints, the
-// relay login and the sockets. Received files stay readable, since agents
+// relay login, what a login moved aside of these, and the sockets. Received files stay readable, since agents
 // open them by their paths. A path with a character that means something in
 // a rule gets none.
 func denyRules(d paths.Dirs) []string {
@@ -88,7 +89,12 @@ func denyRules(d paths.Dirs) []string {
 	if !filepath.IsAbs(data) || !filepath.IsAbs(runtime) || strings.ContainsAny(data+runtime, "*?[]!\\()") {
 		return nil
 	}
-	rules := []string{data + "/keys/**", data + "/state.db*", data + "/credentials.json", runtime + "/**"}
+	rules := []string{}
+	for _, name := range []string{"keys/**", "state.db*", "credentials.json", paths.TempPattern(d.CredentialsFile()),
+		daemon.KeysDirPrefix + "*/**", daemon.RejoinDirPrefix + "*/**"} {
+		rules = append(rules, data+"/"+name)
+	}
+	rules = append(rules, runtime+"/**")
 	for i, path := range rules {
 		rules[i] = "Read(/" + path + ")" // an absolute path starts with two slashes
 	}
