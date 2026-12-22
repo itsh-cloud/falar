@@ -140,10 +140,17 @@ func askRound(v daemon.OpView) (round, bool) {
 		r.Fields = []field{files, wake}
 	case daemon.OpLinkRevoke:
 		confirm.Title, confirm.Description = "End the link", "The other side will see that it ended"
+	case daemon.OpDeviceApprove, daemon.OpDeviceRevoke:
+		r = askDevice(v, r)
+	case daemon.OpWithdraw:
+		r = askWithdraw(v, r)
 	default:
 		return round{}, false
 	}
-	r.Fields = append(r.Fields, confirm, stopField(1))
+	if confirm.Title != "" {
+		r.Fields = append(r.Fields, confirm)
+	}
+	r.Fields = append(r.Fields, stopField(1))
 	return r, true
 }
 
@@ -216,6 +223,11 @@ func confirmation(v daemon.OpView, a answer) (c daemon.OpConfirm, invalid string
 		if c.Fingerprint, err = xlink.ParseFingerprint(a.text("fingerprint1")); err != nil {
 			return c, "fingerprint"
 		}
+	case daemon.OpDeviceApprove:
+		c.Step = 1
+	case daemon.OpWithdraw:
+		invalid = withdrawEntries(v, a, &c)
+		return c, invalid
 	}
 	return c, ""
 }
@@ -227,6 +239,14 @@ func outcome(v daemon.OpView, c daemon.OpConfirm, res daemon.OpResult) (opOut, e
 	case v.Kind == daemon.OpLinkInvite && res.Invite != nil:
 		out.Link, out.State = cmp.Or(c.Label, v.Proposed.Label), daemon.LinkInvited
 		out.ExpiresAt = res.Invite.ExpiresAt.UTC().Format(time.RFC3339)
+	case v.Kind == daemon.OpDeviceRevoke && res.Revoked != nil:
+		out.Outcome, out.Device = "revoked", v.Proposed.Device
+	case v.Kind == daemon.OpWithdraw && res.Withdrawn != nil:
+		out.ReceivedAt, out.DeleteAt = res.Withdrawn.ReceivedAt.UTC().Format(time.RFC3339), res.Withdrawn.DeleteAt.UTC().Format(time.RFC3339)
+	case v.Kind == daemon.OpDeviceApprove, v.Kind == daemon.OpDeviceRevoke:
+		return opOut{}, errNoDeviceOutcome
+	case v.Kind == daemon.OpWithdraw:
+		return opOut{}, errors.New(placeholderWithdrawNoWithdrawal)
 	case res.Link == nil:
 		return opOut{}, errors.New("the falar daemon did not say what became of the operation; falar_links shows the links")
 	default:

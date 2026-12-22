@@ -242,9 +242,9 @@ func TestDeviceApproveCannotFinish(t *testing.T) {
 		tn, n, _ := newOpNet(t, "alpha")
 		op, digest, j, id := startedApproval(t, tn, n)
 		block(n)
-		if _, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true}); err == nil {
-			t.Errorf("%s: confirmed", what)
-		}
+		// Neither 403 nor 404, which would say that the operation still waits.
+		_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true})
+		refusedWith(t, what, err, http.StatusConflict, "")
 		if st := tn.relay.pairing(id).State; st != api.PairingAborted || failures(t, n) != 1 {
 			t.Errorf("%s: pairing %s, %d failures", what, st, failures(t, n))
 		}

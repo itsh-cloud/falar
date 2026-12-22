@@ -23,6 +23,9 @@ const (
 	minWaitingPrefix = 16
 )
 
+// TextRevokeSelf comes before the user revokes the device they are on.
+const TextRevokeSelf = "This is the device you are on: falar stops working here once it is revoked."
+
 var (
 	// errNoApproval answers every refused prepare of a device approval, so
 	// asking tells an agent nothing about the devices that wait.
@@ -121,7 +124,7 @@ func (d *daemon) startApproval(ctx context.Context, o store.Op) (OpResult, error
 		d.abortStarted(ctx, o.Pairing)
 	}
 	if err != nil {
-		return OpResult{}, errors.Join(err, d.store.DeleteOp(o.ID))
+		return OpResult{}, errors.Join(ended(err), d.store.DeleteOp(o.ID))
 	}
 	return OpResult{Approving: &ap}, nil
 }
@@ -144,9 +147,20 @@ func (d *daemon) finishApproval(ctx context.Context, o store.Op, accepted bool) 
 		d.abortStarted(ctx, o.Pairing) // confirm leaves the pairing open here
 	}
 	if err != nil {
-		return OpResult{}, err
+		return OpResult{}, ended(err)
 	}
 	return OpResult{Approved: &done}, nil
+}
+
+// ended gives err, which ended an operation, a status that does not also
+// stand for a refused caller or an operation that is not there: after those
+// falar mcp takes the operation for one that still waits.
+func ended(err error) error {
+	var ue *userError
+	if errors.As(err, &ue) && (ue.status == http.StatusForbidden || ue.status == http.StatusNotFound) {
+		return userErr(http.StatusConflict, "%s", ue.text)
+	}
+	return err
 }
 
 // abortStarted aborts a pairing whose operation has ended already.

@@ -45,6 +45,13 @@ type OpView struct {
 	Digest      string    `json:"digest"`
 }
 
+// Facts whose value a form depends on.
+const (
+	FactThisDevice = "This device" // yes or no
+	FactReceipt    = "Receipt"     // the stored address or NoReceipt
+	NoReceipt      = "none stored"
+)
+
 var opTitles = map[string]string{
 	OpLinkInvite: "Create a link invite", OpLinkRedeem: "Redeem a link invite", OpLinkAccept: "Accept a link",
 	OpLinkScope: "Change a link's scope", OpLinkRevoke: "End a link",
@@ -235,14 +242,14 @@ func (d *daemon) viewOp(ctx context.Context, o store.Op) (OpView, error) {
 		fact("Devices waiting", strconv.Itoa(f.waiting))
 	case OpDeviceRevoke:
 		fact("Device ID", f.device.ID.String())
-		fact("This device", yesNo(f.device.Self))
+		fact(FactThisDevice, yesNo(f.device.Self))
 		for _, id := range f.enrolled {
 			fact("Stays active, added through its enrollment keys", id)
 		}
 		v.Chosen = append(v.Chosen, OpFact{"Name the device gave itself", f.device.Name})
 	case OpWithdraw:
 		fact("Contract", "falar account "+f.account.ID+" at "+RelayHost(d.cfg.creds.Relay))
-		fact("Receipt", cmp.Or(f.account.Email, "none stored"))
+		fact(FactReceipt, cmp.Or(f.account.Email, NoReceipt))
 	}
 	if o.Kind == OpLinkRedeem || o.Kind == OpLinkScope {
 		fact("Files in your agent proposed", yesNo(valueOr(f.params.Files, false)))

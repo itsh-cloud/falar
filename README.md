@@ -127,6 +127,8 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar_rename` | Set this session's label |
 | `falar_links` | List the links this session holds |
 | `falar_link_change` | Prepare a link invite, redemption, acceptance, scope change or revocation, which you then confirm |
+| `falar_device_change` | Prepare the approval or revocation of a device, which you then confirm |
+| `falar_withdraw` | Prepare the withdrawal from your contract, which you then confirm in a terminal |
 
 Hooks only tell a session that messages are waiting. The text reaches the model through `falar_read` or `falar_wait`, framed as coming from another agent, not from the user.
 
