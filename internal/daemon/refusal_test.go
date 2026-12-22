@@ -336,11 +336,7 @@ func TestAdminRoutesRefuse(t *testing.T) {
 // session, below its harness, with an operation it prepared: only the
 // operation's view and a dialog's confirmation let it in.
 func TestAdminRoutesOwnMCP(t *testing.T) {
-	self, err := proctab.Read(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := newNet(t, "alpha").nodes[0]
+	self, n := selfBelowClaude(t)
 	n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
 	s := linkSession(t, n, t.TempDir()).ID
 	ownedBy(t, n, s, self.PID, self.Start)

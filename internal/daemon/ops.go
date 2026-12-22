@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/protocol/api"
 )
 
@@ -212,6 +214,32 @@ func (d *daemon) ownMCP(s store.Session, pid int) bool {
 	return pid > 0 && start != 0 && d.alive(pid, start)
 }
 
+// dialogMCP reports whether the process pid may bring the answer to a
+// dialog for s: it is a falar mcp of s that runs the daemon's own
+// executable below Claude Code, the one harness dialogs are for. A process
+// that merely speaks to the sockets can register a session, but not pass
+// for that. What cannot be read is no.
+func (d *daemon) dialogMCP(s store.Session, pid int) bool {
+	if s.Harness != api.HarnessClaudeCode {
+		return false
+	}
+	p, err := d.cfg.procs(pid)
+	if err != nil {
+		return false
+	}
+	parent, err := d.cfg.procs(p.PPID)
+	if err != nil || proctab.HarnessName(parent.Name) != api.HarnessClaudeCode {
+		return false
+	}
+	own, err := d.cfg.executable(os.Getpid())
+	if err != nil {
+		return false
+	}
+	exe, err := d.cfg.executable(pid)
+	// Last, so that pid was this process for every read above.
+	return err == nil && exe == own && d.ownMCP(s, pid)
+}
+
 // heldLink returns the link labelled label that has not ended and that
 // session holds. It does not say whether another session holds it.
 func (d *daemon) heldLink(session, label string) (store.Link, error) {
@@ -382,11 +410,11 @@ func (d *daemon) pendingOp(ref string) (store.Op, error) {
 	return o, err
 }
 
-// checkOpPeer refuses a caller that is not the falar mcp of the session
-// that prepared o.
-func (d *daemon) checkOpPeer(o store.Op, peer Cred) error {
+// checkOpPeer refuses a caller that is not, by the rule is, the falar mcp
+// of the session that prepared o.
+func (d *daemon) checkOpPeer(o store.Op, peer Cred, is func(store.Session, int) bool) error {
 	s, err := d.liveSession(o.SessionID)
-	if errors.Is(err, errUnknownSession) || err == nil && !d.ownMCP(s, peer.PID) {
+	if errors.Is(err, errUnknownSession) || err == nil && !is(s, peer.PID) {
 		return errNotSessionMCP
 	}
 	return err
@@ -401,7 +429,7 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 		return OpResult{}, err
 	}
 	if r.Dialog {
-		if err := d.checkOpPeer(o, peer); err != nil {
+		if err := d.checkOpPeer(o, peer, d.dialogMCP); err != nil {
 			return OpResult{}, err
 		}
 	} else if own, _ := ctx.Value(ownMCPKey{}).(bool); own {
@@ -465,7 +493,7 @@ func (d *daemon) declineOp(_ context.Context, peer Cred, id string, r OpDecline)
 	if err != nil {
 		return struct{}{}, err
 	}
-	if err := d.checkOpPeer(o, peer); err != nil {
+	if err := d.checkOpPeer(o, peer, d.ownMCP); err != nil {
 		return struct{}{}, err
 	}
 	if r.Cancel && !r.Stop && strings.HasPrefix(o.Kind, "link_") {

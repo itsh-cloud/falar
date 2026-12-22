@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -44,4 +45,22 @@ func parseStat(pid int, b []byte) (Proc, error) {
 		return Proc{}, malformed
 	}
 	return Proc{PID: pid, PPID: ppid, Name: string(b[open+1 : closing]), Start: start, TTY: tty}, nil
+}
+
+// Executable names the file process pid runs, by its device and inode: two
+// processes have equal names only when they run the same file, also after
+// it was replaced or deleted.
+func Executable(pid int) (string, error) {
+	fi, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH) {
+		return "", ErrGone
+	}
+	if err != nil {
+		return "", err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", errors.New("proctab: no inode for the executable")
+	}
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
 }

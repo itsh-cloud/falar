@@ -31,7 +31,7 @@ func TestOpViewFacts(t *testing.T) {
 		if byID := mustView(t, p.na, op.ID); byID.Digest != v.Digest || byID.Code != op.Code {
 			t.Errorf("%s by ID: %+v", kind, byID)
 		}
-		if v.ID != op.ID || v.Kind != kind || v.SessionName != s.Name || v.SessionDir != s.Dir || v.Harness != api.HarnessCodex ||
+		if v.ID != op.ID || v.Kind != kind || v.SessionName != s.Name || v.SessionDir != s.Dir || v.Harness != api.HarnessClaudeCode ||
 			!v.ExpiresAt.Equal(op.ExpiresAt) || !v.PreparedAt.Equal(op.ExpiresAt.Add(-opLife)) || v.Digest == "" || OpTitle(kind) == "" {
 			t.Errorf("%s: %+v", kind, v)
 		}
