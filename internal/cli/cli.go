@@ -20,6 +20,7 @@ import (
 	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/mcpserver"
 	"falar.dev/falar/internal/paths"
+	"falar.dev/falar/internal/release"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/devicekey"
 )
@@ -106,6 +107,11 @@ type CLI struct {
 	// CommandOutput returns its standard output and error apart.
 	RunCommand    runFunc
 	CommandOutput outputFunc
+	// RunHere runs a command on this terminal. Releases is where falar
+	// upgrade finds the releases, and Build how this program was built.
+	RunHere  func(ctx context.Context, name string, args ...string) error
+	Releases *release.Source
+	Build    build
 	// Now and Location are the clock and time zone of human output;
 	// nil means the system's.
 	Now      func() time.Time
@@ -145,6 +151,7 @@ func Main() int {
 		return 1
 	}
 	bi, ok := debug.ReadBuildInfo()
+	built := buildOf(Version, bi, ok)
 	Version = buildVersion(Version, bi, ok)
 	mcpserver.Version = Version
 	daemon.Version = Version
@@ -184,6 +191,9 @@ func Main() int {
 		LookPath:      exec.LookPath,
 		RunCommand:    runCommand,
 		CommandOutput: commandOutput,
+		RunHere:       runHere,
+		Releases:      release.GitHub(),
+		Build:         built,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

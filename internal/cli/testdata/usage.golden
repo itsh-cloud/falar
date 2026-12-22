@@ -29,6 +29,7 @@ Account and this machine
   setup [--remove]                 Install or remove the Claude Code and Codex plugins
   status                           Show the connection, alarms, warnings and local sessions
   withdraw                         Withdraw from contract here
+  upgrade [--check]                Install the latest version of falar
   version                          Print the version
 
 Run by the plugins and other commands

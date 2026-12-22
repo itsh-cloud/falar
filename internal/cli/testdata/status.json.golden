@@ -3,6 +3,7 @@
   "state_text": "running",
   "cli_version": "dev",
   "daemon_version": "dev",
+  "latest_version": null,
   "device": {
     "id": "le5by7rccacqaaaaaaaaaaaaaa",
     "name": "laptop"

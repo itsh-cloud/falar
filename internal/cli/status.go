@@ -110,6 +110,7 @@ type statusJSON struct {
 	StateText                    string              `json:"state_text"`
 	CLIVersion                   string              `json:"cli_version"`
 	DaemonVersion                *string             `json:"daemon_version"`
+	LatestVersion                *string             `json:"latest_version"`
 	Device                       *deviceRefJSON      `json:"device"`
 	AccountID                    *string             `json:"account_id"`
 	Relay                        *relayJSON          `json:"relay"`
@@ -161,7 +162,7 @@ type statusSessionJSON struct {
 // statusToJSON leaves what a device that is not set up lacks null.
 func statusToJSON(st daemon.Status, unsettled bool) statusJSON {
 	_, _, state := stateText(st.State)
-	out := statusJSON{State: state, StateText: st.State, CLIVersion: Version, DaemonVersion: orNull(st.Version),
+	out := statusJSON{State: state, StateText: st.State, CLIVersion: Version, DaemonVersion: orNull(st.Version), LatestVersion: orNull(st.LatestVersion),
 		MoreWarnings: st.MoreWarnings, RecoveryReplacementUnsettled: unsettled,
 		Alarms: []alarmJSON{}, Warnings: []warningJSON{}, Sessions: []statusSessionJSON{}}
 	if st.State != daemon.StateNotSetUp {
@@ -213,6 +214,9 @@ func (c *CLI) status(ctx context.Context, asJSON bool) error {
 		b.add("Version", styledTxt(roleWarn, Version+"; the running daemon is "+st.Version+": run falar setup to restart it"))
 	default:
 		b.add("Version", txt(Version))
+		if st.LatestVersion != "" {
+			b.add("Update", styledTxt(roleWarn, st.LatestVersion+" is available; run falar upgrade"))
+		}
 	}
 	if st.State == daemon.StateNotSetUp {
 		c.printf("%s", b.render(sty))

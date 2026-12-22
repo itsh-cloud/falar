@@ -23,6 +23,7 @@ import (
 	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/keystore"
 	"falar.dev/falar/internal/paths"
+	"falar.dev/falar/internal/release"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
@@ -248,7 +249,13 @@ type harness struct {
 	bins       map[string]bool
 	rec        *recorder
 	onShutdown func()
-	spin       bool // standard output shows spinners, as on a styled terminal
+	// releases, build and runHere are what falar upgrade works with; output
+	// runs commands in place of rec.
+	releases *release.Source
+	build    build
+	runHere  func(ctx context.Context, name string, args ...string) error
+	output   outputFunc
+	spin     bool // standard output shows spinners, as on a styled terminal
 	// now and loc are the CLI's clock and time zone.
 	now time.Time
 	loc *time.Location
@@ -434,6 +441,7 @@ func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Wri
 		Getppid:  func() int { return h.ppid },
 		Now:      func() time.Time { return h.now },
 		Location: h.loc,
+		Releases: h.releases, Build: h.build, RunHere: h.runHere,
 	}
 	if h.hook != nil {
 		c.HookDaemon = h.hook.dial
@@ -441,6 +449,9 @@ func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Wri
 	if h.rec != nil {
 		c.RunCommand = h.rec.run
 		c.CommandOutput = h.rec.output
+	}
+	if h.output != nil {
+		c.CommandOutput = h.output
 	}
 	if h.spin {
 		c.outSpin = &h.spin
