@@ -1,0 +1,359 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"falar.dev/falar/internal/daemon/store"
+)
+
+// Kinds of operations an agent can prepare for the user to confirm.
+const (
+	OpLinkInvite    = "link_invite"
+	OpLinkRedeem    = "link_redeem"
+	OpLinkAccept    = "link_accept"
+	OpLinkScope     = "link_scope"
+	OpLinkRevoke    = "link_revoke"
+	OpDeviceApprove = "device_approve"
+	OpDeviceRevoke  = "device_revoke"
+	OpWithdraw      = "withdraw"
+)
+
+// PathOps prepares an operation on daemon.sock. OpPath names one operation
+// for the other routes.
+const (
+	PathOps = "/ops"
+
+	OpStepConfirm = "confirm"
+	OpStepDecline = "decline"
+)
+
+// OpPath is the route of step for the operation ref, or of the operation
+// itself without a step.
+func OpPath(ref, step string) string {
+	path := PathOps + "/" + url.PathEscape(ref)
+	if step != "" {
+		path += "/" + step
+	}
+	return path
+}
+
+const (
+	opLife       = 10 * time.Minute
+	opCodeAge    = 24 * time.Hour // how long a code is not issued again
+	opBudgetSpan = time.Hour
+	opCooldown   = 15 * time.Minute // after a decline, for its kind
+
+	maxSessionOps  = 3
+	maxDeviceOps   = 10
+	maxOpsInBudget = 5
+
+	maxProposedLabel = 32
+	opCodeTries      = 16
+)
+
+// OpParams are what the agent proposes: Label for an invite or a
+// redemption, Link, a link's label, for a change of that link, and Files
+// and Wake as this side's inbound scope.
+type OpParams struct {
+	Label  string `json:"label,omitempty"`
+	Link   string `json:"link,omitempty"`
+	Files  bool   `json:"files,omitempty"`
+	Wake   bool   `json:"wake,omitempty"`
+	Device string `json:"device,omitempty"`
+}
+
+// OpPrepare is daemon POST /ops.
+type OpPrepare struct {
+	Session string   `json:"session"`
+	Kind    string   `json:"kind"`
+	Params  OpParams `json:"params"`
+}
+
+// OpPrepared answers a prepare. PermissionMode is the session's as its last
+// hook reported it.
+type OpPrepared struct {
+	ID             string    `json:"id"`
+	Code           string    `json:"code"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	PermissionMode string    `json:"permission_mode"`
+}
+
+// opNouns names each kind where a sentence speaks of one operation.
+var opNouns = map[string]string{
+	OpLinkInvite: "link invite", OpLinkRedeem: "link redemption", OpLinkAccept: "link acceptance",
+	OpLinkScope: "link scope change", OpLinkRevoke: "link revocation",
+	OpDeviceApprove: "device approval", OpDeviceRevoke: "device revocation", OpWithdraw: "withdrawal",
+}
+
+// hourlyOps are the kinds a session may prepare once an hour, with the
+// refusal of another. The device approval's text gives no reason, so an
+// agent cannot learn from it whether a device waits.
+var hourlyOps = map[string]string{
+	OpDeviceApprove: "no device approval can be prepared now; ask your user to approve the device in a terminal",
+	OpWithdraw:      "a withdrawal was prepared from this session in the last hour",
+}
+
+var (
+	errNotSessionMCP = userErr(http.StatusForbidden, "this request does not come from the session's falar server")
+	errOpLabel       = userErr(http.StatusBadRequest, `a proposed label has 1 to %d letters, digits, spaces, ".", "_" or "-"`, maxProposedLabel)
+)
+
+// opSymbols are Crockford's base 32 digits, which leave out the letters
+// that read like others.
+const opSymbols = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+const opSymbolCount = 4
+
+// newOpCode draws a code for an operation of kind: a letter for what it
+// changes (link, device or withdrawal) and random symbols.
+func newOpCode(kind string) string {
+	letter := "L"
+	switch kind {
+	case OpDeviceApprove, OpDeviceRevoke:
+		letter = "D"
+	case OpWithdraw:
+		letter = "W"
+	}
+	b := make([]byte, opSymbolCount)
+	_, _ = rand.Read(b) // never fails
+	for i := range b {
+		b[i] = opSymbols[int(b[i])%len(opSymbols)]
+	}
+	return letter + "-" + string(b)
+}
+
+// ParseOpCode returns the code a person typed as it was issued.
+func ParseOpCode(s string) (string, error) {
+	code := strings.ToUpper(strings.TrimSpace(s))
+	letter, symbols, ok := strings.Cut(code, "-")
+	if !ok || len(letter) != 1 || !strings.Contains("LDW", letter) || len(symbols) != opSymbolCount ||
+		strings.Trim(symbols, opSymbols) != "" {
+		return "", errors.New("not a code: it is a letter, a dash and 4 letters or digits, such as L-K7Q2")
+	}
+	return code, nil
+}
+
+// checkProposedLabel limits a label an agent chose to characters that
+// cannot pass for anything else where the user reads it.
+func checkProposedLabel(label string) error {
+	if len(label) < 1 || len(label) > maxProposedLabel {
+		return errOpLabel
+	}
+	for i := range len(label) {
+		c := label[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune(" ._-", rune(c)) {
+			return errOpLabel
+		}
+	}
+	return nil
+}
+
+// ownMCP reports whether the process pid is a falar mcp that registered
+// for s and still runs.
+func (d *daemon) ownMCP(s store.Session, pid int) bool {
+	d.sessMu.Lock()
+	start, ok := d.mcpPIDs[s.ID][pid]
+	d.sessMu.Unlock()
+	if !ok && pid == s.MCPPID {
+		start = s.MCPStart
+	}
+	return pid > 0 && start != 0 && d.alive(pid, start)
+}
+
+// heldLink returns the link labelled label that has not ended and that
+// session holds. It does not say whether another session holds it.
+func (d *daemon) heldLink(session, label string) (store.Link, error) {
+	none := userErr(http.StatusNotFound, "no link %q that this session holds", label)
+	if isLinkID(label) {
+		return store.Link{}, none
+	}
+	l, ok, err := d.store.LinkByLabel(label)
+	if err != nil {
+		return store.Link{}, err
+	}
+	if ok {
+		if s, held := d.linkHolder(l); held && s.ID == session {
+			return l, nil
+		}
+	}
+	return store.Link{}, none
+}
+
+// prepareOp stores an operation for the user to confirm. It checks what
+// the handler of its kind will check, so an agent learns early what cannot
+// work, and changes nothing else.
+func (d *daemon) prepareOp(_ context.Context, peer Cred, r OpPrepare) (OpPrepared, error) {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	s, err := d.liveSession(r.Session)
+	if err != nil {
+		return OpPrepared{}, err
+	}
+	if !d.ownMCP(s, peer.PID) {
+		return OpPrepared{}, errNotSessionMCP
+	}
+	now := d.nowSecond()
+	if err := d.checkOpBudget(s.ID, r.Kind, now); err != nil {
+		return OpPrepared{}, err
+	}
+	params, err := d.checkOp(s, r.Kind, r.Params, now)
+	if err != nil {
+		return OpPrepared{}, err
+	}
+	id, err := newSessionID()
+	if err != nil {
+		return OpPrepared{}, err
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return OpPrepared{}, err
+	}
+	o := store.Op{ID: id, Kind: r.Kind, SessionID: s.ID, Params: raw, CreatedAt: now, ExpiresAt: now.Add(opLife)}
+	if o.Digest, err = d.opDigest(o); err != nil {
+		return OpPrepared{}, err
+	}
+	// Counted first: a prepare that fails to store may count, one that is
+	// stored always does.
+	if err := d.store.AddOpEvent(s.ID, o.Kind, store.OpPrepared, now); err != nil {
+		return OpPrepared{}, err
+	}
+	err = store.ErrCodeTaken
+	for i := 0; i < opCodeTries && errors.Is(err, store.ErrCodeTaken); i++ {
+		o.Code = d.cfg.opCode(o.Kind)
+		err = d.store.PutOp(o, now.Add(-opCodeAge))
+	}
+	if err != nil {
+		return OpPrepared{}, err
+	}
+	return OpPrepared{ID: o.ID, Code: o.Code, ExpiresAt: o.ExpiresAt, PermissionMode: s.PermissionMode}, nil
+}
+
+// checkOpBudget refuses a prepare the user stopped, or that would have
+// session ask too often or leave too much waiting.
+func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
+	stopped, err := d.store.OpStopped(session)
+	if err != nil {
+		return err
+	}
+	if stopped {
+		return userErr(http.StatusForbidden, "the user turned off preparing operations for this session")
+	}
+	events, err := d.store.OpEvents(session, now.Add(-opBudgetSpan))
+	if err != nil {
+		return err
+	}
+	prepared := 0
+	for _, e := range events {
+		switch {
+		case e.Event == store.OpPrepared:
+			prepared++
+			if text := hourlyOps[kind]; text != "" && e.Kind == kind {
+				return userErr(http.StatusTooManyRequests, "%s", text)
+			}
+		case e.Kind == kind && now.Sub(e.At) < opCooldown:
+			return userErr(http.StatusTooManyRequests, "the user declined a %s from this session less than 15 minutes ago", opNouns[kind])
+		}
+	}
+	if prepared >= maxOpsInBudget {
+		return userErr(http.StatusTooManyRequests, "this session prepared %d operations in the last hour", maxOpsInBudget)
+	}
+	ops, err := d.store.Ops()
+	if err != nil {
+		return err
+	}
+	ops = slices.DeleteFunc(ops, func(o store.Op) bool { return !now.Before(o.ExpiresAt) })
+	if len(ops) >= maxDeviceOps {
+		return userErr(http.StatusTooManyRequests, "this device has %d operations waiting for the user", maxDeviceOps)
+	}
+	ops = slices.DeleteFunc(ops, func(o store.Op) bool { return o.SessionID != session })
+	if len(ops) >= maxSessionOps {
+		return userErr(http.StatusTooManyRequests, "this session has %d operations waiting for the user", maxSessionOps)
+	}
+	return nil
+}
+
+// checkOp checks the operation kind with p for session s and returns the
+// parameters its kind uses.
+func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time) (OpParams, error) {
+	switch kind {
+	case OpLinkInvite, OpLinkRedeem, OpLinkAccept, OpLinkScope:
+		if d.chain.Stops().Any() {
+			return OpParams{}, errStopped
+		}
+	}
+	switch kind {
+	case OpLinkInvite, OpLinkRedeem:
+		if err := checkProposedLabel(p.Label); err != nil {
+			return OpParams{}, err
+		}
+		if err := d.checkLabel(p.Label); err != nil {
+			return OpParams{}, err
+		}
+		if _, err := d.linkSession(s.ID); err != nil {
+			return OpParams{}, err
+		}
+		if kind == OpLinkInvite {
+			return OpParams{Label: p.Label}, nil
+		}
+		return OpParams{Label: p.Label, Files: p.Files, Wake: p.Wake}, nil
+	case OpLinkAccept, OpLinkScope, OpLinkRevoke:
+		l, err := d.heldLink(s.ID, p.Link)
+		if err != nil {
+			return OpParams{}, err
+		}
+		out := OpParams{Link: l.Label}
+		switch kind {
+		case OpLinkAccept:
+			err = acceptable(l)
+			if err == nil && l.Pending == nil && !now.Before(l.ExpiresAt) {
+				err = userErr(http.StatusConflict, "link %q: %s", l.Label, endTexts[endExpired])
+			}
+		case OpLinkScope:
+			out.Files, out.Wake = p.Files, p.Wake
+			err = scopable(l, p.Files)
+		}
+		return out, err
+	}
+	return OpParams{}, userErr(http.StatusBadRequest, "unknown kind of operation %q", kind)
+}
+
+// sweepOps deletes the expired operations and the codes and events no
+// limit counts anymore. A device approval that had started is aborted.
+func (d *daemon) sweepOps(ctx context.Context) {
+	now := d.nowSecond()
+	expired, err := d.store.ExpiredOps(now)
+	if err != nil {
+		d.log.Error("cannot read the expired operations", "err", err)
+	}
+	for _, o := range expired {
+		if o.Kind == OpDeviceApprove && o.Step > 0 {
+			if err := d.abortPairing(ctx, o.Pairing); err != nil {
+				d.log.Warn("cannot abort the pairing of an expired operation", "err", cutForLog(err.Error()))
+			}
+		}
+		if err := d.store.DeleteOp(o.ID); err != nil {
+			d.log.Error("cannot delete an expired operation", "err", err)
+		}
+	}
+	if err := d.store.PruneOpRecords(now.Add(-opCodeAge), now.Add(-opBudgetSpan)); err != nil {
+		d.log.Error("cannot prune the operation records", "err", err)
+	}
+}
+
+// opParams decodes the stored parameters of o.
+func opParams(o store.Op) (OpParams, error) {
+	var p OpParams
+	if err := json.Unmarshal(o.Params, &p); err != nil {
+		return OpParams{}, fmt.Errorf("daemon: stored operation: %w", err)
+	}
+	return p, nil
+}

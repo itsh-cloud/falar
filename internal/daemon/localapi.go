@@ -744,6 +744,7 @@ func (sv *server) handler(admin bool) http.Handler {
 	mux.HandleFunc("POST /unread", route(sv, (*daemon).unread))
 	mux.HandleFunc("POST /sent", route(sv, (*daemon).sent))
 	mux.HandleFunc("POST "+PathLinks, route(sv, (*daemon).links))
+	mux.HandleFunc("POST "+PathOps, routePeer(sv, (*daemon).prepareOp))
 	return mux
 }
 
