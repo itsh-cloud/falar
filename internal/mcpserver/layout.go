@@ -25,8 +25,8 @@ func message(lines ...string) string {
 // minName is what a name keeps of a line it shares with a directory.
 const minName = 24
 
-// nameAndDir fills the rest of a line that has left columns for a quoted
-// name, between and a directory.
+// nameAndDir writes the quoted name, the text between and the directory
+// in left columns, cutting name and directory to fit.
 func nameAndDir(left int, name, between, dir string) string {
 	left -= lipgloss.Width(between)
 	dir = textsafe.Escape(dir)
