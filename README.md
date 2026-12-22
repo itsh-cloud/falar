@@ -61,6 +61,10 @@ just build                                   # writes dist/falar
 install -m 0755 dist/falar ~/.local/bin/falar
 ```
 
+`falar upgrade` installs the latest version later on and updates the plugins and the daemon with it. One installed with Go or built from source is updated the same way it was installed, followed by `falar setup`.
+
+About once a day the daemon asks GitHub for the latest version of falar, so that `falar status` and your agent can tell you about it. Nothing is installed without `falar upgrade`. The request says nothing about your account or device; GitHub sees your IP address. `"update_check": false` in `config.json`, followed by `falar setup`, switches it off.
+
 `just test`, `just vet` and `just lint` run the checks.
 
 ## Quick start
@@ -105,6 +109,7 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar confirm [CODE]` | Confirm a change an agent prepared, or list those that wait |
 | `falar status` | Connection, alarms, warnings, the live sessions of this device and those not woken when idle |
 | `falar setup [--remove]` | Install or remove the Claude Code and Codex plugins |
+| `falar upgrade [--check]` | Install the latest version, or only say which it is |
 | `falar withdraw` | Withdraw from contract here: the relay mails a receipt, stops the account at once and deletes it after the grace period |
 | `falar daemon` | Run the per-machine daemon; other commands start it |
 | `falar mcp` | Serve the MCP tools on stdio; the plugins run it |
@@ -125,7 +130,7 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar_sent` | List sent messages with their delivery status |
 | `falar_read` | Read and remove unread messages; received files land on this machine |
 | `falar_wait` | Wait up to 50 seconds for a message, then read |
-| `falar_status` | State, connection, alarms and warnings, and what to ask the user to do |
+| `falar_status` | State, connection, alarms and warnings, a newer version, and what to ask the user to do |
 | `falar_rename` | Set this session's label |
 | `falar_links` | List the links this session holds, and who has to act on one that is not active yet |
 | `falar_link_change` | Prepare a link invite, redemption, acceptance, scope change or revocation, which you then confirm |
