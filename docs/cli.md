@@ -62,7 +62,7 @@ Before a link is active, only the side that redeemed the invite sees its fingerp
 
 ### Operations an agent prepared
 
-An agent can prepare a link invite, redemption, acceptance, scope change or revocation, the approval or revocation of a device, and the withdrawal from your contract. Nothing happens until you confirm it. Claude Code shows a dialog for that, except for a withdrawal, where falar knows it to work; its versions and conditions are in [the protocol](protocol.md), section 15.9. Everywhere else, and when you close the dialog of a link change without an answer, use the code the agent passes on:
+An agent can prepare a link invite, redemption, acceptance, scope change or revocation, the approval or revocation of a device, and the withdrawal from your contract. Nothing happens until you confirm it. Claude Code shows a dialog for that where falar knows it to work, except for a withdrawal; the versions and conditions are in [the protocol](protocol.md), section 15.9. Everywhere else, and when you close the dialog of a link change without an answer, use the code the agent passes on:
 
 ```
 falar confirm L-K7Q2

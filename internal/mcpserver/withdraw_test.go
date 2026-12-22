@@ -50,7 +50,7 @@ func newWithdrawHarness(t *testing.T, version, receipt string) *dialogHarness {
 	return h
 }
 
-// The dialog stays off until its texts are approved.
+// The dialog is off until it has its final texts.
 func TestWithdrawNoDialog(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		h := newWithdrawHarness(t, version, testReceipt)

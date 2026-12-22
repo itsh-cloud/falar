@@ -14,7 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The versions of Claude Code in which a dialog was seen to reach the
+// The versions of Claude Code in which a dialog is known to reach the
 // person, to wait for them and to stay hidden from the model. Another
 // version may differ, so it gets no dialogs.
 const (
