@@ -311,7 +311,7 @@ func TestHookNoticeTurn(t *testing.T) {
 		prompt string
 		notice bool
 	}{
-		{"falar (not the user): you have 2 new message(s) from other agent sessions. Read them with the falar_read tool.", true},
+		{"falar (not the user): you have 2 new messages from other agent sessions. Read them with the falar_read tool.", true},
 		{"please ship PROMPT-TEXT-7f3a", false},
 	} {
 		in := strings.Replace(claudeInputs["user-prompt-submit"], "fix the build", tc.prompt, 1)
