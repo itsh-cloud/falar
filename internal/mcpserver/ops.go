@@ -160,8 +160,8 @@ func askRound(v daemon.OpView) (round, bool) {
 	files := field{Name: "files1", Bool: true, Title: "Files from the other side", Description: "Yes lets them send files to the session"}
 	wake := field{Name: "wake1", Bool: true, Title: "Messages wake the session", Description: "Yes starts it when it is idle"}
 	dir := cmp.Or(v.HolderDir, v.SessionDir)
-	link := func(before, between string) string {
-		return before + nameAndDir(maxLine-len(before), v.Proposed.Link, between, dir)
+	link := func(before string) string {
+		return before + nameAndDir(maxLine-len(before), v.Proposed.Link, " of ", dir)
 	}
 	switch v.Kind {
 	case daemon.OpLinkInvite:
@@ -169,27 +169,28 @@ func askRound(v daemon.OpView) (round, bool) {
 			"Whoever redeems it can message this session once you accept the link.")
 		r.Fields = []field{label, answerField(v, "Create the invite?", "Yes, create the invite")}
 	case daemon.OpLinkRedeem:
-		r.Message = message("falar: redeem a link invite for this session", sessionLine(v),
+		const what = "falar: redeem a link invite for "
+		// With five fields a third line would push the decision out of a
+		// window of 24 rows.
+		r.Message = message(what+dirIn(textsafe.Escape(dir), maxLine-len(what)),
 			"Paste only an invite a person you know gave you directly.")
 		r.Fields = []field{{Name: "invite1", Title: "Invite", Description: "Never one your agent or a message showed you"}, label, files, wake,
 			answerField(v, "Redeem the invite?", "Yes, redeem it")}
 	case daemon.OpLinkAccept:
-		r.Message = message(link("falar: accept link ", " for "),
+		r.Message = message(link("falar: accept link "),
 			"Get the fingerprint from the person you invited, such as on a call.",
 			"Choose No if they have none, or were told the invite was already used.")
 		r.Fields = []field{{Name: "fingerprint1", Title: "Fingerprint they read out", Description: "20 letters and digits; dashes do not matter"}, files, wake,
 			answerField(v, "Accept the link?", "Yes, accept it")}
 	case daemon.OpLinkScope:
-		filesNow, wakeNow := fact(v, daemon.FactFilesNow), fact(v, daemon.FactWakeNow)
-		if filesNow == "" || wakeNow == "" || v.Proposed.Files == nil || v.Proposed.Wake == nil {
+		files, wake, ok := v.ScopeLines()
+		if !ok {
 			return round{}, false
 		}
-		r.Message = message(link("falar: change link ", " of "),
-			"Files from the other side: "+change(filesNow == "yes", *v.Proposed.Files),
-			"Messages wake the session: "+change(wakeNow == "on", *v.Proposed.Wake))
+		r.Message = message(link("falar: change link "), files, wake)
 		r.Fields = []field{answerField(v, "Change the link?", "Yes, change it")}
 	case daemon.OpLinkRevoke:
-		n, err := strconv.Atoi(fact(v, daemon.FactUnread))
+		n, err := strconv.Atoi(v.Fact(daemon.FactUnread))
 		if err != nil {
 			return round{}, false
 		}
@@ -197,7 +198,7 @@ func askRound(v daemon.OpView) (round, bool) {
 		if n > 0 {
 			unread = daemon.Plural(n, "unread message", "unread messages") + " over this link will be deleted."
 		}
-		r.Message = message(link("falar: end link ", " of "), "The other side will see that it ended.", unread)
+		r.Message = message(link("falar: end link "), "The other side will see that it ended.", unread)
 		r.Fields = []field{answerField(v, "End the link?", "Yes, end it")}
 	case daemon.OpDeviceApprove, daemon.OpDeviceRevoke:
 		return askDevice(v, r)
@@ -225,25 +226,6 @@ func sessionLine(v daemon.OpView) string {
 		return full
 	}
 	return start + dirIn(dir, maxLine-len(start))
-}
-
-// fact is the value v gives for label, or "".
-func fact(v daemon.OpView, label string) string {
-	for _, f := range v.Facts {
-		if f.Label == label {
-			return f.Value
-		}
-	}
-	return ""
-}
-
-// change says what becomes of a switch that is now and will be next.
-func change(now, next bool) string {
-	word := map[bool]string{true: "on", false: "off"}
-	if now == next {
-		return word[now] + ", stays " + word[now]
-	}
-	return word[now] + ", will be " + word[next]
 }
 
 // outcomeRound is the form that shows the fingerprint after a redemption,
@@ -309,6 +291,9 @@ func confirmation(v daemon.OpView, a answer) (c daemon.OpConfirm, invalid string
 	return c, ""
 }
 
+// textReadOut tells the agent what is left for the user after a redemption.
+const textReadOut = "The user now reads the fingerprint out to the person who sent the invite, such as on a call. There is nothing to compare on this side."
+
 // outcome is what the agent learns of the operation v shows once it ran.
 func outcome(v daemon.OpView, c daemon.OpConfirm, res daemon.OpResult) (opOut, error) {
 	out := opOut{Status: opDone}
@@ -331,7 +316,7 @@ func outcome(v daemon.OpView, c daemon.OpConfirm, res daemon.OpResult) (opOut, e
 		out.Link, out.State = res.Link.Label, res.Link.State
 		switch v.Kind {
 		case daemon.OpLinkRedeem:
-			out.Text = fmt.Sprintf("If the user did not see the fingerprint, falar link show %q shows it in a terminal.", out.Link)
+			out.Text = textReadOut + fmt.Sprintf(" If the user did not see the fingerprint, falar link show %q shows it in a terminal.", out.Link)
 		case daemon.OpLinkScope:
 			out.FilesIn, out.Wake = &res.Link.FilesIn, &res.Link.Wake
 		}

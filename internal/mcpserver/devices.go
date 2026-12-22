@@ -43,9 +43,9 @@ func (t *tools) deviceChange(ctx context.Context, req *mcp.CallToolRequest, in d
 // askDevice completes r, the first form of a device operation, or returns
 // false when v lacks a fact the form states.
 func askDevice(v daemon.OpView, r round) (round, bool) {
-	id := fact(v, daemon.FactDeviceID)
+	id := v.Fact(daemon.FactDeviceID)
 	if v.Kind == daemon.OpDeviceApprove {
-		waiting, err := strconv.Atoi(fact(v, daemon.FactWaiting))
+		waiting, err := strconv.Atoi(v.Fact(daemon.FactWaiting))
 		if err != nil || id == "" {
 			return round{}, false
 		}
@@ -58,7 +58,7 @@ func askDevice(v daemon.OpView, r round) (round, bool) {
 		r.Fields = []field{answerField(v, "Start the approval?", "Yes, show me the code")}
 		return r, true
 	}
-	self := fact(v, daemon.FactThisDevice)
+	self := v.Fact(daemon.FactThisDevice)
 	if id == "" || self == "" || len(v.Chosen) == 0 {
 		return round{}, false
 	}

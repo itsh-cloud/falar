@@ -35,7 +35,7 @@ const (
 )
 
 func noReceipt(v daemon.OpView) bool {
-	return fact(v, daemon.FactReceipt) == daemon.NoReceipt
+	return v.Fact(daemon.FactReceipt) == daemon.NoReceipt
 }
 
 // askWithdraw completes r, the form of a withdrawal. It asks for an address

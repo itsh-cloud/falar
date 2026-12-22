@@ -67,6 +67,10 @@ func TestDialogLines(t *testing.T) {
 	held.HolderDir = "/srv/held"
 	deep := link(daemon.OpLinkInvite)
 	deep.SessionDir = "/home/anna/projects/clients/2026/december/shop-relaunch/live-dialogs/work"
+	deepRedeem := link(daemon.OpLinkRedeem)
+	deepRedeem.SessionDir = deep.SessionDir
+	long := link(daemon.OpLinkAccept)
+	long.HolderDir, long.Proposed.Link = deep.SessionDir, "Ben-from-the-warehouse-team-2026"
 	revoke := viewOf(t, daemon.OpDeviceRevoke)
 	for name, c := range map[string]struct {
 		v    view
@@ -76,9 +80,12 @@ func TestDialogLines(t *testing.T) {
 			"Whoever redeems it can message this session once you accept the link."},
 		"invite, a deep directory": {deep, "falar: create a link invite for this session\nSession: …/projects/clients/2026/december/shop-relaunch/live-dialogs/work\n" +
 			"Whoever redeems it can message this session once you accept the link."},
-		"redeem": {link(daemon.OpLinkRedeem), "falar: redeem a link invite for this session\nSession: /home/anna/projects/shop (claude-code)\n" +
+		"redeem": {link(daemon.OpLinkRedeem), "falar: redeem a link invite for /home/anna/projects/shop\nPaste only an invite a person you know gave you directly."},
+		"redeem, a deep directory": {deepRedeem, "falar: redeem a link invite for …/december/shop-relaunch/live-dialogs/work\n" +
 			"Paste only an invite a person you know gave you directly."},
-		"accept": {link(daemon.OpLinkAccept), "falar: accept link \"Ben\" for /home/anna/projects/shop\nGet the fingerprint from the person you invited, such as on a call.\n" +
+		"accept": {link(daemon.OpLinkAccept), "falar: accept link \"Ben\" of /home/anna/projects/shop\nGet the fingerprint from the person you invited, such as on a call.\n" +
+			"Choose No if they have none, or were told the invite was already used."},
+		"accept, a label of 32 columns": {long, "falar: accept link \"Ben-from-the-warehouse-team-2026\" of …/work\nGet the fingerprint from the person you invited, such as on a call.\n" +
 			"Choose No if they have none, or were told the invite was already used."},
 		"scope, wake off": {scope("yes", "on", true, false), "falar: change link \"Ben\" of /home/anna/projects/shop\nFiles from the other side: on, stays on\nMessages wake the session: on, will be off"},
 		"scope, wake on":  {scope("no", "off", false, true), "falar: change link \"Ben\" of /home/anna/projects/shop\nFiles from the other side: off, stays off\nMessages wake the session: off, will be on"},
@@ -105,8 +112,8 @@ func TestDialogLines(t *testing.T) {
 	}
 }
 
-// TestDialogsFit: every form of every kind fits the lines and columns the
-// client shows, whatever its values, and never cuts what the user compares.
+// TestDialogsFit: every form of every kind fits the lines, columns and rows
+// the client shows, whatever its values, and never cuts what the user compares.
 func TestDialogsFit(t *testing.T) {
 	wide := strings.Repeat("\u7d42", 21)
 	names := []string{"x", strings.Repeat("W", 64), wide, "e" + strings.Repeat("\u0301", 31), strings.Repeat("\u202e", 21), strings.Repeat("\U0001f1e9", 16), "a\nb\nc\nd", `\u{202e}` + strings.Repeat(`\u{`, 18)}
@@ -130,6 +137,16 @@ func TestDialogsFit(t *testing.T) {
 			}
 		}
 		fields, longest := formOf(t, p), 0
+		rows := len(lines)
+		for _, f := range fields.Properties {
+			rows++
+			if f.Description != "" {
+				rows++
+			}
+		}
+		if rows > 12 { // with 13 a window of 24 rows does not show the decision
+			t.Errorf("%s: %d rows", what, rows)
+		}
 		for name, f := range fields.Properties {
 			w := lipgloss.Width(f.Title)
 			if slices.Contains(fields.Required, name) {
@@ -202,7 +219,9 @@ func TestCuts(t *testing.T) {
 		{dirIn(`/home/a\u{a}bc`, 6), "…bc"},
 		{nameAndDir(40, "Ben", " of ", "/home/anna/projects/shop"), `"Ben" of /home/anna/projects/shop`},
 		{nameAndDir(40, strings.Repeat("n", 40), " of ", "/w"), `"` + strings.Repeat("n", 31) + `…" of /w`},
-		{nameAndDir(40, strings.Repeat("n", 40), " of ", "/home/anna/projects/shop"), `"` + strings.Repeat("n", 21) + `…" of …/shop`},
+		{nameAndDir(46, strings.Repeat("n", 32), " of ", "/home/anna/projects/shop"), `"` + strings.Repeat("n", 32) + `" of …/shop`},
+		{nameAndDir(46, strings.Repeat("n", 33), " of ", "/home/anna/projects/shop"), `"` + strings.Repeat("n", 31) + `…" of …/shop`},
+		{nameAndDir(46, strings.Repeat("n", 64), " of ", "/home/anna/relaunch-spring"), `"` + strings.Repeat("n", 31) + `…" of …-spring`},
 	} {
 		if c.got != c.want {
 			t.Errorf("got %q, want %q", c.got, c.want)

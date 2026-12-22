@@ -310,7 +310,7 @@ func TestRoundParamsEscaped(t *testing.T) {
 					t.Errorf("%s: raw characters in %q", r.Key, s)
 				}
 			}
-			if !strings.Contains(p.Message, `\u{a}`) {
+			if !strings.Contains(p.Message, `\u{202e}`) {
 				t.Errorf("%s: the message lacks the escaped values: %q", r.Key, p.Message)
 			}
 		}
@@ -456,12 +456,14 @@ func TestAnswerField(t *testing.T) {
 	}
 }
 
+const readItOut = "The user now reads the fingerprint out to the person who sent the invite, such as on a call. There is nothing to compare on this side."
+
 func TestRedeemDialog(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		h := newDialogHarness(t, version, daemon.OpLinkRedeem).answer(
 			accept(map[string]any{"invite1": testInvite, "wake1": true, "answer1": "yes"}), accept(map[string]any{"noted2": true}))
 		out, res := h.change()
-		if want := (opOut{Status: "done", Link: "to beta", State: "redeemed"}); res.IsError || out != want {
+		if want := (opOut{Status: "done", Link: "to beta", State: "redeemed", Text: readItOut}); res.IsError || out != want {
 			t.Fatalf("out %+v", out)
 		}
 		if !slices.Equal(h.admin.confirms, []daemon.OpConfirm{{Digest: testDigest, Dialog: true, Label: "to beta", Invite: testInvite, Wake: true}}) {
@@ -768,7 +770,7 @@ func TestMistypedAnswerLeavesItWaiting(t *testing.T) {
 }
 
 func TestOutcomeFormNotShown(t *testing.T) {
-	const want = `If the user did not see the fingerprint, falar link show "to beta" shows it in a terminal.`
+	const want = readItOut + ` If the user did not see the fingerprint, falar link show "to beta" shows it in a terminal.`
 	h := newDialogHarness(t, oldRound, daemon.OpLinkRedeem).answer(yes(daemon.OpLinkRedeem))
 	h.answers = append(h.answers, func() (*mcp.ElicitResult, error) { return nil, errors.New("closed") })
 	if out, res := h.change(); res.IsError || out.Status != opDone || out.Text != want {
