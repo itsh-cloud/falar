@@ -653,7 +653,7 @@ func TestDialogPeer(t *testing.T) {
 		exes[opPeer.PID], exes[os.Getpid()] = c.exe, c.own
 		op := mustPrepare(t, n, id, OpLinkInvite, OpParams{Label: "l-" + randomHex(4)})
 		o, _ := storedOp(t, n, op.ID)
-		if got := n.d.checkOpPeer(o, opPeer, n.d.dialogMCP) == nil; got != c.ok {
+		if got := n.d.checkOpPeer(o.SessionID, opPeer, n.d.dialogMCP) == nil; got != c.ok {
 			t.Errorf("%s: let in %v, want %v", c.what, got, c.ok)
 		}
 		_, err := n.d.confirmOp(bg, opPeer, op.ID, OpConfirm{Digest: o.Digest, Dialog: true})
@@ -894,7 +894,7 @@ func TestDialogPeerReads(t *testing.T) {
 			}
 			return table(pid)
 		}
-		if got := n.d.checkOpPeer(o, opPeer, n.d.dialogMCP) == nil; got != c.ok {
+		if got := n.d.checkOpPeer(o.SessionID, opPeer, n.d.dialogMCP) == nil; got != c.ok {
 			t.Errorf("%s: let in %v, want %v", c.what, got, c.ok)
 		}
 		if _, pending := storedOp(t, n, op.ID); !pending {

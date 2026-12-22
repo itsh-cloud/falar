@@ -748,7 +748,7 @@ func (sv *server) fromOwnMCP(r *http.Request) bool {
 		return false
 	}
 	o, err := d.findOp(r.PathValue("id"))
-	return err == nil && d.checkOpPeer(o, peer, d.dialogMCP) == nil
+	return err == nil && d.checkOpPeer(o.SessionID, peer, d.dialogMCP) == nil
 }
 
 func (sv *server) handler(admin bool) http.Handler {

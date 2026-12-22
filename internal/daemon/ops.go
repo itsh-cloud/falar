@@ -361,15 +361,14 @@ func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
 	}
 	prepared := 0
 	for _, e := range events {
+		if e.Event == store.OpPrepared {
+			prepared++
+		}
 		switch {
-		case e.Event != store.OpDeclined:
-			if e.Event == store.OpPrepared {
-				prepared++
-			}
-			if err := hourlyOps[kind]; err != nil && e.Kind == kind {
-				return err
-			}
-		case e.Kind == kind && now.Sub(e.At) < opCooldown:
+		case e.Kind != kind:
+		case e.Event != store.OpDeclined && hourlyOps[kind] != nil:
+			return hourlyOps[kind]
+		case e.Event == store.OpDeclined && now.Sub(e.At) < opCooldown:
 			return userErr(http.StatusTooManyRequests, "the user declined a %s from this session less than 15 minutes ago", opNouns[kind])
 		}
 	}
@@ -475,9 +474,9 @@ func (d *daemon) pendingOp(ref string) (store.Op, error) {
 }
 
 // checkOpPeer refuses a caller that is not, by the rule is, the falar mcp
-// of the session that prepared o.
-func (d *daemon) checkOpPeer(o store.Op, peer Cred, is func(store.Session, int) bool) error {
-	s, err := d.liveSession(o.SessionID)
+// of session, which prepared an operation.
+func (d *daemon) checkOpPeer(session string, peer Cred, is func(store.Session, int) bool) error {
+	s, err := d.liveSession(session)
 	if errors.Is(err, errUnknownSession) || err == nil && !is(s, peer.PID) {
 		return errNotSessionMCP
 	}
@@ -498,7 +497,7 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 		return OpResult{}, err
 	}
 	if r.Dialog {
-		if err := d.checkOpPeer(o, peer, d.dialogMCP); err != nil {
+		if err := d.checkOpPeer(o.SessionID, peer, d.dialogMCP); err != nil {
 			return OpResult{}, err
 		}
 	} else if own, _ := ctx.Value(ownMCPKey{}).(bool); own {
@@ -550,7 +549,7 @@ func (d *daemon) opRan(o store.Op) {
 // opWaits answers the falar mcp of a session whether its operation id still
 // waits for the user. One of another session does not wait for this one.
 func (d *daemon) opWaits(ctx context.Context, peer Cred, id string, r OpWaitingReq) (OpWaiting, error) {
-	if err := d.checkOpPeer(store.Op{SessionID: r.Session}, peer, d.ownMCP); err != nil {
+	if err := d.checkOpPeer(r.Session, peer, d.ownMCP); err != nil {
 		return OpWaiting{}, err
 	}
 	o, err := d.pendingOp(id)
@@ -626,7 +625,7 @@ func (d *daemon) declineOp(ctx context.Context, peer Cred, id string, r OpDeclin
 	if err != nil {
 		return struct{}{}, err
 	}
-	if err := d.checkOpPeer(o, peer, d.ownMCP); err != nil {
+	if err := d.checkOpPeer(o.SessionID, peer, d.ownMCP); err != nil {
 		return struct{}{}, err
 	}
 	if r.Cancel && !r.Stop && OpWaitsAfterCancel(o.Kind) {
