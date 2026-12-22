@@ -355,4 +355,41 @@ ALTER TABLE sessions ADD COLUMN mcp_pid INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN mcp_start INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN user_ended INTEGER NOT NULL DEFAULT 0;
 `,
+	// Operations an agent prepared for the user to confirm. op_codes
+	// outlives them, so a code seen earlier never names a newer operation.
+	// Times are unix seconds.
+	`
+CREATE TABLE ops (
+	id         TEXT PRIMARY KEY,
+	code       TEXT NOT NULL UNIQUE,
+	kind       TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	params     BLOB NOT NULL,
+	digest     TEXT NOT NULL,
+	step       INTEGER NOT NULL DEFAULT 0,
+	pairing    TEXT NOT NULL DEFAULT '',
+	joiner     TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX ops_session ON ops (session_id);
+
+CREATE TABLE op_codes (
+	code      TEXT PRIMARY KEY,
+	issued_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE op_events (
+	session_id TEXT NOT NULL,
+	kind       TEXT NOT NULL,
+	event      TEXT NOT NULL CHECK (event IN ('prepare', 'decline')),
+	at         INTEGER NOT NULL
+) STRICT;
+CREATE INDEX op_events_session ON op_events (session_id, at);
+
+CREATE TABLE op_stops (
+	session_id TEXT PRIMARY KEY,
+	at         INTEGER NOT NULL
+) STRICT;
+`,
 }
