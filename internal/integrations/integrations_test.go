@@ -117,3 +117,19 @@ func TestQuote(t *testing.T) {
 		}
 	}
 }
+
+// A hook of falar's own would keep its dialogs from ever being used, or
+// read them.
+func TestPluginTreesHaveNoElicitationHooks(t *testing.T) {
+	for _, h := range []Harness{ClaudeCode, Codex} {
+		tree, err := Render(h, goldenFalar, goldenEnv, "1.2.3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for path, b := range tree {
+			if strings.Contains(strings.ToLower(string(b)), "elicitation") {
+				t.Errorf("%s: %s names an elicitation hook", h, path)
+			}
+		}
+	}
+}

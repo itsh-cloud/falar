@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"falar.dev/falar/internal/paths"
 )
 
 // readTools are the tools of falar's Claude Code plugin that setup offers
@@ -39,25 +41,100 @@ func claudeSettingsPath(getenv func(string) string) string {
 	return filepath.Join(dir, "settings.json")
 }
 
-// offerAllowRules asks on the terminal to add the allow rules for the
-// read tools permissions.allow lacks, unless the settings already allow
-// all of falar's tools or restrict any.
-func offerAllowRules(ctx context.Context, o setupOpts) {
+// ruleOffer is a set of permission rules setup offers for one list of the
+// settings. missing names those the settings lack, none when the user does
+// not need or want them.
+type ruleOffer struct {
+	list     string
+	rules    []string
+	missing  func(*settings) ([]string, error)
+	question func(missing []string) string
+	note     func(missing []string) string
+	noTerm   string
+	added    string
+	removed  string
+	left     string // when the rules could not be taken out
+}
+
+func allowOffer(path string) ruleOffer {
+	rules := make([]string, len(readTools))
+	for i, tool := range readTools {
+		rules[i] = toolRule(tool)
+	}
+	return ruleOffer{list: "allow", rules: rules, missing: (*settings).missingTools,
+		question: func(missing []string) string {
+			tools := make([]string, len(missing))
+			for i, rule := range missing {
+				tools[i] = strings.TrimPrefix(rule, toolRule(""))
+			}
+			return fmt.Sprintf("Claude Code's auto mode can block falar's read tools. Add allow rules for %s to %s? Sending stays under Claude Code's review.", andList(tools), path)
+		},
+		note: func(missing []string) string {
+			return fmt.Sprintf("Claude Code: in auto mode Claude Code may block falar's read tools; to allow them, add %s to permissions.allow in %s.", quotedRules(missing), path)
+		},
+		noTerm:  fmt.Sprintf("Claude Code: run falar setup in a terminal to add allow rules for falar's read tools to %s.", path),
+		added:   fmt.Sprintf("Claude Code: added allow rules for falar's read tools to %s.", path),
+		removed: fmt.Sprintf("Claude Code: removed the allow rules for falar's read tools from %s.", path),
+		left:    fmt.Sprintf("Claude Code: to remove the allow rules for falar's read tools, take %s out of permissions.allow in %s.", quotedRules(rules), path)}
+}
+
+// denyRules are the rules that keep Claude Code's file tools from what
+// falar keeps for its user: the keys, the store with its fingerprints, the
+// relay login and the sockets. Received files stay readable, since agents
+// open them by their paths. A path with a character that means something in
+// a rule gets none.
+func denyRules(d paths.Dirs) []string {
+	data, runtime := filepath.Clean(d.Data), filepath.Clean(d.Runtime)
+	if !filepath.IsAbs(data) || !filepath.IsAbs(runtime) || strings.ContainsAny(data+runtime, "*?[]!\\()") {
+		return nil
+	}
+	rules := []string{data + "/keys/**", data + "/state.db*", data + "/credentials.json", runtime + "/**"}
+	for i, path := range rules {
+		rules[i] = "Read(/" + path + ")" // an absolute path starts with two slashes
+	}
+	return rules
+}
+
+func denyOffer(path string, rules []string) ruleOffer {
+	const what = "falar's keys, login, message store and sockets"
+	return ruleOffer{list: "deny", rules: rules,
+		missing: func(s *settings) ([]string, error) { return s.lacks("deny", rules) },
+		question: func(missing []string) string {
+			return fmt.Sprintf("Add deny rules to %s that keep Claude Code's file tools from %s? They are %s. Received files stay readable.", path, what, quotedRules(missing))
+		},
+		note: func(missing []string) string {
+			return fmt.Sprintf("Claude Code: to keep its file tools from %s, add %s to permissions.deny in %s.", what, quotedRules(missing), path)
+		},
+		noTerm:  fmt.Sprintf("Claude Code: run falar setup in a terminal to add deny rules for %s to %s.", what, path),
+		added:   fmt.Sprintf("Claude Code: added deny rules for %s to %s.", what, path),
+		removed: fmt.Sprintf("Claude Code: removed the deny rules for %s from %s.", what, path),
+		left:    fmt.Sprintf("Claude Code: to remove the deny rules for %s, take %s out of permissions.deny in %s.", what, quotedRules(rules), path)}
+}
+
+// ruleOffers are the offers setup makes, in order.
+func ruleOffers(o setupOpts) []ruleOffer {
 	if o.Settings == "" {
-		return
+		return nil
 	}
 	path := escape(o.Settings)
-	note := func(tools []string) {
-		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: in auto mode Claude Code may block falar's read tools; to allow them, add %s to permissions.allow in %s.", quotedRules(tools), path)))
+	offers := []ruleOffer{allowOffer(path)}
+	if len(o.Deny) > 0 {
+		offers = append(offers, denyOffer(path, o.Deny))
 	}
+	return offers
+}
+
+// offerRules asks on the terminal to add the rules of r the settings lack.
+func offerRules(ctx context.Context, o setupOpts, r ruleOffer) {
+	note := func(missing []string) { o.printf("%s\n", o.Styles.warn(r.note(missing))) }
 	f, err := loadSettings(o.Settings)
 	if err != nil {
-		note(readTools)
+		note(r.rules)
 		return
 	}
-	missing, err := f.s.missingTools()
+	missing, err := r.missing(f.s)
 	if err != nil {
-		note(readTools)
+		note(r.rules)
 		return
 	}
 	if len(missing) == 0 {
@@ -65,12 +142,11 @@ func offerAllowRules(ctx context.Context, o setupOpts) {
 	}
 	t, err := o.Terminal()
 	if err != nil {
-		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: run falar setup in a terminal to add allow rules for falar's read tools to %s.", path)))
+		o.printf("%s\n", o.Styles.warn(r.noTerm))
 		return
 	}
 	defer func() { _ = t.Close() }()
-	question := fmt.Sprintf("Claude Code's auto mode can block falar's read tools. Add allow rules for %s to %s? Sending stays under Claude Code's review.", andList(missing), path)
-	if ok, err := confirmOn(ctx, t, question); err != nil || !ok {
+	if ok, err := confirmOn(ctx, t, r.question(missing)); err != nil || !ok {
 		note(missing)
 		return
 	}
@@ -81,46 +157,43 @@ func offerAllowRules(ctx context.Context, o setupOpts) {
 		note(missing)
 		return
 	}
-	now, err := f.s.missingTools()
+	now, err := r.missing(f.s)
 	if err != nil {
 		note(missing)
 		return
 	}
-	add := slices.DeleteFunc(missing, func(tool string) bool { return !slices.Contains(now, tool) })
+	add := slices.DeleteFunc(missing, func(rule string) bool { return !slices.Contains(now, rule) })
 	if len(add) == 0 {
 		return
 	}
-	err = f.edit(func(allow []json.RawMessage) []json.RawMessage {
-		for _, tool := range add {
-			allow = append(allow, jsonString(toolRule(tool)))
+	err = f.edit(r.list, func(l []json.RawMessage) []json.RawMessage {
+		for _, rule := range add {
+			l = append(l, jsonString(rule))
 		}
-		return allow
+		return l
 	})
 	if err != nil {
 		note(add)
 		return
 	}
-	o.printf("%s\n", o.Styles.ok(fmt.Sprintf("Claude Code: added allow rules for falar's read tools to %s.", path)))
+	o.printf("%s\n", o.Styles.ok(r.added))
 }
 
-// removeAllowRules takes exactly the read tools' allow rules out of the
-// settings again. A file Claude Code cannot read either is left as it is.
-func removeAllowRules(o setupOpts) {
-	if o.Settings == "" {
-		return
-	}
+// removeRules takes exactly the rules of r out of the settings again. A
+// file Claude Code cannot read either is left as it is.
+func removeRules(o setupOpts, r ruleOffer) {
 	f, err := loadSettings(o.Settings)
 	if err != nil {
 		return
 	}
 	found := false
-	err = f.edit(func(allow []json.RawMessage) []json.RawMessage {
+	err = f.edit(r.list, func(l []json.RawMessage) []json.RawMessage {
 		kept := []json.RawMessage{}
-		for _, r := range allow {
-			if slices.ContainsFunc(readTools, func(tool string) bool { return rawString(r) == toolRule(tool) }) {
+		for _, rule := range l {
+			if slices.Contains(r.rules, rawString(rule)) {
 				found = true
 			} else {
-				kept = append(kept, r)
+				kept = append(kept, rule)
 			}
 		}
 		if !found {
@@ -130,17 +203,17 @@ func removeAllowRules(o setupOpts) {
 	})
 	switch {
 	case err != nil:
-		o.printf("%s\n", o.Styles.warn(fmt.Sprintf("Claude Code: to remove the allow rules for falar's read tools, take %s out of permissions.allow in %s.", quotedRules(readTools), escape(o.Settings))))
+		o.printf("%s\n", o.Styles.warn(r.left))
 	case found:
-		o.printf("%s\n", o.Styles.ok(fmt.Sprintf("Claude Code: removed the allow rules for falar's read tools from %s.", escape(o.Settings))))
+		o.printf("%s\n", o.Styles.ok(r.removed))
 	}
 }
 
-// quotedRules lists the rules of tools, quoted.
-func quotedRules(tools []string) string {
-	q := make([]string, len(tools))
-	for i, tool := range tools {
-		q[i] = `"` + toolRule(tool) + `"`
+// quotedRules lists rules, quoted.
+func quotedRules(rules []string) string {
+	q := make([]string, len(rules))
+	for i, rule := range rules {
+		q[i] = quote(rule)
 	}
 	return strings.Join(q, ", ")
 }
@@ -187,18 +260,18 @@ func loadSettings(path string) (*settingsFile, error) {
 	return &settingsFile{path: target, mode: fi.Mode().Perm(), s: s}, nil
 }
 
-// edit replaces permissions.allow with change's result and writes the
-// file, unless change returns nil.
-func (f *settingsFile) edit(change func([]json.RawMessage) []json.RawMessage) error {
-	allow, err := f.s.list("allow")
+// edit replaces the permission list name with change's result and writes
+// the file, unless change returns nil.
+func (f *settingsFile) edit(name string, change func([]json.RawMessage) []json.RawMessage) error {
+	l, err := f.s.list(name)
 	if err != nil {
 		return err
 	}
-	allow = change(allow)
-	if allow == nil {
+	l = change(l)
+	if l == nil {
 		return nil
 	}
-	f.s.setList("allow", allow)
+	f.s.setList(name, l)
 	b, err := f.s.bytes()
 	if err != nil {
 		return err
@@ -282,11 +355,10 @@ func (s *settings) list(name string) ([]json.RawMessage, error) {
 	return l, nil
 }
 
-// missingTools returns the read tools whose allow rule permissions.allow
+// missingTools returns the allow rules of the read tools permissions.allow
 // lacks: none when it allows all of falar's tools, or when deny or ask
 // holds any rule for them, which is the user restricting falar.
 func (s *settings) missingTools() ([]string, error) {
-	var rules []string
 	for _, name := range []string{"allow", "deny", "ask"} {
 		l, err := s.list(name)
 		if err != nil {
@@ -294,23 +366,24 @@ func (s *settings) missingTools() ([]string, error) {
 		}
 		for _, r := range l {
 			rule := rawString(r)
-			switch {
-			case name == "allow" && (rule == serverRule+"__*" || rule == serverRule):
-				return nil, nil
-			case name == "allow":
-				rules = append(rules, rule)
-			case rule == serverRule || strings.HasPrefix(rule, serverRule+"__"):
+			all := rule == serverRule || name == "allow" && rule == serverRule+"__*"
+			if all || name != "allow" && strings.HasPrefix(rule, serverRule+"__") {
 				return nil, nil
 			}
 		}
 	}
-	var missing []string
-	for _, tool := range readTools {
-		if !slices.Contains(rules, toolRule(tool)) {
-			missing = append(missing, tool)
-		}
+	return s.lacks("allow", allowOffer("").rules)
+}
+
+// lacks returns those of rules that the permission list name lacks.
+func (s *settings) lacks(name string, rules []string) ([]string, error) {
+	l, err := s.list(name)
+	if err != nil {
+		return nil, err
 	}
-	return missing, nil
+	return slices.DeleteFunc(slices.Clone(rules), func(rule string) bool {
+		return slices.ContainsFunc(l, func(r json.RawMessage) bool { return rawString(r) == rule })
+	}), nil
 }
 
 // setList sets the permission list name, adding it and the permissions
