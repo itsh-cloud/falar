@@ -79,13 +79,14 @@ func testResult(kind string) daemon.OpResult {
 
 // fakeAdmin answers the admin socket's part for the operation testOp.
 type fakeAdmin struct {
-	mu         sync.Mutex
-	view       daemon.OpView
-	viewErr    error
-	result     daemon.OpResult
-	confirmErr error
-	views      int
-	confirms   []daemon.OpConfirm
+	mu                  sync.Mutex
+	view                daemon.OpView
+	viewErr             error
+	result              daemon.OpResult
+	confirmErr          error
+	views               int
+	confirms            []daemon.OpConfirm
+	viewErrAfterConfirm error
 }
 
 func (a *fakeAdmin) OpView(_ context.Context, ref string) (daemon.OpView, error) {
@@ -105,6 +106,9 @@ func (a *fakeAdmin) ConfirmOp(_ context.Context, id string, r daemon.OpConfirm) 
 		return daemon.OpResult{}, fmt.Errorf("confirmation of %q", id)
 	}
 	a.confirms = append(a.confirms, r)
+	if a.viewErrAfterConfirm != nil {
+		a.viewErr = a.viewErrAfterConfirm
+	}
 	return a.result, a.confirmErr
 }
 
@@ -628,6 +632,9 @@ func TestAnswerTheDaemonDoesNotTake(t *testing.T) {
 			for kind := range linkKinds {
 				h := newDialogHarness(t, version, kind).answer(yes(kind))
 				h.admin.confirmErr = err
+				if name != "still waiting" {
+					h.admin.viewErrAfterConfirm = err
+				}
 				if out, res := h.change(); res.IsError || out != pendingWithCode || len(h.admin.confirms) != 1 {
 					t.Errorf("%s, %s: %+v %+v", kind, name, out, res.Content)
 				}
@@ -635,7 +642,7 @@ func TestAnswerTheDaemonDoesNotTake(t *testing.T) {
 		}
 		h := newDialogHarness(t, version, daemon.OpLinkRevoke)
 		h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
-			h.admin.confirmErr, h.admin.viewErr = gone, gone
+			h.admin.confirmErr, h.admin.viewErrAfterConfirm = gone, gone
 			return yes(daemon.OpLinkRevoke), nil
 		})
 		if _, res := h.change(); !res.IsError || toolText(res) != gone.Text {
@@ -770,7 +777,7 @@ func TestNoSecretInAnyResult(t *testing.T) {
 				"form not shown": func(h *dialogHarness) { h.surface.HooksFound = true },
 				"gone": func(h *dialogHarness) {
 					h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
-						h.admin.confirmErr, h.admin.viewErr = refusal, refusal
+						h.admin.confirmErr, h.admin.viewErrAfterConfirm = refusal, refusal
 						return yes(kind), nil
 					})
 				},
