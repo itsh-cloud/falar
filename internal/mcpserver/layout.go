@@ -35,9 +35,10 @@ func nameAndDir(left int, name, between, dir string) string {
 	return n + between + dirIn(dir, left-lipgloss.Width(n))
 }
 
-// quotedIn quotes name in at most width columns, cut at its end.
+// quotedIn quotes name in at most width columns, cut at its end. A mark at
+// its start can widen the quote before it, so both are measured together.
 func quotedIn(name string, width int) string {
-	return `"` + cutEnd(textsafe.Escape(name), width-2) + `"`
+	return cutEnd(`"`+textsafe.Escape(name), width-1) + `"`
 }
 
 // dirIn is the escaped directory dir in at most width columns, cut from the

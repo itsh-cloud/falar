@@ -116,7 +116,7 @@ func TestDialogLines(t *testing.T) {
 // the client shows, whatever its values, and never cuts what the user compares.
 func TestDialogsFit(t *testing.T) {
 	wide := strings.Repeat("\u7d42", 21)
-	names := []string{"x", strings.Repeat("W", 64), wide, "e" + strings.Repeat("\u0301", 31), strings.Repeat("\u202e", 21), strings.Repeat("\U0001f1e9", 16), "a\nb\nc\nd", `\u{202e}` + strings.Repeat(`\u{`, 18)}
+	names := []string{"x", strings.Repeat("W", 64), "\ufe0f" + strings.Repeat("W", 61), wide, "e" + strings.Repeat("\u0301", 31), strings.Repeat("\u202e", 21), strings.Repeat("\U0001f1e9", 16), "a\nb\nc\nd", `\u{202e}` + strings.Repeat(`\u{`, 18)}
 	dirs := []string{"/", "/w", "/" + strings.Repeat("d", 255), "/" + strings.Repeat("abcdefg/", 200), "/" + strings.Repeat(wide+"/", 9) + wide, "/w/" + strings.Repeat("\u2028\n", 60), "/w/" + strings.Repeat("\u0301", 90)}
 	counts := []string{"0", "1", "2", "9999"}
 	longID := devicekey.ID{0xff, 0xff, 0xff}.String()
