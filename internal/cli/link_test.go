@@ -96,7 +96,7 @@ func TestLinkNeedsTerminal(t *testing.T) {
 		h := linkHarness(t)
 		h.noTerm = true
 		code, out := h.run(nil, append([]string{"link"}, args...)...)
-		if code != 1 || !strings.Contains(out, errNoTerminal.Error()) {
+		if code != 1 || !strings.Contains(out, daemon.TextRefused) {
 			t.Fatalf("%v: exit %d:\n%s", args, code, out)
 		}
 		if h.daemon.calls != 0 || h.admin.terminalChecks != 0 || len(h.admin.linkReqs) != 0 {

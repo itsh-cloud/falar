@@ -6,15 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
 )
 
 // errNoTerminal refuses a command that needs the controlling terminal: an
 // agent without one cannot start it.
 var errNoTerminal = errors.New("this command asks for confirmation and secrets on the controlling terminal; run it in a terminal")
+
+// errUserOnly answers a confirmation only the user may give without a
+// terminal. It is the daemon's refusal: naming the missing terminal would
+// tell an agent to get one.
+var errUserOnly = errors.New(daemon.TextRefused)
 
 // terminal is the controlling terminal. Recovery strings and the
 // confirmations of rejoin and recovery go only through it, never through
@@ -129,7 +138,7 @@ func (c *CLI) terminal() (terminal, error) {
 func (c *CLI) userTerminal(ctx context.Context) (terminal, error) {
 	term, err := c.terminal()
 	if err != nil {
-		return nil, err
+		return nil, errUserOnly
 	}
 	if err := c.checkTerminal(ctx); err != nil {
 		_ = term.Close()
@@ -146,6 +155,13 @@ func (c *CLI) checkTerminal(ctx context.Context) error {
 		return err
 	}
 	return a.TerminalCheck(ctx)
+}
+
+// refusedCaller reports whether err is the daemon's refusal, as opposed to
+// no answer from it.
+func refusedCaller(err error) bool {
+	var de *daemonclient.Error
+	return errors.As(err, &de) && de.Status == http.StatusForbidden
 }
 
 // confirmOn asks question on t and reports whether the answer is y.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/keystore"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
@@ -760,4 +762,20 @@ func TestRejoinRecoverChangesNothingFirst(t *testing.T) {
 			t.Fatal("alpha is not kept")
 		}
 	})
+}
+
+func TestRejoinRefusedBelowAgent(t *testing.T) {
+	r, first := seeded(t)
+	h := newHarness(t, r)
+	joined(t, r, h, first)
+	id, shutdowns := deviceID(t, h), h.shutdowns
+	h.admin.terminalErr = &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}
+	h.term.answer("n")
+	code, out := h.run(nil, "login", "--rejoin")
+	if code != 1 || !strings.Contains(out, daemon.TextRefused) {
+		t.Fatalf("rejoin below an agent: %d\n%s", code, out)
+	}
+	if len(rejoinDirs(t, h)) != 0 || deviceID(t, h) != id || h.shutdowns != shutdowns {
+		t.Fatal("a refused rejoin changed something")
+	}
 }

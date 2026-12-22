@@ -109,7 +109,7 @@ func TestSessionsEnd(t *testing.T) {
 	}
 	h = newH()
 	h.noTerm = true
-	if code, out := h.run(nil, "sessions", "end", "laptop/api"); code != 1 || !strings.Contains(out, errNoTerminal.Error()) || h.daemon.calls != 0 {
+	if code, out := h.run(nil, "sessions", "end", "laptop/api"); code != 1 || !strings.Contains(out, daemon.TextRefused) || h.daemon.calls != 0 {
 		t.Fatalf("no terminal: exit %d:\n%s", code, out)
 	}
 	h = newH()
