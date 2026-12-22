@@ -54,6 +54,7 @@ var (
 	errJoinerIDReserved  = userErr(http.StatusConflict, "the new device's ID is already in the device list; run falar login on the new device again. "+
 		"It continues under a new ID and revokes the old one once it has joined")
 	errMachineLimit = userErr(http.StatusForbidden, "the account is at its machine limit; revoke a device first")
+	errNotApproved  = userErr(http.StatusNotFound, "approve this pairing first")
 )
 
 // errAddLanded ends the build of an add link whose earlier upload in the
@@ -359,7 +360,7 @@ func (d *daemon) confirm(ctx context.Context, id string) (Approved, error) {
 	a := d.approvals[id]
 	d.mu.Unlock()
 	if a == nil {
-		return Approved{}, userErr(http.StatusNotFound, "approve this pairing first")
+		return Approved{}, errNotApproved
 	}
 	if d.chain.Stops().Any() {
 		return Approved{}, errStopped
@@ -547,6 +548,11 @@ func (d *daemon) abortPairing(ctx context.Context, id string) error {
 	}
 	d.approveMu.Lock()
 	defer d.approveMu.Unlock()
+	return d.abortLocked(ctx, id)
+}
+
+// abortLocked is abortPairing for a caller that holds approveMu.
+func (d *daemon) abortLocked(ctx context.Context, id string) error {
 	d.addFailure()
 	d.dropApproval(id)
 	return d.relay.Abort(ctx, id)

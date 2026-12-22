@@ -139,11 +139,10 @@ var opNouns = map[string]string{
 }
 
 // hourlyOps are the kinds a session may prepare once an hour, with the
-// refusal of another. The device approval's text gives no reason, so an
-// agent cannot learn from it whether a device waits.
-var hourlyOps = map[string]string{
-	OpDeviceApprove: "no device approval can be prepared now; ask your user to approve the device in a terminal",
-	OpWithdraw:      "a withdrawal was prepared from this session in the last hour",
+// refusal of another.
+var hourlyOps = map[string]error{
+	OpDeviceApprove: errNoApproval,
+	OpWithdraw:      userErr(http.StatusTooManyRequests, "a withdrawal was prepared from this session in the last hour"),
 }
 
 var (
@@ -151,6 +150,7 @@ var (
 	errNoOp          = userErr(http.StatusNotFound, "no such operation; it may have expired, or was confirmed or declined already")
 	errOpChanged     = userErr(http.StatusConflict, "the facts of this operation changed since it was prepared; prepare it again")
 	errOpNotShown    = userErr(http.StatusConflict, "the facts shown are not this operation's; nothing was changed")
+	errOpsStopped    = userErr(http.StatusForbidden, "the user turned off preparing operations for this session")
 	errOpLabel       = userErr(http.StatusBadRequest, `a proposed label has 1 to %d letters, digits, spaces, ".", "_" or "-"`, maxProposedLabel)
 )
 
@@ -264,7 +264,7 @@ func (d *daemon) heldLink(session, label string) (store.Link, error) {
 // prepareOp stores an operation for the user to confirm. It checks what
 // the handler of its kind will check, so an agent learns early what cannot
 // work, and changes nothing else.
-func (d *daemon) prepareOp(_ context.Context, peer Cred, r OpPrepare) (OpPrepared, error) {
+func (d *daemon) prepareOp(ctx context.Context, peer Cred, r OpPrepare) (OpPrepared, error) {
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
 	s, err := d.liveSession(r.Session)
@@ -275,23 +275,11 @@ func (d *daemon) prepareOp(_ context.Context, peer Cred, r OpPrepare) (OpPrepare
 		return OpPrepared{}, errNotSessionMCP
 	}
 	now := d.nowSecond()
-	if err := d.checkOpBudget(s.ID, r.Kind, now); err != nil {
-		return OpPrepared{}, err
-	}
-	params, err := d.checkOp(s, r.Kind, r.Params, now)
+	o, err := d.newOp(ctx, s, r, now)
 	if err != nil {
-		return OpPrepared{}, err
-	}
-	id, err := newSessionID()
-	if err != nil {
-		return OpPrepared{}, err
-	}
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return OpPrepared{}, err
-	}
-	o := store.Op{ID: id, Kind: r.Kind, SessionID: s.ID, Params: raw, CreatedAt: now, ExpiresAt: now.Add(opLife)}
-	if o.Digest, err = d.opDigest(o); err != nil {
+		if r.Kind == OpDeviceApprove && !errors.Is(err, errOpsStopped) {
+			err = d.refuseApproval(s.ID, now, err)
+		}
 		return OpPrepared{}, err
 	}
 	// Counted first: a prepare that fails to store may count, one that is
@@ -310,6 +298,33 @@ func (d *daemon) prepareOp(_ context.Context, peer Cred, r OpPrepare) (OpPrepare
 	return OpPrepared{ID: o.ID, Code: o.Code, ExpiresAt: o.ExpiresAt, PermissionMode: s.PermissionMode}, nil
 }
 
+// newOp checks the operation r asks for and returns it without a code.
+func (d *daemon) newOp(ctx context.Context, s store.Session, r OpPrepare, now time.Time) (store.Op, error) {
+	if err := d.checkOpBudget(s.ID, r.Kind, now); err != nil {
+		return store.Op{}, err
+	}
+	id, err := newSessionID()
+	if err != nil {
+		return store.Op{}, err
+	}
+	o := store.Op{ID: id, Kind: r.Kind, SessionID: s.ID, CreatedAt: now, ExpiresAt: now.Add(opLife)}
+	var params OpParams
+	if r.Kind == OpDeviceApprove {
+		p, err := d.pickPairing(ctx, r.Params.Device)
+		if err != nil {
+			return store.Op{}, err
+		}
+		o.Pairing, o.Joiner = p.ID, p.JoinerDevice.String()
+	} else if params, err = d.checkOp(s, r.Kind, r.Params, now); err != nil {
+		return store.Op{}, err
+	}
+	if o.Params, err = json.Marshal(params); err != nil {
+		return store.Op{}, err
+	}
+	o.Digest, err = d.opDigest(ctx, o)
+	return o, err
+}
+
 // checkOpBudget refuses a prepare the user stopped, or that would have
 // session ask too often or leave too much waiting.
 func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
@@ -318,7 +333,7 @@ func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
 		return err
 	}
 	if stopped {
-		return userErr(http.StatusForbidden, "the user turned off preparing operations for this session")
+		return errOpsStopped
 	}
 	events, err := d.store.OpEvents(session, now.Add(-opBudgetSpan))
 	if err != nil {
@@ -329,8 +344,8 @@ func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
 		switch {
 		case e.Event == store.OpPrepared:
 			prepared++
-			if text := hourlyOps[kind]; text != "" && e.Kind == kind {
-				return userErr(http.StatusTooManyRequests, "%s", text)
+			if err := hourlyOps[kind]; err != nil && e.Kind == kind {
+				return err
 			}
 		case e.Kind == kind && now.Sub(e.At) < opCooldown:
 			return userErr(http.StatusTooManyRequests, "the user declined a %s from this session less than 15 minutes ago", opNouns[kind])
@@ -396,6 +411,12 @@ func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time
 			err = scopable(l, files)
 		}
 		return out, err
+	case OpDeviceRevoke:
+		dev, err := d.pickRevoke(p.Device)
+		if err != nil {
+			return OpParams{}, err
+		}
+		return OpParams{Device: dev.ID.String()}, nil
 	}
 	return OpParams{}, userErr(http.StatusBadRequest, "unknown kind of operation %q", kind)
 }
@@ -407,14 +428,23 @@ func valueOr(p *bool, or bool) bool {
 	return *p
 }
 
-// pendingOp returns the operation ref names by ID or code while it waits
-// for the user. One whose confirmation has started is not served.
-func (d *daemon) pendingOp(ref string) (store.Op, error) {
+// findOp returns the operation ref names by ID or code until it expires,
+// also a device approval that has started.
+func (d *daemon) findOp(ref string) (store.Op, error) {
 	o, ok, err := d.store.Op(ref)
 	if err == nil && !ok {
 		o, ok, err = d.store.OpByCode(ref)
 	}
-	if err == nil && (!ok || o.Step != 0 || !d.now().Before(o.ExpiresAt)) {
+	if err == nil && (!ok || !d.now().Before(o.ExpiresAt)) {
+		err = errNoOp
+	}
+	return o, err
+}
+
+// pendingOp is findOp for an operation that still waits for the user.
+func (d *daemon) pendingOp(ref string) (store.Op, error) {
+	o, err := d.findOp(ref)
+	if err == nil && o.Step != 0 {
 		err = errNoOp
 	}
 	return o, err
@@ -432,9 +462,14 @@ func (d *daemon) checkOpPeer(o store.Op, peer Cred, is func(store.Session, int) 
 
 // confirmOp runs the operation id once, through the handler of its kind.
 // It runs only on the facts it was prepared on and the user was shown. A
-// confirmation without a dialog relies on its route's terminal check.
+// confirmation without a dialog relies on its route's terminal check. Only
+// a device approval has a second step, which rests on the code its first
+// one showed: the facts before it have changed by then.
 func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfirm) (OpResult, error) {
-	o, err := d.pendingOp(id)
+	o, err := d.findOp(id)
+	if err == nil && o.Step != max(r.Step-1, 0) {
+		err = errNoOp
+	}
 	if err != nil {
 		return OpResult{}, err
 	}
@@ -445,12 +480,20 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 	} else if own, _ := ctx.Value(ownMCPKey{}).(bool); own {
 		return OpResult{}, userErr(http.StatusForbidden, "%s", TextRefused)
 	}
-	f, err := d.unchangedFacts(o)
-	if err != nil {
-		return OpResult{}, err
+	var f opFacts
+	if o.Step == 0 {
+		if f, err = d.unchangedFacts(ctx, o); err != nil {
+			return OpResult{}, err
+		}
 	}
 	if r.Digest != o.Digest {
 		return OpResult{}, errOpNotShown
+	}
+	switch {
+	case o.Step > 0:
+		return d.finishApproval(ctx, o, r.Accepted)
+	case o.Kind == OpDeviceApprove:
+		return d.startApproval(ctx, o)
 	}
 	if _, ok, err := d.store.TakeOp(o.ID, 0); err != nil || !ok {
 		return OpResult{}, cmp.Or(err, errNoOp)
@@ -471,6 +514,12 @@ func (d *daemon) runOp(ctx context.Context, kind string, f opFacts, r OpConfirm)
 	case OpLinkRedeem:
 		return linkOpResult(d.redeemLink(ctx, LinkRedeemReq{Session: f.session.ID, Dir: f.session.Dir, Invite: r.Invite, Label: label,
 			Files: r.Files, Wake: r.Wake}))
+	case OpDeviceRevoke:
+		rev, err := d.revoke(ctx, f.device.ID)
+		if err != nil {
+			return OpResult{}, err
+		}
+		return OpResult{Revoked: &rev}, nil
 	}
 	l, err := d.heldLink(f.session.ID, f.params.Link)
 	if err != nil {
@@ -498,8 +547,8 @@ func linkOpResult(l LinkInfo, err error) (OpResult, error) {
 }
 
 // declineOp ends the operation id for the falar mcp that prepared it.
-func (d *daemon) declineOp(_ context.Context, peer Cred, id string, r OpDecline) (struct{}, error) {
-	o, err := d.pendingOp(id)
+func (d *daemon) declineOp(ctx context.Context, peer Cred, id string, r OpDecline) (struct{}, error) {
+	o, err := d.findOp(id)
 	if err != nil {
 		return struct{}{}, err
 	}
@@ -509,32 +558,38 @@ func (d *daemon) declineOp(_ context.Context, peer Cred, id string, r OpDecline)
 	if r.Cancel && !r.Stop && strings.HasPrefix(o.Kind, "link_") {
 		return struct{}{}, nil
 	}
-	return struct{}{}, d.dropOp(o, r.Stop)
+	return struct{}{}, d.dropOp(ctx, o, r.Stop)
 }
 
 // adminDeclineOp ends the operation id for falar confirm, where every no
 // is a decline.
-func (d *daemon) adminDeclineOp(_ context.Context, id string, r OpDecline) (struct{}, error) {
-	o, err := d.pendingOp(id)
+func (d *daemon) adminDeclineOp(ctx context.Context, id string, r OpDecline) (struct{}, error) {
+	o, err := d.findOp(id)
 	if err != nil {
 		return struct{}{}, err
 	}
-	return struct{}{}, d.dropOp(o, r.Stop)
+	return struct{}{}, d.dropOp(ctx, o, r.Stop)
 }
 
 // dropOp deletes the declined operation o, starts the cool-down of its
-// kind and, with stop, stops its session from preparing more.
-func (d *daemon) dropOp(o store.Op, stop bool) error {
+// kind and, with stop, stops its session from preparing more. A device
+// approval that has started loses its pairing too, which counts as a failed
+// approval.
+func (d *daemon) dropOp(ctx context.Context, o store.Op, stop bool) error {
 	now := d.nowSecond()
 	if stop {
 		if err := d.store.SetOpStop(o.SessionID, true, now); err != nil {
 			return err
 		}
 	}
-	if _, ok, err := d.store.TakeOp(o.ID, 0); err != nil || !ok {
+	if _, ok, err := d.store.TakeOp(o.ID, o.Step); err != nil || !ok {
 		return cmp.Or(err, errNoOp)
 	}
-	return d.store.AddOpEvent(o.SessionID, o.Kind, store.OpDeclined, now)
+	err := d.store.AddOpEvent(o.SessionID, o.Kind, store.OpDeclined, now)
+	if o.Step > 0 {
+		err = errors.Join(err, d.abortPairing(context.WithoutCancel(ctx), o.Pairing))
+	}
+	return err
 }
 
 // allowAsking lets the live session id prepare operations again after the
@@ -556,18 +611,28 @@ func (d *daemon) sweepOps(ctx context.Context) {
 		d.log.Error("cannot read the expired operations", "err", err)
 	}
 	for _, o := range expired {
-		if o.Kind == OpDeviceApprove && o.Step > 0 {
-			if err := d.abortPairing(ctx, o.Pairing); err != nil {
-				d.log.Warn("cannot abort the pairing of an expired operation", "err", cutForLog(err.Error()))
-			}
-		}
-		if err := d.store.DeleteOp(o.ID); err != nil {
-			d.log.Error("cannot delete an expired operation", "err", err)
+		if err := d.sweepOp(ctx, o); err != nil {
+			d.log.Error("cannot end an expired operation", "err", cutForLog(err.Error()))
 		}
 	}
 	if err := d.store.PruneOpRecords(now.Add(-opCodeAge), now.Add(-opBudgetSpan)); err != nil {
 		d.log.Error("cannot prune the operation records", "err", err)
 	}
+}
+
+// sweepOp deletes the expired operation o. It does not wait for an approval
+// step that runs, which can take minutes: a later sweep ends that one.
+func (d *daemon) sweepOp(ctx context.Context, o store.Op) error {
+	if o.Step > 0 {
+		if !d.approveMu.TryLock() {
+			return nil
+		}
+		defer d.approveMu.Unlock()
+	}
+	if _, ok, err := d.store.TakeOp(o.ID, o.Step); err != nil || !ok || o.Step == 0 {
+		return err
+	}
+	return d.abortLocked(ctx, o.Pairing)
 }
 
 // opParams decodes the stored parameters of o.
