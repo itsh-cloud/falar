@@ -136,18 +136,18 @@ func (c *CLI) endSession(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	live := make([]daemon.LinkSession, len(st.Sessions))
+	items := make([]candidate, len(st.Sessions))
 	for i, s := range st.Sessions {
-		live[i] = daemon.LinkSession{ID: s.ID, Name: s.Name, Dir: s.Dir}
+		items[i] = candidate{id: s.ID, name: s.Name, named: true}
 	}
-	pick, err := resolveSession(arg, live)
+	i, err := resolve(arg, kindSession, items)
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(st.Sessions, func(s daemon.LocalSessionInfo) bool { return s.ID == pick.ID })
-	n := idLenOf(live, func(s daemon.LinkSession) string { return s.ID })
+	pick := st.Sessions[i]
+	n := idLenOf(st.Sessions, func(s daemon.LocalSessionInfo) string { return s.ID })
 	named := fmt.Sprintf("%s (%s)", quote(pick.Name), short(pick.ID, n))
-	term.Printf("Session %s, %s in %s\n", named, escape(st.Sessions[i].Harness), dirOf(pick))
+	term.Printf("Session %s, %s in %s\n", named, escape(pick.Harness), dirText(pick.Dir))
 	if err := term.Flush(); err != nil {
 		return err
 	}

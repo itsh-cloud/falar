@@ -235,10 +235,10 @@ func (c *CLI) linkSession(ctx context.Context, arg string) (daemon.LinkSession, 
 }
 
 // sessionIn names s with its directory for a confirmation.
-func sessionIn(s daemon.LinkSession) string { return escape(s.Name) + " in " + dirOf(s) }
+func sessionIn(s daemon.LinkSession) string { return escape(s.Name) + " in " + dirText(s.Dir) }
 
-func dirOf(s daemon.LinkSession) string {
-	return escape(cmp.Or(s.Dir, "a directory not reported yet"))
+func dirText(dir string) string {
+	return escape(cmp.Or(dir, "a directory not reported yet"))
 }
 
 // findLink returns the link arg names.
