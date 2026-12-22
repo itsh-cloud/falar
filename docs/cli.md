@@ -7,7 +7,7 @@ The `falar` commands print human output, and lists and detail views print JSON w
 - A list is a table with a header row. Columns are 2 spaces apart and padded by display width, so wide characters keep them aligned. A column with nothing in any row is left out. Cells are never cut short.
 - A single thing, such as `falar status` or `falar link show`, is a block of aligned label and value lines.
 - Notes that apply to a whole list are printed once, under it, never on every row.
-- Text that comes from the relay or from another device is escaped before it is printed: control and format characters, invalid UTF-8, and combining marks beyond two on one character are written as `\u{...}`.
+- Text that comes from the relay or from another device is escaped before it is printed: control and format characters, line and paragraph separators, invalid UTF-8, and combining marks beyond two on one character are written as `\u{...}`.
 - Output is styled (bold headers and IDs, colored states, markers such as `✓`, `!` and `✗`) only on a stream that is a terminal with at least 16 colors. `NO_COLOR` turns styling off; `CLICOLOR_FORCE` turns it on for a stream that is not a terminal. Without styling the text is the same, without the markers.
 
 ### Times
