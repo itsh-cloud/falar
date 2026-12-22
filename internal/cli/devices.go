@@ -326,33 +326,49 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 		_ = a.Abort(ctx, pick.ID)
 		return errors.New("the device that answered is not the device that asked to join; the pairing was aborted")
 	}
-	st := termStyles(term)
-	term.Printf("Code         %s\n", st.hi(escape(ap.SAS)))
-	term.Printf("Device name  \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
-	term.Printf("Device ID    %s\n", st.hi(ap.JoinerID.String()))
-	accepted := false
-	if err = term.Flush(); err == nil {
-		accepted, err = confirmOn(ctx, term, "Has the new device accepted the code?")
-	}
-	if err != nil || !accepted {
-		term.Printf("\n")
-		if aerr := a.Abort(context.WithoutCancel(ctx), pick.ID); aerr != nil {
-			return fmt.Errorf("the approval was cancelled, but the pairing could not be aborted: %w", aerr)
-		}
-		return errors.New("the approval was cancelled")
+	if !askAccepted(ctx, term, ap) {
+		return approvalCancelled(a.Abort(context.WithoutCancel(ctx), pick.ID))
 	}
 	done, err := a.Confirm(ctx, pick.ID)
 	if err != nil {
 		return err
 	}
-	term.Printf("%s\n", st.ok(fmt.Sprintf("Device %s (%s) was added.", quote(ap.JoinerName), shortID(done.DeviceID.String()))))
+	printAdded(term, ap, done)
 	return nil
+}
+
+// askAccepted shows what a started approval shows, the code first, and asks
+// whether the new device accepted it. No answer is a no.
+func askAccepted(ctx context.Context, t terminal, ap daemon.Approving) bool {
+	st := termStyles(t)
+	t.Printf("Code         %s\n", st.hi(escape(ap.SAS)))
+	t.Printf("Device name  \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
+	t.Printf("Device ID    %s\n", st.hi(ap.JoinerID.String()))
+	if t.Flush() == nil {
+		if ok, err := confirmOn(ctx, t, "Has the new device accepted the code?"); err == nil && ok {
+			return true
+		}
+	}
+	t.Printf("\n")
+	return false
+}
+
+// approvalCancelled is how an approval ends whose pairing was aborted with
+// the result err.
+func approvalCancelled(err error) error {
+	if err != nil {
+		return fmt.Errorf("the approval was cancelled, but the pairing could not be aborted: %w", err)
+	}
+	return errors.New("the approval was cancelled")
+}
+
+func printAdded(t terminal, ap daemon.Approving, done daemon.Approved) {
+	t.Printf("%s\n", termStyles(t).ok(fmt.Sprintf("Device %s (%s) was added.", quote(ap.JoinerName), shortID(done.DeviceID.String()))))
 }
 
 // revoke asks on the terminal before it revokes a device: a caller
 // without a controlling terminal revokes nothing, and a no sends no
-// revocation. The ID is shown at the length that tells it apart in the
-// account, so a look-alike name cannot pass for another device.
+// revocation.
 func (c *CLI) revoke(ctx context.Context, arg string) error {
 	term, err := c.userTerminal(ctx)
 	if err != nil {
@@ -371,6 +387,22 @@ func (c *CLI) revoke(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
+	named, err := c.askRevoke(ctx, term, devs, d)
+	if err != nil {
+		return err
+	}
+	if _, err := a.Revoke(ctx, d.ID); err != nil {
+		return err
+	}
+	printDeviceRevoked(term, named)
+	return nil
+}
+
+// askRevoke shows what revoking d of devs does and asks for it, with
+// errNothingChanged for a no. It returns how the output names d: with the
+// ID at the length that tells it apart in the account, so a look-alike name
+// cannot pass for another device.
+func (c *CLI) askRevoke(ctx context.Context, term terminal, devs []daemon.DeviceInfo, d daemon.DeviceInfo) (string, error) {
 	st := termStyles(term)
 	n := idLenOf(devs, func(d daemon.DeviceInfo) string { return d.ID.String() })
 	name := func(d daemon.DeviceInfo) string {
@@ -391,20 +423,17 @@ func (c *CLI) revoke(ctx context.Context, arg string) error {
 		term.Printf("%s\n%s", st.warn("Devices added through its enrollment keys stay active after the revoke:"), strings.Join(enrolled, ""))
 	}
 	if err := term.Flush(); err != nil {
-		return err
+		return "", err
 	}
 	ok, err := confirmOn(ctx, term, "Revoke device "+named+"?")
-	if err != nil {
-		return err
+	if err == nil && !ok {
+		err = errNothingChanged
 	}
-	if !ok {
-		return errNothingChanged
-	}
-	if _, err := a.Revoke(ctx, d.ID); err != nil {
-		return err
-	}
-	term.Printf("%s\n", st.ok("Device "+named+" was revoked."))
-	return nil
+	return named, err
+}
+
+func printDeviceRevoked(t terminal, named string) {
+	t.Printf("%s\n", termStyles(t).ok("Device "+named+" was revoked."))
 }
 
 // thisDevice returns this device from the list.

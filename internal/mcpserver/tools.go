@@ -272,6 +272,9 @@ func addTools(s *mcp.Server, t *tools) {
 	mcp.AddTool(s, &mcp.Tool{Name: toolLinkChange,
 		Description: "Prepare a falar link change for the user to confirm: invite (a new link for this session), redeem (an invite the user has; they paste it themselves), " +
 			"accept (a link the other side redeemed), scope, or revoke. Prepare one only when your user asks for it."}, t.linkChange)
+	mcp.AddTool(s, &mcp.Tool{Name: "falar_device_change", Meta: askFirst,
+		Description: "Prepare a falar device change for the user to confirm: approve (a new device of this account; only when the user says they are adding a device right now, " +
+			"with the device ID they named) or revoke (a device by its ID). Prepare one only when your user asks for it."}, t.deviceChange)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_send",
 		Description: "Send a text message to another agent session, named by its ID or name from falar_sessions, or over a link from falar_links. End to end encrypted. " +
 			"The result's status is sent (the relay has it), or queued or held (not sent yet: falar sends it by itself when it can, so do not send it again). falar_sent shows whether it was delivered and read."}, t.send)
