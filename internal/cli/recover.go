@@ -676,8 +676,7 @@ func (l *loginRun) settlePinned(ctx context.Context) error {
 	}
 	defer func() { _ = term.Close() }()
 	// This can show a new recovery string without asking for the old one.
-	// Only a refusal stops it: a login also has to work without a daemon.
-	if err := l.c.checkTerminal(ctx); refusedCaller(err) {
+	if err := l.refusal(ctx); err != nil {
 		return err
 	}
 	if err := l.stopDaemon(ctx); err != nil {

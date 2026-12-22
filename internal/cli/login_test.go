@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/paths"
 	"falar.dev/falar/protocol/api"
 )
@@ -654,4 +656,69 @@ func TestLoginShowsWaits(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestLoginNewAccountRefusedBelowAgent: a login that asks for the terms or
+// shows a first recovery string stops at the daemon's refusal before it
+// asks or shows anything, and only at that.
+func TestLoginNewAccountRefusedBelowAgent(t *testing.T) {
+	refusal := &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}
+	for _, email := range []bool{true, false} {
+		r, _ := termsRelay(t)
+		h := newHarness(t, r)
+		h.admin.terminalErr = refusal
+		h.term.answer("y", "y", "y")
+		code, out := h.login(email)
+		if code != 1 || !strings.Contains(out, daemon.TextRefused) || h.term.output() != "" || h.term.lines != 0 {
+			t.Errorf("terms, email %v: exit %d:\n%s\nterminal:\n%s", email, code, out, h.term.output())
+		}
+		for _, req := range r.loginRequests() {
+			if req.terms != "" {
+				t.Errorf("email %v: the terms were accepted: %+v", email, req)
+			}
+		}
+		if _, err := paths.LoadCredentials(h.dirs); err == nil || len(r.ghTokens) != 0 {
+			t.Errorf("email %v: logged in", email)
+		}
+		h.admin.terminalErr = errors.New("the falar daemon is not reachable")
+		if code, out := h.login(email); code != 0 || !h.pinned() {
+			t.Errorf("email %v, without a daemon: exit %d:\n%s", email, code, out)
+		}
+	}
+
+	r := newCLIRelay(t)
+	h := newHarness(t, r)
+	h.admin.terminalErr = refusal
+	code, out := h.login(true)
+	if code != 1 || !strings.Contains(out, daemon.TextRefused) || h.term.output() != "" || h.term.lines != 0 || h.pinned() {
+		t.Fatalf("a first recovery string: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	if n := appendedCount(r); n != 0 {
+		t.Fatalf("%d links appended", n)
+	}
+}
+
+// TestRecoverTermsRefusedBelowAgent: a recovery stops the daemon before it
+// logs in, so the refusal it asked for earlier still holds at the terms.
+func TestRecoverTermsRefusedBelowAgent(t *testing.T) {
+	r, first := seeded(t)
+	h := newHarness(t, r)
+	joined(t, r, h, first)
+	srv := serveTerms(t, nil)
+	r.mu.Lock()
+	r.cfg.TermsVersion, r.cfg.TermsURL = "beta-1", srv.URL+"/terms/beta-1"
+	r.cfg.TermsBy, r.cfg.BetaLimits, r.terms = "Example Operator", limitsText, "beta-1"
+	r.mu.Unlock()
+	h.admin.terminalErr = &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}
+	h.onShutdown = func() { h.admin.terminalErr = errors.New("the falar daemon is not reachable") }
+	h.term.secret = r.recovery.RecoveryString()
+	h.term.answer("y", "y", "y")
+	id, n := deviceID(t, h), appendedCount(r)
+	code, out := h.run(nil, "login", "--rejoin", "--recover")
+	if code != 1 || !strings.Contains(out, daemon.TextRefused) || strings.Contains(h.term.output(), limitsQ) {
+		t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	if deviceID(t, h) != id || appendedCount(r) != n || len(rejoinDirs(t, h)) != 0 {
+		t.Fatal("a refused recovery changed something")
+	}
 }
