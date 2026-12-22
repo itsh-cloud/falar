@@ -66,7 +66,7 @@ func (c *CLI) upgrade(ctx context.Context, check bool) error {
 	newer := !known || latest.Newer(running)
 	switch {
 	case known && (latest == running || !check && !newer):
-		c.printf("falar %s is the latest version.\n", Version)
+		c.printf("falar %s is up to date.\n", Version)
 		return nil
 	case check:
 		c.printf("falar %s is running; the latest version is %s.\n", Version, latest)
