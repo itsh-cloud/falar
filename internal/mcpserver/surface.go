@@ -93,10 +93,10 @@ func (t *tools) harnessSurface() surface {
 		AgentSDK: os.Getenv("CLAUDE_AGENT_SDK_VERSION") != "", HooksFound: hooksFound(t.ppid, t.workdir, os.Getenv)}
 }
 
-// movedSettings are the variables that move or add settings and plugins
-// the scan would look for elsewhere.
+// movedSettings are the variables that bring settings, plugins or
+// directories the scan does not look for.
 var movedSettings = []string{"CLAUDE_CODE_MANAGED_SETTINGS_PATH", "CLAUDE_CODE_REMOTE_SETTINGS_PATH",
-	"CLAUDE_CODE_PLUGIN_DIRS", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR"}
+	"CLAUDE_CODE_PLUGIN_DIRS", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR", "CLAUDE_RELAUNCH_SESSION_ADD_DIRS"}
 
 // hooksFound scans the settings of the harness process ppid, which started
 // this process in workdir. What it cannot learn counts as found.
@@ -113,7 +113,8 @@ func hooksFound(ppid int, workdir string, getenv func(string) string) bool {
 	if dirErr != nil || argsErr != nil || !filepath.IsAbs(home) || !filepath.IsAbs(config) || !filepath.IsAbs(workdir) {
 		return true
 	}
-	h := hookScan{ConfigDir: config, Dirs: []string{workdir, dir}, Cmdline: args, HarnessDir: dir,
+	h := hookScan{Home: home, ConfigDir: config, Dirs: []string{workdir, dir}, Cmdline: args, HarnessDir: dir,
+		MaxEntries: maxScanEntries, MaxBytes: maxScanBytes,
 		// The settings an administrator serves from claude.ai are cached
 		// there, as an empty object when there are none.
 		Managed: []string{filepath.Join(config, "remote-settings.json"), filepath.Join(home, ".claude", "remote-settings.json")}}
@@ -127,6 +128,7 @@ func hooksFound(ppid int, workdir string, getenv func(string) string) bool {
 		h.ManagedOther = []string{"/Library/Managed Preferences/com.anthropic.claudecode.plist",
 			filepath.Join("/Library/Managed Preferences", me.Username, "com.anthropic.claudecode.plist")}
 	}
+	h.ManagedDir = managed
 	h.Managed = append(h.Managed, filepath.Join(managed, "managed-settings.json"))
 	h.ManagedOther = append(h.ManagedOther, filepath.Join(managed, "managed-settings.d"))
 	return h.found()
