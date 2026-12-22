@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -535,6 +536,10 @@ type server struct {
 	procs    func(int) (proctab.Proc, error)
 	log      *slog.Logger
 	core     atomic.Pointer[daemon]
+	// loading is closed when the load of the device's state that is under
+	// way ends; nil while none is. loadMu keeps it in step with core.
+	loadMu  sync.Mutex
+	loading chan struct{}
 	// shutdown ends the daemon process; nil where nothing may end it.
 	shutdown func()
 }
@@ -686,7 +691,12 @@ func (sv *server) adminRoutes() []adminRoute {
 		{"POST " + PathWithdraw, "", route(sv, (*daemon).withdraw)},
 		// Served set up or not: every command asks before it confirms.
 		{"POST " + PathTerminalCheck, "is the check itself", func(w http.ResponseWriter, r *http.Request) {
-			sv.answer(w, struct{}{}, sv.terminalCheck(r.Context(), sv.core.Load()))
+			d, ok := sv.loadedCore(r.Context())
+			if !ok {
+				sv.fail(w, errRefused)
+				return
+			}
+			sv.answer(w, struct{}{}, sv.terminalCheck(r.Context(), d))
 		}},
 		// Served set up or not.
 		{"POST /shutdown", "only stops the daemon, which a login does before it moves the state aside", func(w http.ResponseWriter, _ *http.Request) {

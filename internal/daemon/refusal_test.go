@@ -3,13 +3,19 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/keystore"
+	"falar.dev/falar/internal/paths"
 	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/protocol/api"
 )
@@ -263,6 +269,128 @@ func TestUserOnlyWaitsForState(t *testing.T) {
 	sv.core.Store(n.d)
 	if code, msg := call(t, admin, http.MethodPost, path, nil, nil); code != http.StatusForbidden || !n.stored(ls.ID).EndedAt.IsZero() {
 		t.Fatalf("once it is loaded: %d %s", code, msg)
+	}
+}
+
+// setLoadWait makes the terminal check wait d for a load.
+func setLoadWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := loadWait
+	loadWait = d
+	t.Cleanup(func() { loadWait = was })
+}
+
+// TestTerminalCheckWaitsForLoad: a login asks nothing else, so during every
+// load, the first or a later one, the check waits and refuses when that
+// takes too long. It then answers by the daemon the load ended with.
+func TestTerminalCheckWaitsForLoad(t *testing.T) {
+	setLoadWait(t, 100*time.Millisecond)
+	n := newNet(t, "alpha").nodes[0]
+	n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
+	sv := newServer(n.d.log)
+	sv.procs = callerBelow("node")
+	_, admin := serveSockets(t, sv)
+	check := func() int {
+		code, _ := call(t, admin, http.MethodPost, PathTerminalCheck, nil, nil)
+		return code
+	}
+	for _, what := range []string{"the first load", "a reload"} {
+		sv.beginLoad()
+		for range 3 {
+			if code := check(); code != http.StatusForbidden {
+				t.Fatalf("during %s: %d", what, code)
+			}
+		}
+		sv.endLoad(n.d)
+		if code := check(); code != http.StatusForbidden {
+			t.Fatalf("below a live session after %s: %d", what, code)
+		}
+	}
+	loadWait = time.Minute
+	for _, c := range []struct {
+		core *daemon
+		want int
+	}{{n.d, http.StatusForbidden}, {nil, http.StatusOK}} {
+		sv.beginLoad()
+		answer := make(chan int, 1)
+		go func() { answer <- check() }()
+		select {
+		case code := <-answer:
+			t.Fatalf("answered %d during the load", code)
+		case <-time.After(100 * time.Millisecond):
+		}
+		sv.endLoad(c.core)
+		if code := <-answer; code != c.want {
+			t.Errorf("a check that waited, device set up %v: %d, want %d", c.core != nil, code, c.want)
+		}
+	}
+}
+
+// TestRunHoldsTerminalCheckInLoad: the running daemon answers the check
+// after each load, of a device that is set up or not, and not during one, a
+// reload for a new token included.
+func TestRunHoldsTerminalCheckInLoad(t *testing.T) {
+	setLoadWait(t, 5*time.Minute)
+	n := newNet(t, "alpha").nodes[0]
+	n.stop()
+	setUp := paths.Dirs{Data: filepath.Dir(n.dbPath), Config: t.TempDir(), Runtime: t.TempDir()}
+	if err := (keystore.FileStore{Path: setUp.KeysFile()}).Save(n.keys); err != nil {
+		t.Fatal(err)
+	}
+	creds := paths.Credentials{Relay: n.net.relay.srv.URL, Account: n.net.account, DeviceID: n.id, DeviceToken: n.token}
+	if err := paths.SaveCredentials(setUp, creds); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { load = loadCore })
+	t.Chdir(t.TempDir()) // Run changes the working directory
+	for what, dirs := range map[string]paths.Dirs{"set up": setUp, "not set up": testDirs(t)} {
+		ctx, cancel := context.WithCancel(bg)
+		// Each load announces itself and then waits to be let go.
+		begun, let := make(chan struct{}), make(chan struct{})
+		load = func(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) {
+			select {
+			case begun <- struct{}{}:
+				<-let
+			case <-ctx.Done():
+			}
+			return loadCore(dirs, log)
+		}
+		done := make(chan error, 1)
+		go func() { done <- Run(ctx, dirs) }()
+		held := func(which string) {
+			t.Helper()
+			<-begun
+			answered := make(chan int, 1)
+			go func() {
+				code, _ := call(t, dirs.AdminSocket(), http.MethodPost, PathTerminalCheck, nil, nil)
+				answered <- code
+			}()
+			select {
+			case code := <-answered:
+				t.Errorf("%s, %s: answered %d during the load", what, which, code)
+				let <- struct{}{}
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+			let <- struct{}{}
+			select {
+			case <-answered:
+			case <-time.After(time.Minute):
+				t.Errorf("%s, %s: no answer after the load", what, which)
+			}
+		}
+		held("the first load")
+		if what == "set up" {
+			creds.DeviceToken = n.net.relay.addToken(n.id)
+			if err := paths.SaveCredentials(dirs, creds); err != nil {
+				t.Fatal(err)
+			}
+		}
+		held("the next load")
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 }
 
