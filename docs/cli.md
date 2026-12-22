@@ -42,6 +42,14 @@ falar: "c4b2" matches 2 devices:
 Give more of the ID.
 ```
 
+## Updating
+
+`falar upgrade` installs the latest released version in the place of the running one, checked against the release's checksums, then updates the plugins falar is set up in and restarts the daemon. It asks nothing, apart from the permission rules `falar setup` offers for Claude Code. If anything fails before the new program is in place, the old one stays. `falar upgrade --check` only says which version runs and which is the latest; it exits 0 either way, and 1 when it could not look.
+
+Agent sessions that are already running keep the tools of the old version until you restart them. A falar from `go install` or built from source does not replace itself: the command says how to update it.
+
+`falar status` names a newer version once the daemon has seen one, which it looks for about once a day; `"update_check": false` in `config.json` switches that off.
+
 ## Confirmations
 
 The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve` and `revoke`, `falar withdraw`, `falar sessions end` and `falar confirm`. Every yes or no question defaults to no.
@@ -194,6 +202,7 @@ The human listing shows the first 32 hex digits of each link hash.
 | `state` | `running`, `not_set_up`, `token_refused` or `unknown` |
 | `state_text` | the daemon's own description of its state |
 | `cli_version`, `daemon_version` | the versions of this command and of the running daemon; `daemon_version` is `null` for a daemon too old to say |
+| `latest_version` | the latest release when the daemon found one newer than itself, else `null` |
 | `device` | `id` and `name` of this device |
 | `account_id` | the account ID |
 | `relay` | `connected`, and `transport` (`ws`, `sse` or `poll`) or `null` |
