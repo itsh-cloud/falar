@@ -12,6 +12,9 @@ import (
 // more can stack text over the lines around it.
 const maxMarks = 2
 
+// Quote is Escape in quotation marks, for a name in prose.
+func Quote(s string) string { return `"` + Escape(s) + `"` }
+
 // Escape makes a string from a peer or the relay safe to print: control
 // and format characters, line and paragraph separators, invalid UTF-8 and
 // combining marks beyond maxMarks per base character are written as
