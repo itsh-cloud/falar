@@ -49,8 +49,8 @@ func TestSurfaceEachConditionAlone(t *testing.T) {
 }
 
 func TestSurfaceVersionOutsideRange(t *testing.T) {
-	for v, want := range map[string]bool{claudeCodeMin: true, claudeCodeMax: true, "2.1.352": false, "2.1.355": false, "2.0.353": false,
-		"2.10.0": false, "3.1.353": false, "": false, "2.1": false, "2.1.353.1": false, "2.1.353-beta": false, "2.1.+353": false, "v2.1.353": false} {
+	for v, want := range map[string]bool{claudeCodeMin: true, "2.1.354": true, "2.1.355": true, "2.1.1000": true, "2.1.352": false, "2.1.36": false,
+		"2.0.353": false, "2.2.0": false, "2.2.353": false, "2.10.0": false, "3.0.0": false, "1.1.353": false, "2.1.355-beta.1": false, "2.1.355+1": false, "3.1.353": false, "": false, "2.1": false, "2.1.353.1": false, "2.1.353-beta": false, "2.1.+353": false, "v2.1.353": false} {
 		s := baseSurface()
 		s.ClientVersion = v
 		if s.verified() != want {

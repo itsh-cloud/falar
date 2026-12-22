@@ -176,7 +176,7 @@ func (h *dialogHarness) connect(tl *tools, version string, manual bool) *mcp.Cli
 	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
 		h.t.Fatal(err)
 	}
-	c := mcp.NewClient(&mcp.Implementation{Name: "claude-code", Version: claudeCodeMax}, &mcp.ClientOptions{
+	c := mcp.NewClient(&mcp.Implementation{Name: "claude-code", Version: claudeCodeMin}, &mcp.ClientOptions{
 		ElicitationHandler: func(_ context.Context, r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 			h.mu.Lock()
 			h.asked = append(h.asked, r.Params)
