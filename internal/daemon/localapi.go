@@ -744,7 +744,8 @@ func (sv *server) userOnly(h http.HandlerFunc, ownOp bool) http.HandlerFunc {
 }
 
 // fromOwnMCP reports whether r comes from the falar mcp of the session
-// that prepared the operation its path names.
+// that prepared the operation its path names. A withdrawal has no dialog,
+// so nothing of one is for a falar mcp.
 func (sv *server) fromOwnMCP(r *http.Request) bool {
 	d := sv.core.Load()
 	peer, ok := peerFrom(r.Context())
@@ -752,7 +753,7 @@ func (sv *server) fromOwnMCP(r *http.Request) bool {
 		return false
 	}
 	o, err := d.findOp(r.PathValue("id"))
-	return err == nil && d.checkOpPeer(o.SessionID, peer, d.dialogMCP) == nil
+	return err == nil && o.Kind != OpWithdraw && d.checkOpPeer(o.SessionID, peer, d.dialogMCP) == nil
 }
 
 func (sv *server) handler(admin bool) http.Handler {
