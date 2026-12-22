@@ -95,12 +95,19 @@ func (c *CLI) confirm(ctx context.Context, code string) error {
 	return c.writeOpResult(term, v.Kind, r, res)
 }
 
+// decline ends v after a no. One that is gone already needs none.
+func decline(ctx context.Context, a adminAPI, v daemon.OpView) error {
+	err := a.DeclineOp(ctx, v.ID, daemon.OpDecline{})
+	if notFound(err) {
+		return nil
+	}
+	return err
+}
+
 // declineOnNo declines v when err, the end of its questions, is a no.
 func declineOnNo(ctx context.Context, a adminAPI, v daemon.OpView, err error) error {
 	if errors.Is(err, errNothingChanged) {
-		if derr := a.DeclineOp(ctx, v.ID, daemon.OpDecline{}); derr != nil && !notFound(derr) {
-			return derr
-		}
+		return cmp.Or(decline(ctx, a, v), err)
 	}
 	return err
 }
@@ -175,10 +182,7 @@ func (c *CLI) confirmWithdrawal(ctx context.Context, t terminal, a adminAPI, v d
 		return err
 	}
 	if !ok {
-		if err := declineOnNo(ctx, a, v, errNothingChanged); !errors.Is(err, errNothingChanged) {
-			return err
-		}
-		return errShown
+		return cmp.Or(decline(ctx, a, v), errShown)
 	}
 	res, err := a.ConfirmOp(ctx, v.ID, daemon.OpConfirm{Digest: v.Digest, Name: req.Name, Email: req.Email})
 	if err == nil && res.Withdrawn == nil {
