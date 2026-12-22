@@ -54,8 +54,6 @@ const (
 	FactWaiting    = "Devices waiting"                                 // a count
 	FactEnrolled   = "Stays active, added through its enrollment keys" // one per device
 	FactThisDevice = "This device"                                     // yes or no
-	FactReceipt    = "Receipt"                                         // the stored address or NoReceipt
-	NoReceipt      = "none stored"
 )
 
 // Fact is the value v gives for label, or "".
@@ -285,7 +283,7 @@ func (d *daemon) viewOp(ctx context.Context, o store.Op) (OpView, error) {
 		v.Chosen = append(v.Chosen, OpFact{"Name the device gave itself", f.device.Name})
 	case OpWithdraw:
 		fact("Contract", "falar account "+f.account.ID+" at "+RelayHost(d.cfg.creds.Relay))
-		fact(FactReceipt, cmp.Or(f.account.Email, NoReceipt))
+		fact("Receipt", cmp.Or(f.account.Email, "none stored"))
 	}
 	if o.Kind == OpLinkRedeem || o.Kind == OpLinkScope {
 		fact("Files in your agent proposed", yesNo(valueOr(f.params.Files, false)))
