@@ -141,15 +141,28 @@ type sessionsOut struct {
 	Notice       string    `json:"notice,omitempty"`
 }
 
-// linkOut is a link of this session. AwaitsAcceptance marks one the other
-// side redeemed and the user has not accepted.
+// linkOut is a link of this session. WaitsFor says who has to act before it
+// is active.
 type linkOut struct {
-	Link             string `json:"link"`
-	State            string `json:"state"`
-	FilesIn          bool   `json:"files_in"`
-	FilesOut         bool   `json:"files_out"`
-	Wake             bool   `json:"wake"`
-	AwaitsAcceptance bool   `json:"awaits_acceptance"`
+	Link     string `json:"link"`
+	State    string `json:"state"`
+	WaitsFor string `json:"waits_for,omitempty"`
+	FilesIn  bool   `json:"files_in"`
+	FilesOut bool   `json:"files_out"`
+	Wake     bool   `json:"wake"`
+}
+
+// waitsFor is what l waits for, or "" when no person has to act.
+func waitsFor(l daemon.LinkInfo) string {
+	switch {
+	case l.State == daemon.LinkInvited:
+		return "the invite to be redeemed"
+	case l.State != daemon.LinkRedeemed:
+		return ""
+	case l.Role == daemon.LinkRoleInviter:
+		return "your user to accept it"
+	}
+	return "the other side to accept it"
 }
 
 type linksOut struct {
@@ -271,7 +284,7 @@ func addTools(s *mcp.Server, t *tools) {
 		Description: "List the falar links this session holds. Each connects it with one agent session of another person's falar account. " +
 			"Shows the label your user gave the link, its state, whether files may go each way, and whether its messages wake this session. " +
 			"Messages go only over a link whose state is active; any other state is for your user to deal with. " +
-			"awaits_acceptance marks a link the other side has redeemed and your user has not accepted yet."}, t.links)
+			"waits_for says what has to happen before a link becomes active, and who has to do it."}, t.links)
 	mcp.AddTool(s, &mcp.Tool{Name: toolLinkChange,
 		Description: "Prepare a falar link change for the user to confirm: invite (a new link for this session), redeem (an invite the user has; they paste it themselves), " +
 			"accept (a link the other side redeemed), scope, or revoke. Prepare one only when your user asks for it."}, t.linkChange)
@@ -400,8 +413,7 @@ func (t *tools) links(ctx context.Context, req *mcp.CallToolRequest, _ struct{})
 	}
 	out := linksOut{Links: make([]linkOut, 0, len(list))}
 	for _, l := range list {
-		out.Links = append(out.Links, linkOut{Link: l.Label, State: l.State, FilesIn: l.FilesIn, FilesOut: l.FilesOut, Wake: l.Wake,
-			AwaitsAcceptance: l.Role == daemon.LinkRoleInviter && l.State == daemon.LinkRedeemed})
+		out.Links = append(out.Links, linkOut{Link: l.Label, State: l.State, WaitsFor: waitsFor(l), FilesIn: l.FilesIn, FilesOut: l.FilesOut, Wake: l.Wake})
 	}
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil
