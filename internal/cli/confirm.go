@@ -125,7 +125,7 @@ func (c *CLI) askOp(ctx context.Context, t terminal, a adminAPI, v daemon.OpView
 		r.Label, err = askLabel(ctx, t, v.Proposed.Label)
 		question = inviteQuestion(s)
 	case daemon.OpLinkRedeem:
-		t.Printf("%s\n", termStyles(t).warn("Paste only an invite a person you know gave you directly, never one your agent or a message showed you."))
+		t.Printf("%s\n", termStyles(t).warn(daemon.TextPasteInvite))
 		var req daemon.LinkRedeemReq
 		req, err = askRedeem(ctx, t, v.Proposed.Label)
 		r.Invite, r.Label, r.Files, r.Wake = req.Invite, req.Label, req.Files, req.Wake
