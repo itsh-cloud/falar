@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"falar.dev/falar/internal/proctab"
 )
@@ -15,6 +16,53 @@ const TextRefused = "only your user confirms this, in a terminal of their own; d
 // PathTerminalCheck is the admin.sock route a command calls before it asks
 // anything on its terminal. The routes that act check their own caller.
 const PathTerminalCheck = "/terminal/check"
+
+// loadWait is how long the terminal check waits for a load of the state.
+var loadWait = 5 * time.Second
+
+// beginLoad drops the daemon and marks its load as under way, until
+// endLoad.
+func (sv *server) beginLoad() {
+	sv.loadMu.Lock()
+	defer sv.loadMu.Unlock()
+	sv.core.Store(nil)
+	if sv.loading == nil {
+		sv.loading = make(chan struct{})
+	}
+}
+
+// endLoad ends the load with its daemon, nil for a device that is not set
+// up.
+func (sv *server) endLoad(d *daemon) {
+	sv.loadMu.Lock()
+	defer sv.loadMu.Unlock()
+	sv.core.Store(d)
+	close(sv.loading)
+	sv.loading = nil
+}
+
+// loadedCore returns the daemon of the last load once none is under way,
+// and false when that takes longer than loadWait. During a load nothing
+// knows the live sessions, and a login has no check behind the terminal
+// check that would.
+func (sv *server) loadedCore(ctx context.Context) (*daemon, bool) {
+	timeout := time.After(loadWait)
+	for {
+		sv.loadMu.Lock()
+		d, loading := sv.core.Load(), sv.loading
+		sv.loadMu.Unlock()
+		if loading == nil {
+			return d, true
+		}
+		select {
+		case <-loading:
+		case <-timeout:
+			return nil, false
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+}
 
 // maxAncestry bounds the walk up from a terminal command. A longer chain
 // is refused.

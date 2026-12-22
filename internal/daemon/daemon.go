@@ -659,6 +659,9 @@ var (
 
 const setupPoll = 2 * time.Second
 
+// load is loadCore; tests replace it.
+var load = loadCore
+
 // Run is the daemon process: it holds the daemon lock, serves both sockets
 // and, once the device is set up, the relay connection, until ctx ends. It
 // works in the data directory, so it holds no directory of whoever started
@@ -693,6 +696,7 @@ func Run(ctx context.Context, dirs paths.Dirs) error {
 	}()
 	sv := newServer(log)
 	sv.shutdown = cancel
+	sv.beginLoad()
 	for _, s := range []struct {
 		path  string
 		admin bool
@@ -708,11 +712,12 @@ func Run(ctx context.Context, dirs paths.Dirs) error {
 		})
 	}
 	for {
-		d, st, err := loadCore(dirs, log)
+		sv.beginLoad()
+		d, st, err := load(dirs, log)
 		switch {
 		case err == nil:
 			log.Info("daemon running", "device", d.self.String())
-			sv.core.Store(d)
+			sv.endLoad(d)
 			// Detection and key pruning run outside run, so they go on
 			// while the relay refuses the token.
 			dctx, dcancel := context.WithCancel(ctx)
@@ -735,7 +740,7 @@ func Run(ctx context.Context, dirs paths.Dirs) error {
 				// with it.
 				waitNewToken(ctx, dirs, d.cfg.creds.DeviceToken)
 			}
-			sv.core.Store(nil)
+			sv.beginLoad()
 			dcancel()
 			detect.Wait()
 			if err := st.Close(); err != nil || ctx.Err() != nil {
@@ -746,6 +751,7 @@ func Run(ctx context.Context, dirs paths.Dirs) error {
 			log.Error("the daemon cannot start", "err", err)
 			return err
 		}
+		sv.endLoad(nil)
 		if !sleepCtx(ctx, setupPoll) {
 			return nil
 		}
