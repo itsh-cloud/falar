@@ -121,22 +121,28 @@ func TestLinkChangeActions(t *testing.T) {
 	}
 }
 
-func TestLinksAwaitAcceptance(t *testing.T) {
-	f := &fakeDaemon{links: []daemon.LinkInfo{
-		{Label: "a", Role: daemon.LinkRoleInviter, State: daemon.LinkRedeemed},
-		{Label: "b", Role: daemon.LinkRoleRedeemer, State: daemon.LinkRedeemed},
-		{Label: "c", Role: daemon.LinkRoleInviter, State: daemon.LinkInvited},
-		{Label: "d", Role: daemon.LinkRoleInviter, State: daemon.LinkActive},
-	}}
+// TestLinksWaitFor: a link that is not active yet says who has to act.
+func TestLinksWaitFor(t *testing.T) {
+	f, want := &fakeDaemon{}, []string{}
+	for _, c := range []struct{ role, state, want string }{
+		{daemon.LinkRoleInviter, daemon.LinkInvited, "the invite to be redeemed"},
+		{daemon.LinkRoleInviter, daemon.LinkRedeemed, "your user to accept it"},
+		{daemon.LinkRoleRedeemer, daemon.LinkRedeemed, "the other side to accept it"},
+		{daemon.LinkRoleRedeemer, daemon.LinkRedeeming, ""},
+		{daemon.LinkRoleInviter, daemon.LinkActive, ""},
+		{daemon.LinkRoleRedeemer, daemon.LinkActive, ""},
+		{daemon.LinkRoleInviter, daemon.LinkEnded, ""},
+	} {
+		f.links, want = append(f.links, daemon.LinkInfo{Label: "a", Role: c.role, State: c.state}), append(want, c.want)
+	}
 	var out linksOut
 	callTool(t, connect(t, f), "falar_links", nil, &out)
+	got := []string{}
 	for _, l := range out.Links {
-		if l.AwaitsAcceptance != (l.Link == "a") {
-			t.Errorf("%+v", l)
-		}
+		got = append(got, l.WaitsFor)
 	}
-	if len(out.Links) != 4 {
-		t.Fatalf("links %+v", out.Links)
+	if !slices.Equal(got, want) {
+		t.Fatalf("waits_for %q, want %q", got, want)
 	}
 }
 

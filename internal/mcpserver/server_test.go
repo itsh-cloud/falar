@@ -687,7 +687,7 @@ func TestNoLinkSetupTool(t *testing.T) {
 			}
 			continue
 		}
-		text := strings.ToLower(tool.Name + " " + strings.ReplaceAll(tool.Description, "awaits_acceptance marks a link the other side has redeemed and your user has not accepted yet.", ""))
+		text := strings.ToLower(tool.Name + " " + tool.Description)
 		for _, word := range []string{"invite", "redeem", "accept", "revoke", "scope", "create", "change", "end a link", "falar link "} {
 			if strings.Contains(text, word) {
 				t.Fatalf("tool %s offers %q: %s", tool.Name, word, tool.Description)
