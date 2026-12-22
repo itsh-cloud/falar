@@ -51,7 +51,7 @@ func TestCredentialsRoundTrip(t *testing.T) {
 
 func TestLoadConfig(t *testing.T) {
 	d := Dirs{Config: t.TempDir()}
-	if c, err := LoadConfig(d); err != nil || c.Relay != DefaultRelay {
+	if c, err := LoadConfig(d); err != nil || c.Relay != DefaultRelay || !c.UpdateCheck {
 		t.Fatalf("missing file: %+v %v", c, err)
 	}
 	if err := os.WriteFile(d.ConfigFile(), []byte(`{"relay":"https://relay.example"}`), 0o644); err != nil {
@@ -69,16 +69,24 @@ func TestLoadConfig(t *testing.T) {
 	if c, err := LoadConfig(d); err != nil || !c.WakeBypassSessions {
 		t.Fatalf("wake_bypass_sessions: %+v %v", c, err)
 	}
+	for text, want := range map[string]bool{`{"relay":"x"}`: true, `{"update_check":true}`: true, `{"update_check":false}`: false} {
+		if err := os.WriteFile(d.ConfigFile(), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := LoadConfig(d); err != nil || c.UpdateCheck != want {
+			t.Fatalf("%s: %+v %v", text, c, err)
+		}
+	}
 	if err := os.WriteFile(d.ConfigFile(), []byte(`{"relay":"x","other":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadConfig(d); err == nil {
-		t.Fatal("an unknown field was accepted")
+	if c, err := LoadConfig(d); err == nil || c.UpdateCheck {
+		t.Fatalf("an unknown field: %+v %v", c, err)
 	}
 	if err := os.Chmod(d.ConfigFile(), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadConfig(d); !errors.Is(err, ErrInsecureFile) {
-		t.Fatalf("a world-writable config: %v", err)
+	if c, err := LoadConfig(d); !errors.Is(err, ErrInsecureFile) || c.UpdateCheck {
+		t.Fatalf("a world-writable config: %+v %v", c, err)
 	}
 }

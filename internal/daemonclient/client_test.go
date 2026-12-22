@@ -29,8 +29,12 @@ func serveFake(t *testing.T, path string) {
 		return
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(daemon.Status{State: daemon.StateRunning, DeviceName: "alpha"})
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		st := daemon.Status{State: daemon.StateRunning, DeviceName: "alpha"}
+		if r.URL.Query().Get("latest") == "1" {
+			st.LatestVersion = "v0.4.0"
+		}
+		_ = json.NewEncoder(w).Encode(st)
 	})
 	mux.HandleFunc("POST /send", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -62,8 +66,11 @@ func TestDialStartsDaemon(t *testing.T) {
 		t.Fatalf("started %d times", starts.Load())
 	}
 	st, err := c.Status(context.Background())
-	if err != nil || st.State != daemon.StateRunning || st.DeviceName != "alpha" {
+	if err != nil || st.State != daemon.StateRunning || st.DeviceName != "alpha" || st.LatestVersion != "v0.4.0" {
 		t.Fatalf("status %+v %v", st, err)
+	}
+	if st, err := c.StatusDirs(context.Background()); err != nil || st.LatestVersion != "v0.4.0" {
+		t.Fatalf("status with directories %+v %v", st, err)
 	}
 	_, err = c.Send(context.Background(), daemon.SendReq{To: "x"})
 	var e *Error

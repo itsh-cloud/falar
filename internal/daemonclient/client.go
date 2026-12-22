@@ -236,14 +236,16 @@ func call[T any](ctx context.Context, c *Client, method, path string, in any) (T
 	return out, err
 }
 
+// Status asks for the latest release too; a daemon of an earlier release
+// leaves it out.
 func (c *Client) Status(ctx context.Context) (daemon.Status, error) {
-	return call[daemon.Status](ctx, c, http.MethodGet, "/status", nil)
+	return call[daemon.Status](ctx, c, http.MethodGet, "/status?latest=1", nil)
 }
 
 // StatusDirs is Status with each session's directory; a daemon of an
 // earlier release leaves it out.
 func (c *Client) StatusDirs(ctx context.Context) (daemon.Status, error) {
-	return call[daemon.Status](ctx, c, http.MethodGet, "/status?dirs=1", nil)
+	return call[daemon.Status](ctx, c, http.MethodGet, "/status?dirs=1&latest=1", nil)
 }
 
 // EndSession ends a live session of this device on the admin socket.

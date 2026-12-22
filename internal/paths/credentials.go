@@ -159,23 +159,25 @@ func writePrivate(path string, data []byte) error {
 }
 
 // Config is Config/config.json. WakeBypassSessions lets sessions in
-// bypass mode be woken.
+// bypass mode be woken. UpdateCheck lets the daemon look for a new release
+// once a day.
 type Config struct {
 	Relay              string `json:"relay"`
 	WakeBypassSessions bool   `json:"wake_bypass_sessions,omitempty"`
+	UpdateCheck        bool   `json:"update_check"`
 }
 
 // LoadConfig reads Config/config.json; a missing file or relay means
-// DefaultRelay. The file is not secret, but others must not be able to
+// DefaultRelay, and a missing update_check that it is on. The file is not secret, but others must not be able to
 // change where this device logs in.
 func LoadConfig(d Dirs) (Config, error) {
-	c := Config{Relay: DefaultRelay}
+	c := Config{Relay: DefaultRelay, UpdateCheck: true}
 	b, err := readOwned(d.ConfigFile(), 0o022)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
 	}
 	if err != nil {
-		return c, err
+		return Config{Relay: DefaultRelay}, err
 	}
 	if err := canonjson.DecodeStrict(b, &c); err != nil {
 		return Config{}, fmt.Errorf("paths: config: %w", err)

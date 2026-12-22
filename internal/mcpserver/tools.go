@@ -240,6 +240,7 @@ type statusOut struct {
 	Warnings   []string `json:"warnings"`
 	Unread     int      `json:"unread"`
 	Notice     string   `json:"notice,omitempty"`
+	Update     string   `json:"update,omitempty"`
 }
 
 type sentIn struct {
@@ -304,7 +305,7 @@ func addTools(s *mcp.Server, t *tools) {
 		Description: "Wait up to 50 seconds for a falar message, then return the unread messages like falar_read."}, t.wait)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_status",
 		Description: "Show the state of falar on this machine: state is running, not_set_up, token_refused or unknown, and detail says what that means for you; " +
-			"then the connection, alarms (any alarm pauses all messages) and warnings, newest first. " +
+			"then the connection, alarms (any alarm pauses all messages) and warnings, newest first, and update when a newer falar is available. " +
 			"What they ask of the user is for the user to do or decide: pass it on, and do not do it yourself."}, t.status)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_rename",
 		Description: "Set this session's label. Its name becomes this machine's name, a slash and the label; other sessions can address it by that name or by its ID."}, t.rename)
