@@ -14,13 +14,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The versions of Claude Code in which a dialog is known to reach the
-// person, to wait for them and to stay hidden from the model. Another
-// version may differ, so it gets no dialogs.
-const (
-	claudeCodeMin = "2.1.353"
-	claudeCodeMax = "2.1.354"
-)
+// claudeCodeMin is the lowest version of Claude Code that gets dialogs. In
+// it and in 2.1.354 a dialog is known to reach the person, to wait for them
+// and to stay hidden from the model. Later versions with the same major and
+// minor number are taken to behave the same, since a new one comes out
+// almost every day; any other version may differ.
+const claudeCodeMin = "2.1.353"
 
 // testedModes are the permission modes dialogs are used in, as hooks
 // report them.
@@ -41,15 +40,15 @@ type surface struct {
 // verified reports whether dialogs may be used on s.
 func (s surface) verified() bool {
 	return s.ClientName == "claude-code" && s.FormElicitation && s.ParentHarness == api.HarnessClaudeCode &&
-		s.Entrypoint == "cli" && !s.AgentSDK && versionBetween(s.ClientVersion, claudeCodeMin, claudeCodeMax) &&
+		s.Entrypoint == "cli" && !s.AgentSDK && dialogVersion(s.ClientVersion) &&
 		testedModes[s.PermissionMode] && !s.HooksFound
 }
 
-// versionBetween reports whether v is a version between low and high, both
-// included.
-func versionBetween(v, low, high string) bool {
-	p := parseVersion(v)
-	return p != nil && slices.Compare(parseVersion(low), p) <= 0 && slices.Compare(p, parseVersion(high)) <= 0
+// dialogVersion reports whether v is claudeCodeMin or a later version with
+// its major and minor number.
+func dialogVersion(v string) bool {
+	p, low := parseVersion(v), parseVersion(claudeCodeMin)
+	return p != nil && slices.Equal(p[:2], low[:2]) && p[2] >= low[2]
 }
 
 // parseVersion reads three dotted numbers, or returns nil.
