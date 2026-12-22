@@ -200,7 +200,7 @@ func TestUpgradeNeverBack(t *testing.T) {
 	for _, latest := range []string{"v0.3.0", "v0.2.9", "v0.0.1"} {
 		u := newUpgradeHarness(t)
 		u.latest = latest
-		if code, out := u.upgrade(t.Context()); code != 0 || out != "falar v0.3.0 is the latest version.\n" || u.downloads != 0 {
+		if code, out := u.upgrade(t.Context()); code != 0 || out != "falar v0.3.0 is up to date.\n" || u.downloads != 0 {
 			t.Errorf("%s: exit %d, %d downloads:\n%s", latest, code, u.downloads, out)
 		}
 		u.unchanged(latest)
@@ -214,7 +214,7 @@ func TestUpgradeCheck(t *testing.T) {
 		want            string
 	}{
 		{"v0.3.0", "v0.4.0", buildRelease, "falar v0.3.0 is running; the latest version is v0.4.0.\nRun falar upgrade to update.\n"},
-		{"v0.4.0", "v0.4.0", buildRelease, "falar v0.4.0 is the latest version.\n"},
+		{"v0.4.0", "v0.4.0", buildRelease, "falar v0.4.0 is up to date.\n"},
 		{"v0.5.0", "v0.4.0", buildRelease, "falar v0.5.0 is running; the latest version is v0.4.0.\n"},
 		{"dev", "v0.4.0", buildSource, "falar dev is running; the latest version is v0.4.0.\nRun falar upgrade to update.\n"},
 	} {
