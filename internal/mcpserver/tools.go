@@ -49,6 +49,8 @@ type tools struct {
 	harness string
 	ppid    int
 	workdir string
+	// harnessFacts replaces what harnessSurface reads; tests set it.
+	harnessFacts func() surface
 
 	mu sync.Mutex // guards the fields below; falar_rename changes self
 	// bound is set once self is registered; for Codex, sessionID is the
