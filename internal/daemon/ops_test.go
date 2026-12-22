@@ -667,6 +667,23 @@ func TestConfirmRouteWaysIn(t *testing.T) {
 	if code, msg := call(t, below, http.MethodGet, OpPath(mine, ""), nil, nil); code != http.StatusOK {
 		t.Errorf("the view of the own operation: %d %s", code, msg)
 	}
+	// The session's own falar mcp, but not of Claude Code: the routes
+	// refuse it like any other caller below the harness.
+	was := n.stored(own)
+	foreignHarness := was
+	foreignHarness.Harness = api.HarnessOther
+	if err := n.d.store.UpsertSession(foreignHarness); err != nil {
+		t.Fatal(err)
+	}
+	if code, msg := call(t, below, http.MethodGet, OpPath(mine, ""), nil, nil); code != http.StatusForbidden || msg != TextRefused {
+		t.Errorf("the view for another harness's falar mcp: %d %s", code, msg)
+	}
+	if code, msg := post(below, mine, OpConfirm{Digest: digest, Dialog: true}); code != http.StatusForbidden || msg != TextRefused {
+		t.Errorf("a dialog answer from another harness's falar mcp: %d %s", code, msg)
+	}
+	if err := n.d.store.UpsertSession(was); err != nil {
+		t.Fatal(err)
+	}
 	if code, msg := post(below, mine, OpConfirm{Digest: digest}); code != http.StatusForbidden || msg != TextRefused {
 		t.Errorf("without a dialog below the harness: %d %s", code, msg)
 	}
