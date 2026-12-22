@@ -392,10 +392,10 @@ func TestMigrationSessionStarts(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	got, ok, err := s.Session("sa")
-	if err != nil || !ok || got.HarnessPID != 7 || got.HarnessStart != 0 || got.MCPPID != 0 || got.MCPStart != 0 {
+	if err != nil || !ok || got.HarnessPID != 7 || got.HarnessStart != 0 || got.MCPPID != 0 || got.MCPStart != 0 || got.UserEnded {
 		t.Fatalf("migrated session: %+v %v %v", got, ok, err)
 	}
-	got.HarnessStart, got.MCPPID, got.MCPStart = 11, 22, 33
+	got.HarnessStart, got.MCPPID, got.MCPStart, got.UserEnded = 11, 22, 33, true
 	if err := s.UpsertSession(got); err != nil {
 		t.Fatal(err)
 	}

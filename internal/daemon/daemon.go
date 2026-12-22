@@ -585,6 +585,7 @@ func cutForLog(s string) string {
 
 var (
 	errUnknownSession = userErr(http.StatusNotFound, "unknown session")
+	errUserEnded      = userErr(http.StatusGone, "the user ended this session with falar sessions end, so it can no longer use falar; do not try another way")
 	errStopped        = userErr(http.StatusConflict, "%s", TextStopped)
 )
 
