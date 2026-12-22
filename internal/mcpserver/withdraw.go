@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
@@ -30,24 +29,24 @@ const (
 	placeholderWithdrawEmail        = "PLACEHOLDER: receipt address"
 	placeholderWithdrawEmailHelp    = "PLACEHOLDER: where the receipt goes"
 	placeholderWithdrawConfirm      = "PLACEHOLDER: confirm"
-	placeholderWithdrawConfirmHelp  = "PLACEHOLDER: what confirming does"
+	placeholderWithdrawYes          = "PLACEHOLDER: yes"
 	placeholderWithdrawMayHaveGone  = "PLACEHOLDER: it is open whether the withdrawal arrived"
 	placeholderWithdrawNoWithdrawal = "PLACEHOLDER: no outcome"
 )
 
 func noReceipt(v daemon.OpView) bool {
-	return slices.Contains(v.Facts, daemon.OpFact{Label: daemon.FactReceipt, Value: daemon.NoReceipt})
+	return fact(v, daemon.FactReceipt) == daemon.NoReceipt
 }
 
 // askWithdraw completes r, the form of a withdrawal. It asks for an address
 // only when the account has none.
 func askWithdraw(v daemon.OpView, r round) round {
-	r.Message += "\n" + placeholderWithdrawText
+	r.Message = message("falar: "+daemon.OpTitle(v.Kind), placeholderWithdrawText)
 	r.Fields = []field{{Name: "name1", Title: placeholderWithdrawName, Description: placeholderWithdrawNameHelp}}
 	if noReceipt(v) {
 		r.Fields = append(r.Fields, field{Name: "email1", Title: placeholderWithdrawEmail, Description: placeholderWithdrawEmailHelp})
 	}
-	r.Fields = append(r.Fields, confirmField(placeholderWithdrawConfirm, placeholderWithdrawConfirmHelp))
+	r.Fields = append(r.Fields, answerField(v, placeholderWithdrawConfirm, placeholderWithdrawYes))
 	return r
 }
 

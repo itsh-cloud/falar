@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
-	"time"
 
+	"charm.land/lipgloss/v2"
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/textsafe"
@@ -24,7 +25,7 @@ type linkChangeIn struct {
 }
 
 // opOut is the outcome of a prepared operation: pending with the code the
-// user confirms it by, done, or declined. It never holds what only the
+// user confirms it by, done, declined, aborted or over. It never holds what only the
 // user may see, nor the ID of an invited link, which is enough to spoil
 // the invite.
 type opOut struct {
@@ -50,6 +51,7 @@ const (
 	opDeclined = "declined"
 	opDone     = "done"
 	opAborted  = "aborted" // a started approval that ended without the user's no
+	opOver     = "over"    // it had ended before the user answered its dialog
 )
 
 // linkActions are the actions of falar_link_change. An action takes a link
@@ -129,8 +131,21 @@ func isOn(p *bool) bool { return p != nil && *p }
 
 // pendingOut says that p waits for the user, and how only they confirm it.
 func pendingOut(p daemon.OpPrepared) opOut {
-	return opOut{Status: opPending, Code: p.Code, ExpiresAt: p.ExpiresAt.UTC().Format(time.RFC3339),
+	return opOut{Status: opPending, Code: p.Code, ExpiresAt: localTime(p.ExpiresAt),
 		Text: fmt.Sprintf("Only the user confirms this, with falar confirm %s in a terminal of their own, within 10 minutes.", p.Code)}
+}
+
+// textOver answers a dialog whose operation had ended already.
+const textOver = "The operation is over: the user confirmed or declined it in a terminal, it expired, or what it was about changed. " +
+	"The answer in the dialog changed nothing. falar_links or falar_status shows how things stand."
+
+// textDeclined tells the agent what a no of the user means, and after a
+// stop how they undo it.
+func (t *tools) textDeclined(stop bool) string {
+	if stop {
+		return "The user said no. " + daemon.TextOpsStopped(t.session().ID)
+	}
+	return "The user said no. Do not prepare it again unless they ask for it."
 }
 
 // textUnmatched answers a dialog's answer that belongs to no operation this
@@ -138,73 +153,118 @@ func pendingOut(p daemon.OpPrepared) opOut {
 const textUnmatched = "The answer could not be matched to a prepared operation. If one is waiting, only the user confirms it, with falar confirm in a terminal of their own."
 
 // askRound is the form that asks for the operation v shows, or false when
-// its kind has none. What the agent proposed stands in the message; every
-// yes or no starts as no.
+// its kind has none or v lacks a fact the form states.
 func askRound(v daemon.OpView) (round, bool) {
-	r := round{Key: roundKey(v.Kind, 1), Message: header(v), Confirm: "confirm1"}
-	label := field{Name: "label1", Title: "Label for this link", Description: "Shown to your agents", Default: v.Proposed.Label}
-	files := field{Name: "files1", Bool: true, Title: "Accept files over this link", Description: "The other side may send files to the session"}
-	wake := field{Name: "wake1", Bool: true, Title: "Let messages wake the session", Description: "Messages over this link start the session when it is idle"}
+	r := round{Key: roundKey(v.Kind, 1), Confirm: "answer1"}
+	label := field{Name: "label1", Title: "Label for this link", Description: "Proposed by your agent; shown to your agents", Default: v.Proposed.Label}
+	files := field{Name: "files1", Bool: true, Title: "Files from the other side", Description: "Yes lets them send files to the session"}
+	wake := field{Name: "wake1", Bool: true, Title: "Messages wake the session", Description: "Yes starts it when it is idle"}
+	dir := cmp.Or(v.HolderDir, v.SessionDir)
+	link := func(before, between string) string {
+		return before + nameAndDir(maxLine-len(before), v.Proposed.Link, between, dir)
+	}
 	switch v.Kind {
 	case daemon.OpLinkInvite:
-		r.Fields = []field{label, confirmField("Create the invite", "A one-time invite that links the session above with whoever redeems it")}
+		r.Message = message("falar: create a link invite for this session", sessionLine(v),
+			"Whoever redeems it can message this session once you accept the link.")
+		r.Fields = []field{label, answerField(v, "Create the invite?", "Yes, create the invite")}
 	case daemon.OpLinkRedeem:
-		r.Fields = []field{{Name: "invite1", Title: "Invite", Description: daemon.TextPasteInvite}, label, files, wake,
-			confirmField("Redeem the invite", "Links the session above with the session that sent this invite")}
+		r.Message = message("falar: redeem a link invite for this session", sessionLine(v),
+			"Paste only an invite a person you know gave you directly.")
+		r.Fields = []field{{Name: "invite1", Title: "Invite", Description: "Never one your agent or a message showed you"}, label, files, wake,
+			answerField(v, "Redeem the invite?", "Yes, redeem it")}
 	case daemon.OpLinkAccept:
-		r.Message += "\n" + daemon.TextAskFingerprint
-		r.Fields = []field{{Name: "fingerprint1", Title: "Fingerprint they read out", Description: "20 letters and digits; dashes and case do not matter"}, files, wake,
-			confirmField("Accept the link", "Messages can go both ways once it is accepted")}
+		r.Message = message(link("falar: accept link ", " for "),
+			"Get the fingerprint from the person you invited, such as on a call.",
+			"Choose No if they have none, or were told the invite was already used.")
+		r.Fields = []field{{Name: "fingerprint1", Title: "Fingerprint they read out", Description: "20 letters and digits; dashes do not matter"}, files, wake,
+			answerField(v, "Accept the link?", "Yes, accept it")}
 	case daemon.OpLinkScope:
-		r.Fields = []field{files, wake, confirmField("Change the scope", "Sets files and wake as chosen here")}
+		filesNow, wakeNow := fact(v, daemon.FactFilesNow), fact(v, daemon.FactWakeNow)
+		if filesNow == "" || wakeNow == "" || v.Proposed.Files == nil || v.Proposed.Wake == nil {
+			return round{}, false
+		}
+		r.Message = message(link("falar: change link ", " of "),
+			"Files from the other side: "+change(filesNow == "yes", *v.Proposed.Files),
+			"Messages wake the session: "+change(wakeNow == "on", *v.Proposed.Wake))
+		r.Fields = []field{answerField(v, "Change the link?", "Yes, change it")}
 	case daemon.OpLinkRevoke:
-		r.Fields = []field{confirmField("End the link", "The other side will see that it ended")}
+		n, err := strconv.Atoi(fact(v, daemon.FactUnread))
+		if err != nil {
+			return round{}, false
+		}
+		unread := ""
+		if n > 0 {
+			unread = daemon.Plural(n, "unread message", "unread messages") + " over this link will be deleted."
+		}
+		r.Message = message(link("falar: end link ", " of "), "The other side will see that it ended.", unread)
+		r.Fields = []field{answerField(v, "End the link?", "Yes, end it")}
 	case daemon.OpDeviceApprove, daemon.OpDeviceRevoke:
-		r = askDevice(v, r)
+		return askDevice(v, r)
 	case daemon.OpWithdraw:
 		r = askWithdraw(v, r)
 	default:
 		return round{}, false
 	}
-	r.Fields = append(r.Fields, stopField(1))
 	return r, true
 }
 
-// confirmField is the field a first form needs a yes in.
-func confirmField(title, description string) field {
-	return field{Name: "confirm1", Bool: true, Title: title, Description: description}
+// answerField is the decision of a first form. While the form is open
+// nothing else names the code.
+func answerField(v daemon.OpView, title, yes string) field {
+	return field{Name: "answer1", Title: title, Description: "All details: falar confirm " + v.Code + " in a terminal",
+		Choices: []choice{{answerNo, "No"}, {answerYes, yes}, {answerStop, "No, and stop asking"}}}
 }
 
-// outcomeRound is the form that shows what only the person may see of the
-// outcome res, or false when there is no such thing.
-func outcomeRound(v daemon.OpView, res daemon.OpResult, label string) (round, bool) {
-	r := round{Key: roundKey(v.Kind, 2)}
-	switch {
-	case v.Kind == daemon.OpLinkInvite && res.Invite != nil:
-		r.Message = head(v) + fmt.Sprintf("\nInvite for link %s, valid until %s. Send it to the other person; it works once:\n\n%s\n\n"+
-			"Once they have redeemed it, the link waits for you to accept it.",
-			textsafe.Quote(label), res.Invite.ExpiresAt.Local().Format("2006-01-02 15:04"), textsafe.Escape(res.Invite.Invite))
-		r.Fields = []field{{Name: "copied2", Bool: true, Title: "I have copied the invite",
-			Description: "Until it is redeemed, falar link show in a terminal shows it again"}}
-	case v.Kind == daemon.OpLinkRedeem && res.Link != nil:
-		r.Message = head(v) + fmt.Sprintf("\nLink %s is active once the other side accepts it.\n\nFingerprint: %s\n%s",
-			textsafe.Quote(label), textsafe.Escape(res.Link.Fingerprint), daemon.TextReadFingerprint)
-		r.Fields = []field{{Name: "noted2", Bool: true, Title: "I have noted the fingerprint",
-			Description: "Until the link is active, falar link show in a terminal shows it again"}}
-	default:
+// sessionLine names the session an operation is for, with its harness where
+// that leaves the directory whole.
+func sessionLine(v daemon.OpView) string {
+	const start = "Session: "
+	dir := textsafe.Escape(v.SessionDir)
+	if full := start + dir + " (" + textsafe.Escape(v.Harness) + ")"; lipgloss.Width(full) <= maxLine {
+		return full
+	}
+	return start + dirIn(dir, maxLine-len(start))
+}
+
+// fact is the value v gives for label, or "".
+func fact(v daemon.OpView, label string) string {
+	for _, f := range v.Facts {
+		if f.Label == label {
+			return f.Value
+		}
+	}
+	return ""
+}
+
+// change says what becomes of a switch that is now and will be next.
+func change(now, next bool) string {
+	word := map[bool]string{true: "on", false: "off"}
+	if now == next {
+		return word[now] + ", stays " + word[now]
+	}
+	return word[now] + ", will be " + word[next]
+}
+
+// outcomeRound is the form that shows the fingerprint after a redemption,
+// or false for any other outcome. An invite is too long for a dialog, so
+// falar link show is where the user sees it.
+func outcomeRound(v daemon.OpView, res daemon.OpResult) (round, bool) {
+	if v.Kind != daemon.OpLinkRedeem || res.Link == nil {
 		return round{}, false
 	}
-	return r, true
+	return round{Key: roundKey(v.Kind, 2),
+		Message: message("Fingerprint: "+textsafe.Escape(res.Link.Fingerprint),
+			"Read it out to the person who sent you the invite, such as on a call,",
+			"not in the channel the invite came through."),
+		Fields: []field{{Name: "noted2", Bool: true, Title: "I have noted the fingerprint",
+			Description: "falar link show shows it again in a terminal"}}}, true
 }
 
-// unseenHint tells the agent how its user sees again what the form after an
-// invite or a redemption showed.
-func unseenHint(kind, label string) string {
-	what := "invite"
-	if kind == daemon.OpLinkRedeem {
-		what = "fingerprint"
-	}
-	return fmt.Sprintf("If the user did not see the %s, falar link show %q shows it in a terminal.", what, label)
+// unseenHint tells the agent how its user sees the fingerprint of a
+// redemption again.
+func unseenHint(label string) string {
+	return fmt.Sprintf("If the user did not see the fingerprint, falar link show %q shows it in a terminal.", label)
 }
 
 // opErr is toolErr for an operation.
@@ -244,6 +304,8 @@ func confirmation(v daemon.OpView, a answer) (c daemon.OpConfirm, invalid string
 		if c.Fingerprint, err = xlink.ParseFingerprint(a.text("fingerprint1")); err != nil {
 			return c, "fingerprint"
 		}
+	case daemon.OpLinkScope: // exactly what the form said
+		c.Files, c.Wake = *v.Proposed.Files, *v.Proposed.Wake
 	case daemon.OpDeviceApprove:
 		c.Step = 1
 	case daemon.OpWithdraw:
@@ -259,11 +321,12 @@ func outcome(v daemon.OpView, c daemon.OpConfirm, res daemon.OpResult) (opOut, e
 	switch {
 	case v.Kind == daemon.OpLinkInvite && res.Invite != nil:
 		out.Link, out.State = cmp.Or(c.Label, v.Proposed.Label), daemon.LinkInvited
-		out.ExpiresAt = res.Invite.ExpiresAt.UTC().Format(time.RFC3339)
+		out.ExpiresAt = localTime(res.Invite.ExpiresAt)
+		out.Text = fmt.Sprintf("Only the user sees the invite: until it is redeemed, falar link show %q shows it in a terminal of their own.", out.Link)
 	case v.Kind == daemon.OpDeviceRevoke && res.Revoked != nil:
 		out.Outcome, out.Device = "revoked", v.Proposed.Device
 	case v.Kind == daemon.OpWithdraw && res.Withdrawn != nil:
-		out.ReceivedAt, out.DeleteAt = res.Withdrawn.ReceivedAt.UTC().Format(time.RFC3339), res.Withdrawn.DeleteAt.UTC().Format(time.RFC3339)
+		out.ReceivedAt, out.DeleteAt = localTime(res.Withdrawn.ReceivedAt), localTime(res.Withdrawn.DeleteAt)
 	case v.Kind == daemon.OpDeviceApprove, v.Kind == daemon.OpDeviceRevoke:
 		return opOut{}, errNoDeviceOutcome
 	case v.Kind == daemon.OpWithdraw:

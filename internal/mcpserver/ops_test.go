@@ -28,6 +28,13 @@ func (f *fakeDaemon) DeclineOp(_ context.Context, id string, r daemon.OpDecline)
 	return f.declineErr
 }
 
+func (f *fakeDaemon) OpWaits(_ context.Context, session, id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waitsAsked = append(f.waitsAsked, session+" "+id)
+	return !f.over, f.waitsErr
+}
+
 type opDecline struct {
 	id string
 	r  daemon.OpDecline
@@ -41,7 +48,7 @@ func TestLinkChangePending(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("error %+v", res.Content)
 	}
-	want := opOut{Status: "pending", Code: "L-K7Q2", ExpiresAt: "2026-12-20T10:10:00Z",
+	want := opOut{Status: "pending", Code: "L-K7Q2", ExpiresAt: "2026-12-20T11:10:00+01:00",
 		Text:   "Only the user confirms this, with falar confirm L-K7Q2 in a terminal of their own, within 10 minutes.",
 		Unread: 1, Notice: "You have 1 unread falar message. Read it with falar_read."}
 	if out != want {
@@ -145,7 +152,7 @@ func TestStatusLinkPending(t *testing.T) {
 	cs := connect(t, f)
 	var out statusOut
 	callTool(t, cs, "falar_status", nil, &out)
-	want := []string{`Link "to beta" was redeemed by the other side; ask the user whether to accept it. (once, 2026-11-21 12:00 UTC)`}
+	want := []string{`Link "to beta" was redeemed by the other side; ask the user whether to accept it. (once, 2026-11-21 13:00 +01:00)`}
 	if !slices.Equal(out.Warnings, want) {
 		t.Fatalf("warnings %q, want %q", out.Warnings, want)
 	}

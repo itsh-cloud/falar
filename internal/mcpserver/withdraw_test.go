@@ -23,7 +23,7 @@ func TestWithdrawAlwaysCodePath(t *testing.T) {
 	}
 	var out opOut
 	res := callTool(t, cs, "falar_withdraw", nil, &out)
-	want := opOut{Status: opPending, Code: "L-K7Q2", ExpiresAt: "2026-12-20T10:10:00Z",
+	want := opOut{Status: opPending, Code: "L-K7Q2", ExpiresAt: "2026-12-20T11:10:00+01:00",
 		Text: "Only the user confirms this, with falar confirm L-K7Q2 in a terminal of their own, within 10 minutes."}
 	if res.IsError || out != want {
 		t.Fatalf("out %+v, %+v", out, res.Content)
@@ -63,15 +63,15 @@ func TestWithdrawNoDialog(t *testing.T) {
 
 func TestWithdrawDialogPathBuilt(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
-		for receipt, fields := range map[string]string{testReceipt: "name1 confirm1 stop1", daemon.NoReceipt: "name1 email1 confirm1 stop1"} {
-			content := map[string]any{"name1": "Eve", "confirm1": true}
+		for receipt, fields := range map[string]string{testReceipt: "name1 answer1", daemon.NoReceipt: "name1 email1 answer1"} {
+			content := map[string]any{"name1": "Eve", "answer1": "yes"}
 			want := daemon.OpConfirm{Digest: testDigest, Dialog: true, Name: "Eve"}
 			if receipt == daemon.NoReceipt {
 				content["email1"], want.Email = testReceipt, testReceipt
 			}
 			h := newWithdrawHarness(t, version, receipt).answer(accept(content))
 			out, res := h.change()
-			if done := (opOut{Status: "done", ReceivedAt: "2026-12-20T10:10:00Z", DeleteAt: "2026-12-23T10:10:00Z"}); res.IsError || out != done {
+			if done := (opOut{Status: "done", ReceivedAt: "2026-12-20T11:10:00+01:00", DeleteAt: "2026-12-23T11:10:00+01:00"}); res.IsError || out != done {
 				t.Fatalf("out %+v, %+v", out, res.Content)
 			}
 			if !slices.Equal(h.admin.confirms, []daemon.OpConfirm{want}) {
@@ -82,9 +82,9 @@ func TestWithdrawDialogPathBuilt(t *testing.T) {
 				t.Errorf("receipt %q: fields %q, message %q", receipt, got, r.Message)
 			}
 		}
-		for _, a := range []*mcp.ElicitResult{{Action: "cancel"}, {Action: "decline"}, accept(map[string]any{"confirm1": false})} {
+		for _, a := range []*mcp.ElicitResult{{Action: "cancel"}, {Action: "decline"}, accept(map[string]any{"answer1": "no"})} {
 			h := newWithdrawHarness(t, version, testReceipt).answer(a)
-			if out, res := h.change(); res.IsError || out != (opOut{Status: "declined"}) || len(h.f.declines) != 1 || len(h.admin.confirms) != 0 {
+			if out, res := h.change(); res.IsError || out != declined || len(h.f.declines) != 1 || len(h.admin.confirms) != 0 {
 				t.Errorf("%s: %+v", a.Action, out)
 			}
 		}
@@ -94,7 +94,7 @@ func TestWithdrawDialogPathBuilt(t *testing.T) {
 func TestWithdrawResultsCarryNoName(t *testing.T) {
 	const name = "Eve Example"
 	eachGeneration(t, func(t *testing.T, version string) {
-		yes := map[string]any{"name1": name, "email1": testReceipt, "confirm1": true}
+		yes := map[string]any{"name1": name, "email1": testReceipt, "answer1": "yes"}
 		for ending, c := range map[string]struct {
 			content map[string]any
 			err     error
@@ -102,9 +102,9 @@ func TestWithdrawResultsCarryNoName(t *testing.T) {
 			sent    bool
 		}{
 			"done":         {yes, nil, `"done"`, true},
-			"no name":      {map[string]any{"name1": name + "\n", "email1": testReceipt, "confirm1": true}, nil, "not a valid name", false},
-			"no address":   {map[string]any{"name1": name, "email1": testReceipt + "@", "confirm1": true}, nil, "not a valid receipt address", false},
-			"none entered": {map[string]any{"name1": name, "confirm1": true}, nil, "not a valid receipt address", false},
+			"no name":      {map[string]any{"name1": name + "\n", "email1": testReceipt, "answer1": "yes"}, nil, "not a valid name", false},
+			"no address":   {map[string]any{"name1": name, "email1": testReceipt + "@", "answer1": "yes"}, nil, "not a valid receipt address", false},
+			"none entered": {map[string]any{"name1": name, "answer1": "yes"}, nil, "not a valid receipt address", false},
 			"refused":      {yes, &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}, "L-K7Q2", true},
 			"no answer":    {yes, &daemonclient.Error{Status: http.StatusGatewayTimeout, Text: "the connection failed"}, placeholderWithdrawMayHaveGone, true},
 			"no daemon":    {yes, daemonclient.ErrNoDaemon, placeholderWithdrawMayHaveGone, true},

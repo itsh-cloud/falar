@@ -103,7 +103,7 @@ func TestWarningTexts(t *testing.T) {
 		{"counter_gap", b, "1 message from device " + b + " may be missing", "1 message from d" + beta + " may be missing."},
 		{"link_gap", "l1", `link "acme": 1 messages from the other side may be missing`, `Link "acme": 1 message from the other side may be missing.`},
 		{"send_refused", b, "a queued message to device " + b + " was refused: the queue is full", "A queued message to d" + beta + " was refused: the queue is full."},
-		{"other", "x", "since 2026-11-20T10:00:00+02:00 on " + b, "Since 2026-11-20 08:00 UTC on " + b[:8] + "."},
+		{"other", "x", "since 2026-11-20T10:00:00+02:00 on " + b, "Since 2026-11-20 09:00 +01:00 on " + b[:8] + "."},
 		{"enroll_link", b, "enroll link at seq 7 signed by " + b, "D" + beta + " added an enrollment key"},
 		{"silent_peer", b, "device " + b + " has sent nothing that shows its own change at chain position 4", "D" + beta + " changed the device list"},
 		{"isolated", me, "no other device has confirmed this device's change at chain position 9", "This device may be cut off"},
@@ -133,7 +133,7 @@ func TestWarningsOrderAndCounts(t *testing.T) {
 		{Kind: "c", Detail: "second", Count: 3, LastAt: lastAt},
 		{Kind: "b", Detail: "first", Count: 1, LastAt: lastAt},
 	}}
-	want := []string{"First. (once, 2026-11-21 12:00 UTC)", "Second. (3 times, last 2026-11-21 12:00 UTC)", "Oldest. (once, 2026-11-21 11:00 UTC)",
+	want := []string{"First. (once, 2026-11-21 13:00 +01:00)", "Second. (3 times, last 2026-11-21 13:00 +01:00)", "Oldest. (once, 2026-11-21 12:00 +01:00)",
 		"1 more warning is not shown."}
 	if got := warnings(st, names); !slices.Equal(got, want) {
 		t.Fatalf("warnings %q, want %q", got, want)

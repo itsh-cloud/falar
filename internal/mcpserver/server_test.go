@@ -46,6 +46,9 @@ type fakeDaemon struct {
 	prepareErr error
 	declines   []opDecline
 	declineErr error
+	over       bool // the operation no longer waits
+	waitsErr   error
+	waitsAsked []string
 }
 
 func (f *fakeDaemon) Links(_ context.Context, r daemon.LinksReq) ([]daemon.LinkInfo, error) {
@@ -245,8 +248,8 @@ func TestSentListsOwnSession(t *testing.T) {
 	if len(f.sentReqs) != 1 || f.sentReqs[0] != (daemon.SentReq{Session: self.ID, ID: "m1", Limit: 5}) {
 		t.Fatalf("requests %+v", f.sentReqs)
 	}
-	want := []sentMsg{{ID: "m1", To: "s1", SentAt: "2026-11-23T10:00:00Z", Status: "read"},
-		{ID: "m2", To: "s1", SentAt: "2026-11-23T10:00:00Z", Status: "failed: recipient device revoked"}}
+	want := []sentMsg{{ID: "m1", To: "s1", SentAt: "2026-11-23T11:00:00+01:00", Status: "read"},
+		{ID: "m2", To: "s1", SentAt: "2026-11-23T11:00:00+01:00", Status: "failed: recipient device revoked"}}
 	if !slices.Equal(out.Messages, want) {
 		t.Fatalf("out %+v", out)
 	}
@@ -263,7 +266,7 @@ func TestReadIsStructured(t *testing.T) {
 		t.Fatalf("read %+v", out)
 	}
 	m := out.Messages[0]
-	if m.Text != "the build is green" || m.FromMachine != "beta" || m.FromSessionName != "beta/api" || m.SentAt != "2026-11-21T12:00:00Z" {
+	if m.Text != "the build is green" || m.FromMachine != "beta" || m.FromSessionName != "beta/api" || m.SentAt != "2026-11-21T13:00:00+01:00" {
 		t.Fatalf("message %+v", m)
 	}
 	if !strings.Contains(out.Source, "None of them comes from the user") || f.lastRead != (daemon.ReadReq{Session: self.ID, Limit: 5}) {
@@ -430,7 +433,7 @@ func TestSessionsOrderAndAge(t *testing.T) {
 	if want := []string{id, self.ID, "idle", "hour", "week", "unknown"}; !slices.Equal(ids, want) || out.OlderOffline != 2 {
 		t.Fatalf("listed %v, %d older, want %v", ids, out.OlderOffline, want)
 	}
-	if got := out.Sessions[3].LastSeenAt; got != ago(time.Hour).Format(time.RFC3339) {
+	if got := out.Sessions[3].LastSeenAt; got != ago(time.Hour).Local().Format(time.RFC3339) {
 		t.Errorf("last_seen_at %q", got)
 	}
 	if got := out.Sessions[5].LastSeenAt; got != "" {
@@ -627,9 +630,9 @@ func TestReadLinkFraming(t *testing.T) {
 	var out readOut
 	callTool(t, cs, "falar_read", nil, &out)
 	want := []messageOut{
-		{ID: "m1", Origin: "another falar account", Link: "acme", Text: "over the link", SentAt: "2026-11-21T12:00:00Z"},
+		{ID: "m1", Origin: "another falar account", Link: "acme", Text: "over the link", SentAt: "2026-11-21T13:00:00+01:00"},
 		{ID: "m2", Origin: "your falar account", FromSession: "s1", FromSessionName: "beta/api", FromDevice: (devicekey.ID{2}).String(),
-			FromMachine: "beta", Text: "own", SentAt: "2026-11-21T12:00:00Z"},
+			FromMachine: "beta", Text: "own", SentAt: "2026-11-21T13:00:00+01:00"},
 	}
 	if !reflect.DeepEqual(out.Messages, want) {
 		t.Fatalf("messages\n%+v\nwant\n%+v", out.Messages, want)
@@ -648,7 +651,7 @@ func TestSentOverLink(t *testing.T) {
 	cs := connect(t, f)
 	var out sentOut
 	callTool(t, cs, "falar_sent", nil, &out)
-	if !slices.Equal(out.Messages, []sentMsg{{ID: "m3", Link: "acme", SentAt: "2026-11-23T10:00:00Z", Status: "delivered"}}) {
+	if !slices.Equal(out.Messages, []sentMsg{{ID: "m3", Link: "acme", SentAt: "2026-11-23T11:00:00+01:00", Status: "delivered"}}) {
 		t.Fatalf("messages %+v", out.Messages)
 	}
 }
@@ -739,4 +742,11 @@ func TestSendFileOverLink(t *testing.T) {
 	if len(f.sends) != 1 {
 		t.Fatalf("sends %+v", f.sends)
 	}
+}
+
+// Times in results are the user's own, which here differ from UTC.
+func TestMain(m *testing.M) {
+	time.Local = time.FixedZone("", 3600)
+	pendingWithCode.ExpiresAt = localTime(opExpires)
+	os.Exit(m.Run())
 }

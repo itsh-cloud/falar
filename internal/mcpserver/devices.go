@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
+	"strconv"
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
@@ -40,31 +40,61 @@ func (t *tools) deviceChange(ctx context.Context, req *mcp.CallToolRequest, in d
 	return t.prepareOrResume(ctx, req, toolDeviceChange, kind, daemon.OpParams{Device: in.Device})
 }
 
-// askDevice completes r, the first form of a device operation.
-func askDevice(v daemon.OpView, r round) round {
-	if v.Kind == daemon.OpDeviceRevoke {
-		if slices.Contains(v.Facts, daemon.OpFact{Label: daemon.FactThisDevice, Value: "yes"}) {
-			r.Message += "\n" + daemon.TextRevokeSelf
+// askDevice completes r, the first form of a device operation, or returns
+// false when v lacks a fact the form states.
+func askDevice(v daemon.OpView, r round) (round, bool) {
+	id := fact(v, daemon.FactDeviceID)
+	if v.Kind == daemon.OpDeviceApprove {
+		waiting, err := strconv.Atoi(fact(v, daemon.FactWaiting))
+		if err != nil || id == "" {
+			return round{}, false
 		}
-		r.Fields = []field{confirmField("Revoke the device", "It can no longer use falar with this account")}
-		return r
+		compare := `Compare the ID with the line "This device:" on the new machine.`
+		if waiting > 1 {
+			compare = fmt.Sprintf(`%d devices wait. Compare the ID with "This device:" on the new machine.`, waiting)
+		}
+		r.Message = message("falar: add device "+textsafe.Escape(id)+" to your account", compare,
+			"Choose No unless you just ran falar login on a machine in front of you.")
+		r.Fields = []field{answerField(v, "Start the approval?", "Yes, show me the code")}
+		return r, true
 	}
-	r.Message += "\nApprove only the device you are setting up, by its ID. Compare the ID with the line \"This device:\" on the new machine. " +
-		"Decline unless you just ran falar login on a machine in front of you."
-	r.Confirm = "start1"
-	r.Fields = []field{{Name: "start1", Bool: true, Title: "Start the approval", Description: "The next form shows the code to compare; nothing is added before that"}}
-	return r
+	self := fact(v, daemon.FactThisDevice)
+	if id == "" || self == "" || len(v.Chosen) == 0 {
+		return round{}, false
+	}
+	enrolled := 0
+	for _, f := range v.Facts {
+		if f.Label == daemon.FactEnrolled {
+			enrolled++
+		}
+	}
+	line, effect := "ID: "+textsafe.Escape(id), "It can no longer use falar with this account."
+	switch {
+	case enrolled > 0:
+		if self == "yes" {
+			line += " (this device)"
+		}
+		effect = daemon.Plural(enrolled, "device it added with its keys stays active; falar confirm lists it.",
+			"devices it added with its keys stay active; falar confirm lists them.")
+	case self == "yes":
+		effect = "This is the device you are on: falar stops working here."
+	}
+	const start = "falar: revoke device "
+	r.Message = message(start+quotedIn(v.Chosen[0].Value, maxLine-len(start)), line, effect)
+	r.Fields = []field{answerField(v, "Revoke the device?", "Yes, revoke it")}
+	return r, true
 }
 
 // codeRound is the second form of the device approval v shows. The code
-// comes first and the name last, isolated and marked as the device's own,
-// since a relay can pose as a device whose name reads like a code.
+// comes first and the name is marked as the device's own, since a relay can
+// pose as a device whose name reads like a code.
 func codeRound(v daemon.OpView, ap daemon.Approving) round {
+	const start = "Name the new device gave itself: "
 	return round{Key: roundKey(v.Kind, 2), Confirm: "accepted2",
-		Message: fmt.Sprintf("%s\nName the new device gave itself: \"\u2068%s\u2069\"\nDevice ID: %s\n\n%s",
-			textsafe.Escape(ap.SAS), textsafe.Escape(ap.JoinerName), ap.JoinerID, head(v)),
-		Fields: []field{{Name: "accepted2", Bool: true, Title: fmt.Sprintf("Has the device showing %s accepted it?", ap.SAS),
-			Description: "Yes adds the device to your account. Anything else aborts the pairing"}}}
+		Message: message(textsafe.Escape(ap.SAS), start+quotedIn(ap.JoinerName, maxLine-len(start)), "Device ID: "+ap.JoinerID.String()),
+		Fields: []field{{Name: "accepted2", Title: fmt.Sprintf("Has the device showing %s accepted it?", ap.SAS),
+			Description: "Only yes adds the device",
+			Choices:     []choice{{answerNo, "No, abort"}, {answerYes, "Yes, add the device"}}}}}
 }
 
 // finishApproval ends the started approval of o. Only a yes adds the
@@ -91,7 +121,7 @@ func (t *tools) finishApproval(ctx context.Context, op string, o dialogOp, answe
 		// Without a yes no device is added, whatever the daemon answered: it
 		// aborts what is left of the approval once the operation expires.
 		if refused {
-			aborted.Status = opDeclined
+			aborted.Status, aborted.Text = opDeclined, t.textDeclined(false)+" "+textAborted
 		}
 		return nil, aborted, nil
 	case errors.As(err, &de) && de.Status != http.StatusInternalServerError && de.Status != http.StatusBadGateway:
