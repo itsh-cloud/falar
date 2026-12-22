@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -20,6 +21,14 @@ const (
 	PathAccount  = "/account"
 	PathWithdraw = "/account/withdraw"
 )
+
+// RelayHost is the host of the relay URL, or the URL when it has none.
+func RelayHost(relay string) string {
+	if u, err := url.Parse(relay); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return relay
+}
 
 // maxReceiptAddress is the longest receipt address, the relay's bound on
 // email addresses.

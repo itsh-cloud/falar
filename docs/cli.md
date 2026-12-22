@@ -62,18 +62,18 @@ Before a link is active, only the side that redeemed the invite sees its fingerp
 
 ### Operations an agent prepared
 
-An agent can prepare a link invite, redemption, acceptance, scope change or revocation, and the approval or revocation of a device. Nothing happens until you confirm it. Claude Code shows a dialog for that where falar knows it to work; its versions and conditions are in [the protocol](protocol.md), section 15.9. Everywhere else, and when you close the dialog without an answer, use the code the agent passes on:
+An agent can prepare a link invite, redemption, acceptance, scope change or revocation, the approval or revocation of a device, and the withdrawal from your contract. Nothing happens until you confirm it. Claude Code shows a dialog for that where falar knows it to work; its versions and conditions are in [the protocol](protocol.md), section 15.9. Everywhere else, and when you close the dialog without an answer, use the code the agent passes on:
 
 ```
 falar confirm L-K7Q2
 ```
 
-The command shows what the operation does, the directory and harness of the session that prepared it, and when. Names and labels an agent chose come after that, in quotes and marked as such. It then asks what the matching `falar link` or `falar devices` command asks; Enter at the label takes the proposed one. Input typed before a question is dropped.
+The command shows what the operation does, the directory and harness of the session that prepared it, and when. Names and labels an agent chose come after that, in quotes and marked as such. It then asks what the matching `falar link`, `falar devices` or `falar withdraw` command asks; Enter at the label takes the proposed one. Input typed before a question is dropped.
 
 - A code is a letter, a dash and 4 letters or digits, in either case. An operation waits for 10 minutes and runs at most once.
 - A no ends the operation, and the session cannot prepare another of its kind for 15 minutes. Interrupting the command leaves it waiting.
 - A device approval starts as soon as you run `falar confirm` with its code, like `falar devices approve`: the code to compare appears once the new device has answered. Any end but a yes aborts it, an interruption too, and the new device has to run `falar login` again. Approve only a device you are setting up yourself, and compare its ID with the one it shows.
-- When the session, its directory, the link or the device changed since, the operation is dropped and has to be prepared again.
+- When the session, its directory, the link, the device or the account changed since, the operation is dropped and has to be prepared again.
 - `falar confirm` without a code lists the operations that wait. It writes everything to the controlling terminal, nothing to standard output, and has no `--json`.
 - `falar sessions allow-asking SESSION` lets a session prepare operations again after you told it to stop asking.
 

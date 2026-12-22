@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
+	"falar.dev/falar/protocol/api"
 )
 
 // flushTerm drops what was typed before a question, so nothing typed
@@ -78,6 +80,8 @@ func (c *CLI) confirm(ctx context.Context, code string) error {
 		return confirmApproval(ctx, term, a, v)
 	case daemon.OpDeviceRevoke:
 		return c.confirmRevoke(ctx, term, a, v)
+	case daemon.OpWithdraw:
+		return c.confirmWithdrawal(ctx, term, a, v)
 	}
 	r, err := c.askOp(ctx, term, a, v)
 	if err != nil {
@@ -152,6 +156,39 @@ func (c *CLI) confirmRevoke(ctx context.Context, t terminal, a adminAPI, v daemo
 	}
 	printDeviceRevoked(t, named)
 	return nil
+}
+
+// confirmWithdrawal asks and says what falar withdraw does; only the
+// request goes through the prepared operation. The daemon refuses it when
+// the account changed since the view.
+func (c *CLI) confirmWithdrawal(ctx context.Context, t terminal, a adminAPI, v daemon.OpView) error {
+	creds, err := c.withdrawLogin(t)
+	if err != nil {
+		return err
+	}
+	acct, err := a.Account(ctx)
+	if err != nil {
+		return withdrawalUnsent(t, err)
+	}
+	req, ok, err := askWithdrawal(ctx, t, acct, creds)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if err := declineOnNo(ctx, a, v, errNothingChanged); !errors.Is(err, errNothingChanged) {
+			return err
+		}
+		return errShown
+	}
+	res, err := a.ConfirmOp(ctx, v.ID, daemon.OpConfirm{Digest: v.Digest, Name: req.Name, Email: req.Email})
+	if err == nil && res.Withdrawn == nil {
+		err = errors.New("no outcome")
+	}
+	var w api.Withdrawn
+	if err == nil {
+		w = *res.Withdrawn
+	}
+	return c.reportWithdrawal(ctx, t, w, err, cmp.Or(acct.Email, req.Email))
 }
 
 var errNoDeviceOutcome = errors.New("the falar daemon did not say what became of the operation; falar devices shows the devices")

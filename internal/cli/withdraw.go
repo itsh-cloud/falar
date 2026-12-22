@@ -1,11 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -51,50 +51,75 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		return errUserOnly
 	}
 	defer func() { _ = term.Close() }()
-	st := termStyles(term)
-	creds, err := paths.LoadCredentials(c.Dirs)
-	if errors.Is(err, paths.ErrNoCredentials) {
-		term.Printf("%s\n", st.bad(withdrawNotLoggedIn))
-		return errShown
-	}
+	creds, err := c.withdrawLogin(term)
 	if err != nil {
 		return err
 	}
-	unsent := func(err error) error {
-		if refusedCaller(err) {
-			return err
-		}
-		if notLoggedIn(err) {
-			term.Printf("%s\n", st.bad(withdrawNotLoggedIn))
-		} else {
-			term.Printf("%s\n", st.bad("The withdrawal could not be sent ("+strings.TrimSuffix(escape(err.Error()), ".")+"). Nothing has changed.\n"+
-				"You can also withdraw by email to hello@falar.dev."))
-		}
-		return errShown
-	}
 	if err := c.checkTerminal(ctx); err != nil {
-		return unsent(err)
+		return withdrawalUnsent(term, err)
 	}
 	a, err := c.admin()
 	if err != nil {
-		return unsent(err)
+		return withdrawalUnsent(term, err)
 	}
 	acct, err := a.Account(ctx)
 	if err != nil {
-		return unsent(err)
+		return withdrawalUnsent(term, err)
 	}
-	contract := "falar account " + escape(acct.ID) + " at " + escape(relayHost(creds.Relay))
+	req, ok, err := askWithdrawal(ctx, term, acct, creds)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errShown
+	}
+	w, err := a.Withdraw(ctx, req)
+	return c.reportWithdrawal(ctx, term, w, err, cmp.Or(acct.Email, req.Email))
+}
+
+// withdrawLogin loads the stored login, and says what to do without one.
+func (c *CLI) withdrawLogin(term terminal) (paths.Credentials, error) {
+	creds, err := paths.LoadCredentials(c.Dirs)
+	if errors.Is(err, paths.ErrNoCredentials) {
+		term.Printf("%s\n", termStyles(term).bad(withdrawNotLoggedIn))
+		return creds, errShown
+	}
+	return creds, err
+}
+
+// withdrawalUnsent ends a withdrawal that err kept from being sent.
+func withdrawalUnsent(term terminal, err error) error {
+	if refusedCaller(err) {
+		return err
+	}
+	st := termStyles(term)
+	if notLoggedIn(err) {
+		term.Printf("%s\n", st.bad(withdrawNotLoggedIn))
+	} else {
+		term.Printf("%s\n", st.bad("The withdrawal could not be sent ("+strings.TrimSuffix(escape(err.Error()), ".")+"). Nothing has changed.\n"+
+			"You can also withdraw by email to hello@falar.dev."))
+	}
+	return errShown
+}
+
+// askWithdrawal shows the withdrawal of acct, asks for what it needs and
+// for its confirmation, and reports whether the user confirmed it. An
+// entry that is not valid ends it with errShown.
+func askWithdrawal(ctx context.Context, term terminal, acct api.Account, creds paths.Credentials) (api.Withdraw, bool, error) {
+	st := termStyles(term)
+	contract := "falar account " + escape(acct.ID) + " at " + escape(daemon.RelayHost(creds.Relay))
 	term.Printf("%s\n\nYou are about to withdraw from your contract for the falar beta.\n  Contract:  %s\n",
 		st.head("Withdraw from contract (Vertrag widerrufen)"), contract)
 	req := api.Withdraw{}
+	var err error
 	receipt := acct.Email
 	if receipt == "" {
 		if req.Email, err = askWithdraw(ctx, term, "Email address for the receipt: "); err != nil {
-			return err
+			return req, false, err
 		}
 		if req.Email == "" || daemon.CheckWithdraw(api.Withdraw{Email: req.Email}) != nil {
 			term.Printf("%s\n%s\n", st.bad("The receipt address is not valid: it needs a name, an @ and a domain with a dot, like ada@example.org."), st.warn(withdrawUnchanged))
-			return errShown
+			return req, false, errShown
 		}
 		receipt = req.Email
 	} else {
@@ -102,12 +127,12 @@ func (c *CLI) withdraw(ctx context.Context) error {
 	}
 	term.Printf("\n")
 	if req.Name, err = askWithdraw(ctx, term, "Your name, as it should appear on the receipt (optional): "); err != nil {
-		return err
+		return req, false, err
 	}
 	if daemon.CheckWithdraw(api.Withdraw{Name: req.Name}) != nil {
 		term.Printf("%s\n%s\n", st.bad(fmt.Sprintf("The name is not valid: it may hold only letters, spaces and . ' -, a . only before a space or at the end, and at most %d bytes.", api.MaxWithdrawName)),
 			st.warn(withdrawUnchanged))
-		return errShown
+		return req, false, errShown
 	}
 	name := escape(req.Name)
 	if name == "" {
@@ -116,20 +141,22 @@ func (c *CLI) withdraw(ctx context.Context) error {
 	term.Printf("\nYour withdrawal statement:\n  %s\n  Name:      %s\n  Contract:  %s\n  Receipt:   by email to %s\n\n%s\n",
 		withdrawStatement, name, contract, escape(receipt), withdrawEffectsFor(acct.WithdrawalFinal))
 	if err := term.Flush(); err != nil {
-		return err
+		return req, false, err
 	}
 	ok, err := confirmOn(ctx, term, "Confirm withdrawal")
-	if err != nil {
-		return err
-	}
-	if !ok {
+	if err == nil && !ok {
 		term.Printf("%s\n", st.warn(withdrawUnchanged))
-		return errShown
 	}
-	w, err := a.Withdraw(ctx, req)
+	return req, ok, err
+}
+
+// reportWithdrawal shows what became of a confirmed withdrawal: the
+// relay's answer w, or err. Receipt is where its receipt goes.
+func (c *CLI) reportWithdrawal(ctx context.Context, term terminal, w api.Withdrawn, err error, receipt string) error {
+	st := termStyles(term)
 	if err != nil {
 		if notLoggedIn(err) || refused(err) {
-			return unsent(err)
+			return withdrawalUnsent(term, err)
 		}
 		term.Printf("%s\n", st.warn("No answer from the relay ("+strings.TrimSuffix(noAnswerReason(ctx, err), ".")+"), so it is open whether your withdrawal arrived.\n"+
 			"If it arrived, a receipt with the time of receipt and the deletion time goes to "+escape(receipt)+", and this device is no longer logged in.\n"+
@@ -182,12 +209,20 @@ func noAnswerReason(ctx context.Context, err error) string {
 }
 
 // refused reports whether the daemon answered that the withdrawal was not
-// sent or the relay refused it: a check before sending (400, 403) or a relay
-// error code (502). Any other failure after the request left this command
-// may hide a withdrawal the relay received.
+// sent or the relay refused it: a check before sending (400, 403, and for a
+// prepared one 404 and 409) or a relay error code (502). Any other failure
+// after the request left this command may hide a withdrawal the relay
+// received.
 func refused(err error) bool {
 	var de *daemonclient.Error
-	return errors.As(err, &de) && (de.Status == http.StatusBadRequest || de.Status == http.StatusForbidden || de.Status == http.StatusBadGateway)
+	if !errors.As(err, &de) {
+		return false
+	}
+	switch de.Status {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusBadGateway:
+		return true
+	}
+	return false
 }
 
 // askWithdraw asks for one line on t, dropping input typed before the
@@ -205,12 +240,4 @@ func askWithdraw(ctx context.Context, t terminal, prompt string) (string, error)
 func notLoggedIn(err error) bool {
 	var de *daemonclient.Error
 	return errors.As(err, &de) && (de.Status == http.StatusUnauthorized || de.Text == daemon.StateNotSetUp)
-}
-
-// relayHost is the host of the relay URL, or the URL when it has none.
-func relayHost(relay string) string {
-	if u, err := url.Parse(relay); err == nil && u.Host != "" {
-		return u.Host
-	}
-	return relay
 }
