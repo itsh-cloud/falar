@@ -24,11 +24,11 @@ func opHarness(t *testing.T, kind string) *harness {
 	switch kind {
 	case daemon.OpLinkInvite, daemon.OpLinkRedeem:
 		v.Chosen = []daemon.OpFact{{Label: "Label your agent proposed", Value: "to beta"}}
-		v.Proposed = daemon.OpParams{Label: "to beta", Files: true}
+		v.Proposed = daemon.OpParams{Label: "to beta", Files: new(true)}
 	default:
 		v.HolderName, v.HolderDir = v.SessionName, v.SessionDir
 		v.Facts = []daemon.OpFact{{Label: "Link", Value: "acme"}}
-		v.Proposed = daemon.OpParams{Link: "acme", Files: true}
+		v.Proposed = daemon.OpParams{Link: "acme", Files: new(true)}
 	}
 	h.admin.ops = []daemon.OpView{v}
 	return h

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func TestLinkChangePending(t *testing.T) {
 	if out != want {
 		t.Fatalf("out %+v", out)
 	}
-	if !slices.Equal(f.prepares, []daemon.OpPrepare{{Session: self.ID, Kind: daemon.OpLinkInvite, Params: daemon.OpParams{Label: "to beta"}}}) {
+	if !reflect.DeepEqual(f.prepares, []daemon.OpPrepare{{Session: self.ID, Kind: daemon.OpLinkInvite, Params: daemon.OpParams{Label: "to beta"}}}) {
 		t.Fatalf("prepared %+v", f.prepares)
 	}
 	if raw := resultText(t, res); strings.Contains(raw, "op-secret-id") {
@@ -61,15 +62,17 @@ func TestLinkChangeActions(t *testing.T) {
 		want daemon.OpPrepare
 	}{
 		{map[string]any{"action": "redeem", "label": "to alpha", "files_in": true, "wake": true},
-			daemon.OpPrepare{Kind: daemon.OpLinkRedeem, Params: daemon.OpParams{Label: "to alpha", Files: true, Wake: true}}},
+			daemon.OpPrepare{Kind: daemon.OpLinkRedeem, Params: daemon.OpParams{Label: "to alpha", Files: new(true), Wake: new(true)}}},
 		{map[string]any{"action": "accept", "link": "to beta"}, daemon.OpPrepare{Kind: daemon.OpLinkAccept, Params: daemon.OpParams{Link: "to beta"}}},
 		{map[string]any{"action": "scope", "link": "to beta", "wake": true},
-			daemon.OpPrepare{Kind: daemon.OpLinkScope, Params: daemon.OpParams{Link: "to beta", Wake: true}}},
+			daemon.OpPrepare{Kind: daemon.OpLinkScope, Params: daemon.OpParams{Link: "to beta", Wake: new(true)}}},
+		{map[string]any{"action": "scope", "link": "to beta", "files_in": false},
+			daemon.OpPrepare{Kind: daemon.OpLinkScope, Params: daemon.OpParams{Link: "to beta", Files: new(false)}}},
 		{map[string]any{"action": "revoke", "link": "to beta", "files_in": false}, daemon.OpPrepare{Kind: daemon.OpLinkRevoke, Params: daemon.OpParams{Link: "to beta"}}},
 	} {
 		f.prepares = nil
 		c.want.Session = self.ID
-		if res := callTool(t, cs, "falar_link_change", c.args, nil); res.IsError || !slices.Equal(f.prepares, []daemon.OpPrepare{c.want}) {
+		if res := callTool(t, cs, "falar_link_change", c.args, nil); res.IsError || !reflect.DeepEqual(f.prepares, []daemon.OpPrepare{c.want}) {
 			t.Errorf("%v: prepared %+v, %+v", c.args, f.prepares, res.Content)
 		}
 	}
@@ -86,7 +89,8 @@ func TestLinkChangeActions(t *testing.T) {
 		{map[string]any{"action": "redeem", "link": "to beta"}, "redeem takes label, files_in and wake"},
 		{map[string]any{"action": "accept", "link": "to beta", "wake": true}, "accept takes only link"},
 		{map[string]any{"action": "accept"}, "accept takes only link"},
-		{map[string]any{"action": "scope", "wake": true}, "scope takes link, files_in and wake"},
+		{map[string]any{"action": "scope", "wake": true}, "scope takes link and at least one of files_in and wake"},
+		{map[string]any{"action": "scope", "link": "to beta"}, "scope takes link and at least one of files_in and wake"},
 		{map[string]any{"action": "revoke", "link": "to beta", "label": "x"}, "revoke takes only link"},
 	} {
 		if res := callTool(t, cs, "falar_link_change", c.args, nil); !res.IsError || !strings.HasPrefix(toolText(res), c.want) {

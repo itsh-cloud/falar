@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -50,7 +51,7 @@ func TestOpViewFacts(t *testing.T) {
 	if !slices.Equal(v.Chosen, label) || len(v.Facts) != 0 || v.HolderName != "" || v.HolderDir != "" {
 		t.Errorf("invite: %+v", v)
 	}
-	v = view(OpLinkRedeem, OpParams{Label: "to gamma", Files: true})
+	v = view(OpLinkRedeem, OpParams{Label: "to gamma", Files: new(true)})
 	if !slices.Equal(v.Chosen, label) || v.HolderDir != "" ||
 		!slices.Equal(v.Facts, []OpFact{{"Files in your agent proposed", "yes"}, {"Wake your agent proposed", "off"}}) {
 		t.Errorf("redeem: %+v", v)
@@ -59,9 +60,9 @@ func TestOpViewFacts(t *testing.T) {
 	if v.HolderName != s.Name || v.HolderDir != s.Dir || len(v.Chosen) != 0 || !slices.Equal(v.Facts, []OpFact{{"Link", "to beta"}}) {
 		t.Errorf("accept: %+v", v)
 	}
-	v = view(OpLinkScope, OpParams{Link: "to beta", Wake: true})
+	v = view(OpLinkScope, OpParams{Link: "to beta", Wake: new(true)})
 	if !slices.Equal(v.Facts, []OpFact{{"Link", "to beta"}, {"Files in now", "no"}, {"Wake now", "off"},
-		{"Files in your agent proposed", "no"}, {"Wake your agent proposed", "on"}}) || v.Proposed != (OpParams{Link: "to beta", Wake: true}) {
+		{"Files in your agent proposed", "no"}, {"Wake your agent proposed", "on"}}) || !reflect.DeepEqual(v.Proposed, OpParams{Link: "to beta", Files: new(false), Wake: new(true)}) {
 		t.Errorf("scope: %+v", v)
 	}
 }

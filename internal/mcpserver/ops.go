@@ -14,8 +14,8 @@ type linkChangeIn struct {
 	Action  string `json:"action" jsonschema:"invite, redeem, accept, scope or revoke"`
 	Label   string `json:"label,omitempty" jsonschema:"for invite and redeem: the label you propose for the new link, 1 to 32 letters, digits, spaces, dots, underscores or dashes; your user can choose another"`
 	Link    string `json:"link,omitempty" jsonschema:"for accept, scope and revoke: the link's label from falar_links"`
-	FilesIn bool   `json:"files_in,omitempty" jsonschema:"for redeem and scope: whether you propose that the other side may send files; scope sets files_in and wake together, so give both"`
-	Wake    bool   `json:"wake,omitempty" jsonschema:"for redeem and scope: whether you propose that messages over the link wake this session when it is idle"`
+	FilesIn *bool  `json:"files_in,omitempty" jsonschema:"for redeem and scope: whether you propose that the other side may send files; left out, redeem proposes no and scope keeps the link's current value"`
+	Wake    *bool  `json:"wake,omitempty" jsonschema:"for redeem and scope: whether you propose that messages over the link wake this session when it is idle; left out, redeem proposes no and scope keeps the link's current value"`
 }
 
 // opOut is the outcome of a prepared operation: pending with the code the
@@ -51,7 +51,7 @@ var linkActions = map[string]struct {
 	"invite": {daemon.OpLinkInvite, false, false, "invite takes only label; your user chooses what to let in when they accept the link"},
 	"redeem": {daemon.OpLinkRedeem, false, true, "redeem takes label, files_in and wake"},
 	"accept": {daemon.OpLinkAccept, true, false, "accept takes only link; your user chooses what to let in"},
-	"scope":  {daemon.OpLinkScope, true, true, "scope takes link, files_in and wake"},
+	"scope":  {daemon.OpLinkScope, true, true, "scope takes link and at least one of files_in and wake"},
 	"revoke": {daemon.OpLinkRevoke, true, false, "revoke takes only link"},
 }
 
@@ -65,11 +65,15 @@ func (t *tools) linkChange(ctx context.Context, req *mcp.CallToolRequest, in lin
 	switch {
 	case !ok:
 		return nil, opOut{}, errors.New("action is one of invite, redeem, accept, scope and revoke")
-	case act.link != (in.Link != ""), act.link == (in.Label != ""), !act.scope && (in.FilesIn || in.Wake):
+	case act.link != (in.Link != ""), act.link == (in.Label != ""),
+		!act.scope && (isOn(in.FilesIn) || isOn(in.Wake)), act.kind == daemon.OpLinkScope && in.FilesIn == nil && in.Wake == nil:
 		return nil, opOut{}, errors.New(act.takes)
 	}
-	p, err := t.c.PrepareOp(ctx, daemon.OpPrepare{Session: t.session().ID, Kind: act.kind,
-		Params: daemon.OpParams{Label: in.Label, Link: in.Link, Files: in.FilesIn, Wake: in.Wake}})
+	params := daemon.OpParams{Label: in.Label, Link: in.Link}
+	if act.scope {
+		params.Files, params.Wake = in.FilesIn, in.Wake
+	}
+	p, err := t.c.PrepareOp(ctx, daemon.OpPrepare{Session: t.session().ID, Kind: act.kind, Params: params})
 	if err != nil {
 		return nil, opOut{}, toolErr(err)
 	}
@@ -77,6 +81,8 @@ func (t *tools) linkChange(ctx context.Context, req *mcp.CallToolRequest, in lin
 	out.Unread, out.Notice = t.unread(ctx)
 	return nil, out, nil
 }
+
+func isOn(p *bool) bool { return p != nil && *p }
 
 // pendingOut says that p waits for the user, and how only they confirm it.
 func pendingOut(p daemon.OpPrepared) opOut {

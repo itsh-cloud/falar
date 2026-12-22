@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -122,8 +123,8 @@ func TestPrepareLinkKinds(t *testing.T) {
 		if !ok || o.Code != op.Code || o.Kind != kind || o.SessionID != session || o.Step != 0 {
 			t.Fatalf("%s: stored %v %+v", kind, ok, o)
 		}
-		if got, err := opParams(o); err != nil || got != want {
-			t.Errorf("%s: parameters %+v %v, want %+v", kind, got, err, want)
+		if got, err := opParams(o); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: parameters %s %v", kind, o.Params, err)
 		}
 		if d, err := n.d.opDigest(o); err != nil || d != o.Digest || len(d) != 64 {
 			t.Errorf("%s: digest %q, stored %q, %v", kind, d, o.Digest, err)
@@ -132,14 +133,43 @@ func TestPrepareLinkKinds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	all := OpParams{Label: "to gamma", Link: "to beta", Files: true, Wake: true, Device: "x"}
+	all := OpParams{Label: "to gamma", Link: "to beta", Files: new(true), Wake: new(true), Device: "x"}
 	check(p.na, p.sa.ID, OpLinkInvite, all, OpParams{Label: "to gamma"})
-	check(p.nb, p.sb.ID, OpLinkRedeem, all, OpParams{Label: "to gamma", Files: true, Wake: true})
+	check(p.nb, p.sb.ID, OpLinkRedeem, all, OpParams{Label: "to gamma", Files: new(true), Wake: new(true)})
 	check(p.na, p.sa.ID, OpLinkAccept, all, OpParams{Link: "to beta"})
-	check(p.na, p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Wake: true}, OpParams{Link: "to beta", Wake: true})
+	check(p.nb, p.sb.ID, OpLinkRedeem, OpParams{Label: "to gamma"}, OpParams{Label: "to gamma", Files: new(false), Wake: new(false)})
+	check(p.na, p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Wake: new(true)}, OpParams{Link: "to beta", Files: new(false), Wake: new(true)})
 	check(p.na, p.sa.ID, OpLinkRevoke, all, OpParams{Link: "to beta"})
 	if l := storedLink(t, p.na, id); l.State != store.LinkRedeemed || l.Wake {
 		t.Fatalf("a prepare changed the link: %+v", l)
+	}
+}
+
+func TestPrepareScopeKeepsWhatIsLeftOut(t *testing.T) {
+	p, _ := newOpPair(t)
+	id := p.active(false, false)
+	for _, c := range []struct{ files, wake *bool }{{new(true), nil}, {nil, new(true)}, {new(false), nil}, {nil, new(false)}} {
+		for _, now := range []LinkScope{{}, {Files: true}, {Wake: true}, {Files: true, Wake: true}} {
+			l := storedLink(t, p.na, id)
+			l.FilesIn, l.Wake = now.Files, now.Wake
+			if err := p.na.d.store.UpdateLink(l); err != nil {
+				t.Fatal(err)
+			}
+			op, err := p.na.d.checkOp(p.na.stored(p.sa.ID), OpLinkScope, OpParams{Link: "to beta", Files: c.files, Wake: c.wake}, p.na.d.nowSecond())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := OpParams{Link: "to beta", Files: &now.Files, Wake: &now.Wake}
+			if c.files != nil {
+				want.Files = c.files
+			}
+			if c.wake != nil {
+				want.Wake = c.wake
+			}
+			if !reflect.DeepEqual(op, want) {
+				t.Errorf("link %+v, files given %v, wake given %v: proposed files %v, wake %v", now, c.files != nil, c.wake != nil, *op.Files, *op.Wake)
+			}
+		}
 	}
 }
 
@@ -162,7 +192,7 @@ func TestPrepareChecksLikeTheHandler(t *testing.T) {
 		try(kind+" without a directory", noDir, kind, OpParams{Label: "x"}, http.StatusConflict, "has not reported its directory yet")
 		try(kind+" with a used label", p.sa.ID, kind, OpParams{Label: "to beta"}, http.StatusConflict, `a link labelled "to beta" exists already`)
 	}
-	try("scope of files before the link is active", p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Files: true}, http.StatusConflict, "is not active yet")
+	try("scope of files before the link is active", p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Files: new(true)}, http.StatusConflict, "is not active yet")
 	for _, kind := range []string{OpLinkAccept, OpLinkScope, OpLinkRevoke} {
 		for _, label := range []string{"to beta", "to nobody", ""} {
 			try(kind+" from another session", other, kind, OpParams{Link: label}, http.StatusNotFound, fmt.Sprintf("no link %q that this session holds", label))
@@ -434,7 +464,7 @@ func TestConfirmRunsTheHandler(t *testing.T) {
 	if inv == nil || inv.Invite == "" || storedLink(t, p.na, inv.ID).Label != "to beta" {
 		t.Fatalf("invite %+v", inv)
 	}
-	red := run(p.nb, p.sb.ID, OpLinkRedeem, OpParams{Label: "to alpha", Wake: true}, OpConfirm{Invite: inv.Invite, Files: true}).Link
+	red := run(p.nb, p.sb.ID, OpLinkRedeem, OpParams{Label: "to alpha", Wake: new(true)}, OpConfirm{Invite: inv.Invite, Files: true}).Link
 	if red == nil || red.Label != "to alpha" || red.State != LinkRedeemed || !red.FilesIn || red.Wake || red.Fingerprint == "" {
 		t.Fatalf("redeemed %+v", red)
 	}
@@ -443,7 +473,7 @@ func TestConfirmRunsTheHandler(t *testing.T) {
 	if acc == nil || acc.State != LinkActive || acc.FilesIn || !acc.Wake {
 		t.Fatalf("accepted %+v", acc)
 	}
-	sc := run(p.na, p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Files: true, Wake: true}, OpConfirm{Files: true}).Link
+	sc := run(p.na, p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Files: new(true), Wake: new(true)}, OpConfirm{Files: true}).Link
 	if sc == nil || !sc.FilesIn || sc.Wake {
 		t.Fatalf("scope %+v", sc)
 	}
