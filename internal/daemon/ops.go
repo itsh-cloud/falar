@@ -132,9 +132,12 @@ type OpResult struct {
 // OpDecline is POST /ops/{id}/decline on either socket. Stop also stops
 // the session from preparing more. Cancel marks a dialog the user closed
 // without an answer; OpWaitsAfterCancel says what becomes of the operation.
+// Session is the session that prepared it: with it a stop holds even when
+// the operation is over. Only the daemon socket reads it.
 type OpDecline struct {
-	Stop   bool `json:"stop"`
-	Cancel bool `json:"cancel"`
+	Stop    bool   `json:"stop"`
+	Cancel  bool   `json:"cancel"`
+	Session string `json:"session,omitempty"`
 }
 
 // OpWaitingReq is daemon POST /ops/{id}/waiting: whether the operation still
@@ -165,11 +168,14 @@ var hourlyOps = map[string]error{
 
 var (
 	errNotSessionMCP = userErr(http.StatusForbidden, "this request does not come from the session's falar server")
-	errNoOp          = userErr(http.StatusNotFound, "no such operation; it may have expired, or was confirmed or declined already")
+	errNoOp          = userErr(http.StatusNotFound, "%s", TextNoOp)
 	errOpChanged     = userErr(http.StatusConflict, "%s", TextOpChanged)
 	errOpNotShown    = userErr(http.StatusConflict, "the facts shown are not this operation's; nothing was changed")
 	errOpLabel       = userErr(http.StatusBadRequest, `a proposed label has 1 to %d letters, digits, spaces, ".", "_" or "-"`, maxProposedLabel)
 )
+
+// TextNoOp ends a request about an operation that is over.
+const TextNoOp = "no such operation; it may have expired, or was confirmed or declined already"
 
 // TextOpChanged ends an operation whose facts moved since it was prepared.
 const TextOpChanged = "the facts of this operation changed since it was prepared; prepare it again"
@@ -622,8 +628,17 @@ func linkOpResult(l LinkInfo, err error) (OpResult, error) {
 	return OpResult{Link: &l}, nil
 }
 
-// declineOp ends the operation id for the falar mcp that prepared it.
+// declineOp ends the operation id for the falar mcp that prepared it. A
+// stop that names its session holds even when the operation is over.
 func (d *daemon) declineOp(ctx context.Context, peer Cred, id string, r OpDecline) (struct{}, error) {
+	if r.Stop && r.Session != "" {
+		if err := d.checkOpPeer(r.Session, peer, d.ownMCP); err != nil {
+			return struct{}{}, err
+		}
+		if err := d.store.SetOpStop(r.Session, true, d.nowSecond()); err != nil {
+			return struct{}{}, err
+		}
+	}
 	o, err := d.findOp(id)
 	if err != nil {
 		return struct{}{}, err

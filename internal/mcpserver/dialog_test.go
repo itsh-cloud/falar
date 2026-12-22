@@ -532,7 +532,7 @@ func TestDialogDeclineCancelStop(t *testing.T) {
 		}{
 			"decline": {&mcp.ElicitResult{Action: "decline"}, daemon.OpDecline{}, declined},
 			"no":      {accept(map[string]any{"answer1": "no"}), daemon.OpDecline{}, declined},
-			"stop":    {accept(map[string]any{"answer1": "stop"}), daemon.OpDecline{Stop: true}, stopped},
+			"stop":    {accept(map[string]any{"answer1": "stop"}), daemon.OpDecline{Stop: true, Session: self.ID}, stopped},
 			"cancel":  {&mcp.ElicitResult{Action: "cancel"}, daemon.OpDecline{Cancel: true}, pendingWithCode},
 		} {
 			h := newDialogHarness(t, version, daemon.OpLinkRevoke).answer(c.answer)
@@ -692,6 +692,46 @@ func TestAnswerTheDaemonDoesNotTake(t *testing.T) {
 
 var over = opOut{Status: "over", Text: "The operation is over: the user confirmed or declined it in a terminal, it expired, or what it was about changed. " +
 	"The answer in the dialog changed nothing. falar_links or falar_status shows how things stand."}
+
+// TestStopOnAnOperationThatIsOver: the stop holds for the session all the
+// same, and an expired answer that is no stop is not read.
+func TestStopOnAnOperationThatIsOver(t *testing.T) {
+	stoppedOver := opOut{Status: "over", Text: "The operation is over: the user confirmed or declined it in a terminal, it expired, or what it was about changed. " + stopped.Text}
+	stop, no := accept(map[string]any{"answer1": "stop"}), accept(map[string]any{"answer1": "no"})
+	gone := &daemonclient.Error{Status: http.StatusNotFound, Text: daemon.TextNoOp}
+	eachGeneration(t, func(t *testing.T, version string) {
+		for name, c := range map[string]struct {
+			answer  *mcp.ElicitResult
+			expired bool
+			err     error
+			out     opOut
+			told    []opDecline
+		}{
+			"stop, expired":           {stop, true, gone, stoppedOver, []opDecline{{testOp, daemon.OpDecline{Stop: true, Session: self.ID}}}},
+			"stop, ended elsewhere":   {stop, false, gone, stoppedOver, []opDecline{{testOp, daemon.OpDecline{Stop: true, Session: self.ID}}}},
+			"stop, refused":           {stop, false, &daemonclient.Error{Status: http.StatusForbidden, Text: "not yours"}, over, []opDecline{{testOp, daemon.OpDecline{Stop: true, Session: self.ID}}}},
+			"no, expired":             {no, true, gone, over, nil},
+			"yes, expired":            {yes(daemon.OpLinkRevoke), true, gone, over, nil},
+			"no, ended elsewhere":     {no, false, gone, over, []opDecline{{testOp, daemon.OpDecline{}}}},
+			"closed, ended elsewhere": {&mcp.ElicitResult{Action: "cancel"}, false, gone, over, []opDecline{{testOp, daemon.OpDecline{Cancel: true}}}},
+		} {
+			h := newDialogHarness(t, version, daemon.OpLinkRevoke)
+			h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
+				if c.expired {
+					h.setClock(opExpires)
+				}
+				h.f.over, h.f.declineErr = true, c.err
+				return c.answer, nil
+			})
+			if out, res := h.change(); res.IsError || out != c.out || !slices.Equal(h.f.declines, c.told) || len(h.admin.confirms) != 0 {
+				t.Errorf("%s: %+v, declined %+v", name, out, h.f.declines)
+			}
+			if h.tools.dialogs.open != "" {
+				t.Errorf("%s: the dialog is still open", name)
+			}
+		}
+	})
+}
 
 // No answer to the dialog of an operation that is over reads as pending.
 func TestAnswerToAnOperationThatIsOver(t *testing.T) {
