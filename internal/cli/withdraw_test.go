@@ -241,7 +241,7 @@ func TestWithdrawNeedsTerminal(t *testing.T) {
 	h := withdrawHarness(t, "ada@example.org")
 	h.noTerm = true
 	code, out := h.run(strings.NewReader("Ada\ny\n"), "withdraw")
-	if code != 1 || !strings.Contains(out, errNoTerminal.Error()) {
+	if code != 1 || !strings.Contains(out, daemon.TextRefused) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	if h.admin.accountReads != 0 || len(h.admin.withdrawals) != 0 {

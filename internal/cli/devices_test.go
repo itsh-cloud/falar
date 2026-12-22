@@ -159,7 +159,7 @@ func TestRevokeAsks(t *testing.T) {
 
 	h = devicesHarness(t)
 	h.noTerm = true
-	if code, out := h.run(nil, "devices", "revoke", "desk"); code != 1 || !strings.Contains(out, errNoTerminal.Error()) || len(h.admin.revoked) != 0 {
+	if code, out := h.run(nil, "devices", "revoke", "desk"); code != 1 || !strings.Contains(out, daemon.TextRefused) || len(h.admin.revoked) != 0 {
 		t.Fatalf("no terminal: exit %d:\n%s", code, out)
 	}
 
@@ -252,7 +252,7 @@ func TestApproveNeedsTerminal(t *testing.T) {
 	h := devicesHarness(t)
 	h.noTerm = true
 	code, out := h.run(strings.NewReader("y\n"), "devices", "approve", waitingA.String())
-	if code != 1 || !strings.Contains(out, errNoTerminal.Error()) || len(h.admin.approved)+len(h.admin.aborted) != 0 {
+	if code != 1 || !strings.Contains(out, daemon.TextRefused) || len(h.admin.approved)+len(h.admin.aborted) != 0 {
 		t.Fatalf("exit %d, approved %v:\n%s", code, h.admin.approved, out)
 	}
 }

@@ -138,6 +138,9 @@ func (l *loginRun) rejoinPinned(ctx context.Context, pin chain.Pin) error {
 		return err
 	}
 	defer func() { _ = term.Close() }()
+	if err := l.c.checkTerminal(ctx); refusedCaller(err) {
+		return err
+	}
 	st, err := l.storedChain(pin)
 	if err != nil {
 		return err

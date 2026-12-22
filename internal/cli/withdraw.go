@@ -48,7 +48,7 @@ const (
 func (c *CLI) withdraw(ctx context.Context) error {
 	term, err := c.terminal()
 	if err != nil {
-		return err
+		return errUserOnly
 	}
 	defer func() { _ = term.Close() }()
 	st := termStyles(term)
@@ -61,8 +61,7 @@ func (c *CLI) withdraw(ctx context.Context) error {
 		return err
 	}
 	unsent := func(err error) error {
-		var de *daemonclient.Error
-		if errors.As(err, &de) && de.Status == http.StatusForbidden {
+		if refusedCaller(err) {
 			return err
 		}
 		if notLoggedIn(err) {

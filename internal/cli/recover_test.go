@@ -18,6 +18,7 @@ import (
 
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/keystore"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
@@ -779,5 +780,30 @@ func TestRecoverEncKeyNotHeld(t *testing.T) {
 	}
 	if appendedCount(r) != n || shownStrings(h) != 0 {
 		t.Fatal("the recovery went on")
+	}
+}
+
+// TestReissueRefusedBelowAgent: a login that would show a new recovery
+// string without asking for the old one stops at the daemon's refusal, and
+// only at that, since a login also has to work without a daemon.
+func TestReissueRefusedBelowAgent(t *testing.T) {
+	r, h, _ := recoverable(t)
+	replacementInterrupted(t, r, h)
+	enc, _ := devicekey.GenerateEncKey()
+	r.appendBy(devicekey.NewSigner(r.recovery), chain.Body{Type: chain.TypeAdd, Device: &chain.Device{
+		Sign: newSigner(t).PublicKey(), Enc: enc.Public(), Name: "delta", Kind: chain.KindDevice}})
+	before, _, _ := h.store().GetMeta(metaRecoverReplace)
+	key, shutdowns := recoveryKey(r), h.shutdowns
+	h.admin.terminalErr = &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}
+	code, out := h.run(nil, "login")
+	if code != 1 || !strings.Contains(out, daemon.TextRefused) || shownStrings(h) != 0 {
+		t.Fatalf("login below an agent: %d, %d strings shown\n%s", code, shownStrings(h), out)
+	}
+	if v, _, _ := h.store().GetMeta(metaRecoverReplace); v != before || recoveryKey(r) != key || h.shutdowns != shutdowns {
+		t.Fatal("a refused login changed something")
+	}
+	h.admin.terminalErr = errors.New("the falar daemon is not reachable")
+	if code, out := h.run(nil, "login"); shownStrings(h) != 1 || recoveryKey(r) == key {
+		t.Fatalf("login without a daemon: %d, %d strings shown\n%s", code, shownStrings(h), out)
 	}
 }
