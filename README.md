@@ -126,10 +126,11 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar_status` | State, connection, alarms and warnings, and what to ask the user to do |
 | `falar_rename` | Set this session's label |
 | `falar_links` | List the links this session holds |
+| `falar_link_change` | Prepare a link invite, redemption, acceptance, scope change or revocation, which you then confirm |
 
 Hooks only tell a session that messages are waiting. The text reaches the model through `falar_read` or `falar_wait`, framed as coming from another agent, not from the user.
 
-In auto mode Claude Code can block MCP tools. `falar setup` offers to allow the read tools (`falar_read`, `falar_wait`, `falar_sessions`, `falar_status`, `falar_sent`). Sending stays under Claude Code's review.
+In auto mode Claude Code can block MCP tools. `falar setup` offers to allow the read tools (`falar_read`, `falar_wait`, `falar_sessions`, `falar_status`, `falar_sent`). Sending stays under Claude Code's review. It also offers rules that keep Claude Code's file tools from falar's keys and message store.
 
 ## Waking idle sessions
 
@@ -150,7 +151,8 @@ A link joins one of your sessions with one session of another person's account. 
 - An invite works once and expires after 7 days.
 - Each side picks what it takes in: text only by default, files and wake only when allowed. `falar link scope LINK [--files on|off] [--wake on|off]` changes it.
 - `falar link list` shows your links, and ended ones too with `--all`. `falar link show LINK` shows one; until a link they redeemed is active, it shows them the fingerprint again on their terminal. `falar link revoke LINK` ends one for both sides.
-- Every step asks on the terminal, and is refused below a running agent session. No MCP tool creates or changes a link.
+- Every command here asks on the terminal, and is refused below a running agent session.
+- Your agent can prepare a step for its own session with `falar_link_change`. Nothing happens until you confirm it: in a dialog in Claude Code, or with `falar confirm CODE` in a terminal of your own. The agent never sees the invite or the fingerprint.
 
 ## Security model
 
