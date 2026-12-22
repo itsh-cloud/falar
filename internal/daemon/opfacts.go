@@ -163,7 +163,9 @@ func (d *daemon) unchangedFacts(ctx context.Context, o store.Op) (opFacts, error
 	if err == nil && f.digest(o.Kind) == o.Digest {
 		return f, nil
 	}
-	if err := d.store.DeleteOp(o.ID); err != nil {
+	// Only at the step it was read: an approval that started meanwhile has
+	// changed its pairing itself.
+	if _, _, err := d.store.TakeOp(o.ID, o.Step); err != nil {
 		return opFacts{}, err
 	}
 	return opFacts{}, errOpChanged
