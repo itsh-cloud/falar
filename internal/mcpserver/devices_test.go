@@ -165,7 +165,10 @@ func TestDeviceApproveDialog(t *testing.T) {
 
 // Only a yes adds the device, and every other end tells the daemon.
 func TestDeviceApproveSecondForm(t *testing.T) {
-	aborted := opOut{Status: "declined", Outcome: "aborted", Device: testJoiner.String()}
+	const text = "The pairing was aborted; to join, the new device has to run falar login again."
+	declined := opOut{Status: "declined", Outcome: "aborted", Device: testJoiner.String(), Text: text}
+	aborted := declined // for a user who did not say no
+	aborted.Status = "aborted"
 	eachGeneration(t, func(t *testing.T, version string) {
 		for name, r := range map[string]*mcp.ElicitResult{
 			"no":                 accept(map[string]any{"accepted2": false}),
@@ -174,7 +177,7 @@ func TestDeviceApproveSecondForm(t *testing.T) {
 			"cancel":             {Action: "cancel"},
 		} {
 			h := newDeviceHarness(t, version, daemon.OpDeviceApprove).deviceResult(answers(r))
-			if out, res := h.change(); res.IsError || out != aborted || !slices.Equal(h.admin.confirms, approveSteps(false)) {
+			if out, res := h.change(); res.IsError || out != declined || !slices.Equal(h.admin.confirms, approveSteps(false)) {
 				t.Errorf("%s: out %+v, confirmed %+v", name, out, h.admin.confirms)
 			}
 			if h.tools.dialogs.open != "" {
@@ -235,18 +238,32 @@ func TestDeviceApproveSecondForm(t *testing.T) {
 }
 
 func TestDeviceApproveSecondFormFailures(t *testing.T) {
+	const abort = ". The pairing was aborted; to join, the new device has to run falar login again."
 	eachGeneration(t, func(t *testing.T, version string) {
-		for want, err := range map[string]error{
-			"no such operation":        &daemonclient.Error{Status: http.StatusNotFound, Text: "no such operation"},
-			errNoDeviceOutcome.Error(): daemonclient.ErrNoDaemon,
+		for name, c := range map[string]struct {
+			err     error
+			text    string
+			aborted bool
+		}{
+			"gone":            {&daemonclient.Error{Status: http.StatusNotFound, Text: "no such operation"}, "no such operation", true},
+			"a stop":          {&daemonclient.Error{Status: http.StatusConflict, Text: daemon.TextStopped}, daemon.TextStopped, true},
+			"not yet landed":  {&daemonclient.Error{Status: http.StatusAccepted, Text: "not confirmed"}, "not confirmed", true},
+			"without access":  {&daemonclient.Error{Status: http.StatusBadGateway, Text: "the device was added"}, "the device was added", false},
+			"an unknown end":  {&daemonclient.Error{Status: http.StatusInternalServerError, Text: "internal error"}, "internal error", false},
+			"a broken answer": {daemonclient.ErrNoDaemon, errNoDeviceOutcome.Error(), false},
 		} {
 			h := newDeviceHarness(t, version, daemon.OpDeviceApprove)
 			h.deviceResult(func() (*mcp.ElicitResult, error) {
-				h.admin.confirmErr = err
+				h.admin.confirmErr = c.err
 				return accept(map[string]any{"accepted2": true}), nil
 			})
-			if _, res := h.change(); !res.IsError || toolText(res) != want {
-				t.Errorf("%v: %+v", err, res.Content)
+			out, res := h.change()
+			if c.aborted {
+				if want := (opOut{Status: "aborted", Outcome: "aborted", Device: testJoiner.String(), Text: "The device was not approved: " + c.text + abort}); res.IsError || out != want {
+					t.Errorf("%s: %+v, %+v", name, out, res.Content)
+				}
+			} else if !res.IsError || toolText(res) != c.text {
+				t.Errorf("%s: %+v", name, res.Content)
 			}
 		}
 	})

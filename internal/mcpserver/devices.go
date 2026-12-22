@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 
 	"falar.dev/falar/internal/daemon"
@@ -72,6 +73,7 @@ func codeRound(v daemon.OpView, ap daemon.Approving) round {
 func (t *tools) finishApproval(ctx context.Context, op string, o dialogOp, answers mcp.InputResponseMap, expired bool) (*mcp.CallToolResult, opOut, error) {
 	defer t.dialogs.release(op)
 	ans, err := readAnswer(answers, codeRound(o.view, *o.approving))
+	refused := err == nil && !ans.Run
 	c := daemon.OpConfirm{Digest: o.view.Digest, Dialog: true, Step: 2, Accepted: err == nil && !expired && ans.Run}
 	if !c.Accepted {
 		// The call may have ended with the dialog.
@@ -82,17 +84,28 @@ func (t *tools) finishApproval(ctx context.Context, op string, o dialogOp, answe
 	if err == nil {
 		res, err = a.ConfirmOp(ctx, op, c)
 	}
+	aborted := opOut{Status: opAborted, Outcome: "aborted", Device: o.approving.JoinerID.String(), Text: textAborted}
+	var de *daemonclient.Error
 	switch {
 	case !c.Accepted:
 		// Without a yes no device is added, whatever the daemon answered: it
 		// aborts what is left of the approval once the operation expires.
-		return nil, opOut{Status: opDeclined, Outcome: "aborted", Device: o.approving.JoinerID.String()}, nil
-	case errors.As(err, new(*daemonclient.Error)):
+		if refused {
+			aborted.Status = opDeclined
+		}
+		return nil, aborted, nil
+	case errors.As(err, &de) && de.Status != http.StatusInternalServerError && de.Status != http.StatusBadGateway:
+		aborted.Text = "The device was not approved: " + de.Text + ". " + textAborted
+		return nil, aborted, nil
+	case de != nil: // the device may have been added
 		return nil, opOut{}, opErr(err)
 	case err != nil || res.Approved == nil: // the device may have been added
 		return nil, opOut{}, errNoDeviceOutcome
 	}
 	return nil, opOut{Status: opDone, Outcome: "approved", Device: res.Approved.DeviceID.String()}, nil
 }
+
+// textAborted follows every approval that ended without the device.
+const textAborted = "The pairing was aborted; to join, the new device has to run falar login again."
 
 var errNoDeviceOutcome = errors.New("the falar daemon did not say what became of the operation; ask the user to run falar devices in a terminal")

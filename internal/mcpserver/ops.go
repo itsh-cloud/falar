@@ -49,6 +49,7 @@ const (
 	opPending  = "pending"
 	opDeclined = "declined"
 	opDone     = "done"
+	opAborted  = "aborted" // a started approval that ended without the user's no
 )
 
 // linkActions are the actions of falar_link_change. An action takes a link
