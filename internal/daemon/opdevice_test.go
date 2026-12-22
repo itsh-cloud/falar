@@ -80,7 +80,7 @@ func TestPrepareDeviceApprove(t *testing.T) {
 	check("the only one waiting", "")
 	joinerFor(t, tn, "gamma")
 	check("by its full ID", j.id.String())
-	check("by a long beginning of its ID", j.id.String()[:minWaitingPrefix])
+	check("by a long beginning of its ID", j.id.String()[:MinWaitingPrefix])
 	if st := tn.relay.pairing(id); st.State != api.PairingCommitted {
 		t.Fatalf("a prepare touched the pairing: %s", st.State)
 	}
@@ -106,7 +106,7 @@ func TestDeviceApproveRefusalsLookAlike(t *testing.T) {
 	j, _, id := joinerFor(t, tn, "delta")
 	refuse("after a refusal, with one waiting", s, "")
 	refuse("one that is not waiting", opSession(t, n), devicekey.ID{9}.String())
-	refuse("a short beginning of the ID", opSession(t, n), j.id.String()[:minWaitingPrefix-1])
+	refuse("a short beginning of the ID", opSession(t, n), j.id.String()[:MinWaitingPrefix-1])
 	_, _, other := joinerFor(t, tn, "gamma")
 	refuse("several waiting and none named", opSession(t, n), "")
 	tn.relay.setPairing(other, api.PairingAborted, nil)
@@ -476,7 +476,7 @@ func TestDeviceRevokeChangedFacts(t *testing.T) {
 func TestPrepareDeviceRevokeRefuses(t *testing.T) {
 	tn, n, _ := newOpNet(t, "alpha", "beta")
 	s := opSession(t, n)
-	for what, arg := range map[string]string{"no device": "", "a name": "beta", "a short beginning": tn.nodes[1].id.String()[:minDevicePrefix-1],
+	for what, arg := range map[string]string{"no device": "", "a name": "beta", "a short beginning": tn.nodes[1].id.String()[:MinDevicePrefix-1],
 		"an unknown ID": devicekey.ID{9}.String(), "the recovery key": tn.recovery.ID().String()} {
 		_, err := prepare(n, s, OpDeviceRevoke, OpParams{Device: arg})
 		refusedWith(t, what, err, http.StatusNotFound, "no device of the account has the ID")

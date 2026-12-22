@@ -11,13 +11,8 @@ import (
 	"falar.dev/falar/protocol/xlink"
 )
 
-// minPrefix is the shortest ID prefix an argument may give.
+// minPrefix is the shortest prefix that names a link or a session.
 const minPrefix = 4
-
-// minPendingPrefix is the shortest prefix that names a device waiting for
-// approval. Its ID is the joining device's only binding to the approval,
-// so a few characters an attacker's device can match are not enough.
-const minPendingPrefix = 16
 
 // candidate is a thing an argument can name: by its full ID, by its name
 // when named is set, or by a prefix of its ID that no other one shares.
@@ -45,8 +40,8 @@ func isLinkID(s string) bool {
 }
 
 var (
-	kindDevice  = kind{one: "device", many: "devices", name: "name", minPrefix: minPrefix, isID: isDeviceID}
-	kindWaiting = kind{one: "waiting device", many: "waiting devices", minPrefix: minPendingPrefix, isID: isDeviceID}
+	kindDevice  = kind{one: "device", many: "devices", name: "name", minPrefix: daemon.MinDevicePrefix, isID: isDeviceID}
+	kindWaiting = kind{one: "waiting device", many: "waiting devices", minPrefix: daemon.MinWaitingPrefix, isID: isDeviceID}
 	kindLink    = kind{one: "link", many: "links", name: "label", minPrefix: minPrefix, isID: isLinkID}
 	kindSession = kind{one: "live session on this device", many: "live sessions on this device", name: "name", minPrefix: minPrefix,
 		isID: api.ValidID}
@@ -173,7 +168,7 @@ func resolveDevice(arg string, devs []daemon.DeviceInfo, unlisted bool) (daemon.
 // a long prefix of it only: the name of a device waiting to join is not
 // authenticated yet.
 func resolvePending(arg string, pend []api.PairingSummary) (api.PairingSummary, error) {
-	if !isDeviceID(arg) && len(arg) < minPendingPrefix {
+	if !isDeviceID(arg) && len(arg) < daemon.MinWaitingPrefix {
 		return api.PairingSummary{}, fmt.Errorf("%s is too short to name a waiting device: give the full ID the new device printed "+
 			"after \"falar devices approve\"", quote(arg))
 	}
