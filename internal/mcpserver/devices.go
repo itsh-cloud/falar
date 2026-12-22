@@ -85,12 +85,12 @@ func askDevice(v daemon.OpView, r round) (round, bool) {
 	return r, true
 }
 
-// codeRound is the second form of the device approval v shows. The code
-// comes first and the name is marked as the device's own, since a relay can
-// pose as a device whose name reads like a code.
-func codeRound(v daemon.OpView, ap daemon.Approving) round {
+// codeRound is the second form of the device approval ap. The code comes
+// first and the name is marked as the device's own, since a relay can pose
+// as a device whose name reads like a code.
+func codeRound(ap daemon.Approving) round {
 	const start = "Name the new device gave itself: "
-	return round{Key: roundKey(v.Kind, 2), Confirm: "accepted2",
+	return round{Key: roundKey(daemon.OpDeviceApprove, 2), Confirm: "accepted2",
 		Message: message(textsafe.Escape(ap.SAS), start+quotedIn(ap.JoinerName, maxLine-len(start)), "Device ID: "+ap.JoinerID.String()),
 		Fields: []field{{Name: "accepted2", Title: fmt.Sprintf("Has the device showing %s accepted it?", ap.SAS),
 			Description: "Only yes adds the device",
@@ -102,7 +102,7 @@ func codeRound(v daemon.OpView, ap daemon.Approving) round {
 // dialog, an answer that came too late or that is none.
 func (t *tools) finishApproval(ctx context.Context, op string, o dialogOp, answers mcp.InputResponseMap, expired bool) (*mcp.CallToolResult, opOut, error) {
 	defer t.dialogs.release(op)
-	ans, err := readAnswer(answers, codeRound(o.view, *o.approving))
+	ans, err := readAnswer(answers, codeRound(*o.approving))
 	refused := err == nil && !ans.Run
 	c := daemon.OpConfirm{Digest: o.view.Digest, Dialog: true, Step: 2, Accepted: err == nil && !expired && ans.Run}
 	if !c.Accepted {

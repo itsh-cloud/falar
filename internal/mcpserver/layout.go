@@ -2,31 +2,24 @@ package mcpserver
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 	"falar.dev/falar/internal/textsafe"
 )
 
-// Claude Code shows only the first three lines of a dialog's message, each
-// cut at the window's width less 6, so whatever the person decides on has
-// to be in those. It cuts field and choice titles at 48 columns, and in a
-// window of 80 the longest title of a form and a description share 72.
-const (
-	maxLines = 3
-	maxLine  = 80 - 6
-)
+// maxLine is the width of a dialog's line. Claude Code shows only the first
+// three lines of a message, each cut at the window's width less 6, so
+// whatever the person decides on has to be in those. It cuts field and
+// choice titles at 48 columns, and in a window of 80 the longest title of a
+// form and a description share 72.
+const maxLine = 80 - 6
 
 // message joins the lines of a dialog, leaving out empty ones. Values in
 // them are escaped, so none adds a line.
 func message(lines ...string) string {
-	kept := make([]string, 0, maxLines)
-	for _, l := range lines {
-		if l != "" {
-			kept = append(kept, l)
-		}
-	}
-	return strings.Join(kept, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(l string) bool { return l == "" }), "\n")
 }
 
 // minName is what a name keeps of a line it shares with a directory.

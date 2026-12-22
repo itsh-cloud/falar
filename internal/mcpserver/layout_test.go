@@ -177,7 +177,7 @@ func TestDialogsFit(t *testing.T) {
 					check(fmt.Sprintf("%s, name %q, directory %.20q, %s", kind, name, dir, n), v.form(t), whole...)
 				}
 			}
-			second := codeRound(viewOf(t, daemon.OpDeviceApprove).OpView, daemon.Approving{SAS: testSAS, JoinerName: name + strings.Repeat("y", 500), JoinerID: testJoiner})
+			second := codeRound(daemon.Approving{SAS: testSAS, JoinerName: name + strings.Repeat("y", 500), JoinerID: testJoiner})
 			check("the code form", second.params(), testSAS+"\n", testJoiner.String())
 		}
 	}

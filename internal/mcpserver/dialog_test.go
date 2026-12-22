@@ -314,7 +314,7 @@ func TestRoundParamsEscaped(t *testing.T) {
 				t.Errorf("%s: the message lacks the escaped values: %q", r.Key, p.Message)
 			}
 		}
-		if v.Proposed.Link != "" && kind != daemon.OpLinkInvite && kind != daemon.OpLinkRedeem && !strings.Contains(first.Message, " link \"a\\u{a}b") {
+		if kind != daemon.OpLinkInvite && kind != daemon.OpLinkRedeem && !strings.Contains(first.Message, " link \"a\\u{a}b") {
 			t.Errorf("%s: the label is not quoted: %q", kind, first.Message)
 		}
 	}
@@ -768,14 +768,11 @@ func TestMistypedAnswerLeavesItWaiting(t *testing.T) {
 }
 
 func TestOutcomeFormNotShown(t *testing.T) {
-	for kind, want := range map[string]string{
-		daemon.OpLinkRedeem: `If the user did not see the fingerprint, falar link show "to beta" shows it in a terminal.`,
-	} {
-		h := newDialogHarness(t, oldRound, kind).answer(yes(kind))
-		h.answers = append(h.answers, func() (*mcp.ElicitResult, error) { return nil, errors.New("closed") })
-		if out, res := h.change(); res.IsError || out.Status != opDone || out.Text != want {
-			t.Errorf("%s: %+v", kind, out)
-		}
+	const want = `If the user did not see the fingerprint, falar link show "to beta" shows it in a terminal.`
+	h := newDialogHarness(t, oldRound, daemon.OpLinkRedeem).answer(yes(daemon.OpLinkRedeem))
+	h.answers = append(h.answers, func() (*mcp.ElicitResult, error) { return nil, errors.New("closed") })
+	if out, res := h.change(); res.IsError || out.Status != opDone || out.Text != want {
+		t.Errorf("out %+v", out)
 	}
 }
 

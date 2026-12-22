@@ -366,7 +366,7 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 	if res.Approving != nil {
 		t.dialogs.set(st.Op, func(o *dialogOp) { o.approving = res.Approving })
 		st.Step = 2
-		return t.show(ctx, req, st, codeRound(o.view, *res.Approving))
+		return t.show(ctx, req, st, codeRound(*res.Approving))
 	}
 	out, err := outcome(o.view, c, res)
 	r, ok := outcomeRound(o.view, res)
@@ -374,7 +374,6 @@ func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogStat
 		t.dialogs.release(st.Op)
 		return nil, out, err
 	}
-	out.Text = unseenHint(out.Link)
 	t.dialogs.set(st.Op, func(o *dialogOp) { o.done, o.last = &out, r })
 	st.Step, st.Exp = 2, t.dialogs.box.now().Add(shownFor).Unix()
 	return t.show(ctx, req, st, r)
