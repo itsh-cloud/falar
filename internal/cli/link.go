@@ -144,8 +144,29 @@ func (c *CLI) showFingerprint(ctx context.Context, link string) bool {
 	return true
 }
 
-// showLink shows one link with everything the list leaves out. A
-// fingerprint the user still has to read out goes to the terminal only.
+// showInviteAgain shows the invite of a link nobody redeemed yet on the
+// terminal, and reports whether it could.
+func (c *CLI) showInviteAgain(ctx context.Context, l daemon.LinkInfo) bool {
+	term, err := c.userTerminal(ctx)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = term.Close() }()
+	a, err := c.admin()
+	if err != nil {
+		return false
+	}
+	inv, err := a.LinkInviteAgain(ctx, l.ID)
+	if err != nil {
+		return false
+	}
+	c.printInvite(term, l.Label, inv)
+	return true
+}
+
+// showLink shows one link with everything the list leaves out. An invite
+// not redeemed yet, and a fingerprint the user still has to read out, go to
+// the terminal only.
 func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
 	l, err := c.findLink(ctx, arg)
 	if err != nil {
@@ -186,6 +207,13 @@ func (c *CLI) showLink(ctx context.Context, arg string, asJSON bool) error {
 		b.add("Fingerprint", txt("shown above, on your terminal only"))
 	default:
 		b.add("Fingerprint", txt("shown only to you: run falar link show in a terminal of your own"))
+	}
+	if l.Role == daemon.LinkRoleInviter && l.State == daemon.LinkInvited {
+		if c.showInviteAgain(ctx, l) {
+			b.add("Invite", txt("shown above, on your terminal only"))
+		} else {
+			b.add("Invite", txt("shown only to you: run falar link show in a terminal of your own"))
+		}
 	}
 	if l.FilesIn {
 		b.add("Files in", txt("yes: the other side may send files here"))
@@ -279,6 +307,95 @@ func askScope(ctx context.Context, t terminal) (files, wake bool, err error) {
 	return files, wake, err
 }
 
+// The questions and answers below are the same whether the user ran the
+// command of a link step or confirms one an agent prepared.
+
+// askLabel asks for a link's label; with a proposal an empty answer takes
+// it.
+func askLabel(ctx context.Context, t terminal, proposed string) (string, error) {
+	if proposed == "" {
+		return askOn(ctx, t, "Label for this link, shown to your agents: ")
+	}
+	label, err := askOn(ctx, t, "Label for this link, shown to your agents (Enter for the proposed label): ")
+	return cmp.Or(label, proposed), err
+}
+
+func inviteQuestion(s daemon.LinkSession) string {
+	return fmt.Sprintf("Create a one-time invite for session %s?", sessionIn(s))
+}
+
+func (c *CLI) printInvite(term terminal, label string, inv daemon.LinkInvite) {
+	term.Printf("Invite for link %s, valid until %s. Send it to the other person; it works once:\n\n%s\n\n",
+		quote(label), c.stamp(inv.ExpiresAt), termStyles(term).hi(escape(inv.Invite)))
+}
+
+func (c *CLI) printInvited(term terminal, label string, inv daemon.LinkInvite) {
+	c.printInvite(term, label, inv)
+	term.Printf("Run %s once they have redeemed it.\n", termStyles(term).hi("falar link accept "+escape(shellArg(label))))
+}
+
+// askRedeem asks for the invite and what this side takes in.
+func askRedeem(ctx context.Context, t terminal, proposed string) (req daemon.LinkRedeemReq, err error) {
+	if req.Invite, err = askOn(ctx, t, "Paste the invite: "); err != nil {
+		return req, err
+	}
+	if req.Label, err = askLabel(ctx, t, proposed); err != nil {
+		return req, err
+	}
+	req.Files, req.Wake, err = askScope(ctx, t)
+	return req, err
+}
+
+func redeemQuestion(s daemon.LinkSession) string {
+	return fmt.Sprintf("Link session %s with the session that sent this invite?", sessionIn(s))
+}
+
+func printRedeemed(term terminal, l daemon.LinkInfo) {
+	term.Printf("%s\nThe link is active once the other side accepts it.\n", termStyles(term).ok(linkResult(l)))
+	printFingerprint(term, l.Fingerprint)
+}
+
+// askTypedFingerprint asks for the fingerprint the other side reads out.
+func askTypedFingerprint(ctx context.Context, t terminal) (string, error) {
+	t.Printf("%s\n", termStyles(t).warn("Ask the person you sent the invite to for the fingerprint their terminal showed when they redeemed it, "+
+		"over a second channel such as a call, not the one the invite went through. If they have none, or were told the invite was already used, "+
+		"do not accept: someone else redeemed it."))
+	typed, err := askOn(ctx, t, "Type the fingerprint they read out: ")
+	if err != nil {
+		return "", err
+	}
+	fp, err := xlink.ParseFingerprint(typed)
+	if err != nil {
+		return "", errors.New("that is not a fingerprint: it has 20 letters and digits, in 4 groups of 5; nothing was changed")
+	}
+	return fp, nil
+}
+
+const acceptQuestion = "Accept the link?"
+
+func scopeQuestion(label string, changes ...string) string {
+	return fmt.Sprintf("Change link %s: %s?", quote(label), strings.Join(changes, ", "))
+}
+
+func warnUnread(term terminal, unread int) {
+	if unread > 0 {
+		term.Printf("%s\n", termStyles(term).warn(fmt.Sprintf("This link has %s; ending it deletes %s.",
+			plural(unread, "unread message", "unread messages"), pronoun(unread))))
+	}
+}
+
+func revokeQuestion(label string) string {
+	return fmt.Sprintf("End link %s? The other side will see that it ended.", quote(label))
+}
+
+func printLinkResult(term terminal, l daemon.LinkInfo) {
+	term.Printf("%s\n", termStyles(term).ok(linkResult(l)))
+}
+
+func printRevoked(term terminal, l daemon.LinkInfo) {
+	term.Printf("%s\n", termStyles(term).ok(fmt.Sprintf("Link %s (%s) ended.", quote(l.Label), shortID(l.ID))))
+}
+
 // The link steps below are confirmed on the controlling terminal, and
 // the terminal is opened before anything else runs, so a caller without
 // one reaches neither socket. The daemon is then asked whether an agent may
@@ -296,11 +413,11 @@ func (c *CLI) linkInvite(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	label, err := askOn(ctx, term, "Label for this link, shown to your agents: ")
+	label, err := askLabel(ctx, term, "")
 	if err != nil {
 		return err
 	}
-	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("Create a one-time invite for session %s?", sessionIn(s)))
+	a, err := c.confirmedAdmin(ctx, term, inviteQuestion(s))
 	if err != nil {
 		return err
 	}
@@ -308,10 +425,7 @@ func (c *CLI) linkInvite(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	st := termStyles(term)
-	term.Printf("Invite for link %s, valid until %s. Send it to the other person; it works once:\n\n%s\n\n",
-		quote(label), c.stamp(inv.ExpiresAt), st.hi(escape(inv.Invite)))
-	term.Printf("Run %s once they have redeemed it.\n", st.hi("falar link accept "+escape(shellArg(label))))
+	c.printInvited(term, label, inv)
 	return nil
 }
 
@@ -325,19 +439,12 @@ func (c *CLI) linkRedeem(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	invite, err := askOn(ctx, term, "Paste the invite: ")
+	req, err := askRedeem(ctx, term, "")
 	if err != nil {
 		return err
 	}
-	label, err := askOn(ctx, term, "Label for this link, shown to your agents: ")
-	if err != nil {
-		return err
-	}
-	req := daemon.LinkRedeemReq{Session: s.ID, Dir: s.Dir, Invite: invite, Label: label}
-	if req.Files, req.Wake, err = askScope(ctx, term); err != nil {
-		return err
-	}
-	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("Link session %s with the session that sent this invite?", sessionIn(s)))
+	req.Session, req.Dir = s.ID, s.Dir
+	a, err := c.confirmedAdmin(ctx, term, redeemQuestion(s))
 	if err != nil {
 		return err
 	}
@@ -345,9 +452,7 @@ func (c *CLI) linkRedeem(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	st := termStyles(term)
-	term.Printf("%s\nThe link is active once the other side accepts it.\n", st.ok(linkResult(l)))
-	printFingerprint(term, l.Fingerprint)
+	printRedeemed(term, l)
 	return nil
 }
 
@@ -366,24 +471,16 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 	if l.Role != daemon.LinkRoleInviter || l.State != daemon.LinkRedeemed {
 		return fmt.Errorf("link %s is not waiting to be accepted", quote(l.Label))
 	}
-	st := termStyles(term)
 	term.Printf("Link %s, session %s\n", quote(l.Label), escape(l.Session))
-	term.Printf("%s\n", st.warn("Ask the person you sent the invite to for the fingerprint their terminal showed when they redeemed it, "+
-		"over a second channel such as a call, not the one the invite went through. If they have none, or were told the invite was already used, "+
-		"do not accept: someone else redeemed it."))
-	typed, err := askOn(ctx, term, "Type the fingerprint they read out: ")
+	fp, err := askTypedFingerprint(ctx, term)
 	if err != nil {
 		return err
-	}
-	fp, err := xlink.ParseFingerprint(typed)
-	if err != nil {
-		return errors.New("that is not a fingerprint: it has 20 letters and digits, in 4 groups of 5; nothing was changed")
 	}
 	req := daemon.LinkAcceptReq{Fingerprint: fp}
 	if req.Files, req.Wake, err = askScope(ctx, term); err != nil {
 		return err
 	}
-	a, err := c.confirmedAdmin(ctx, term, "Accept the link?")
+	a, err := c.confirmedAdmin(ctx, term, acceptQuestion)
 	if err != nil {
 		return err
 	}
@@ -391,7 +488,7 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("%s\n", st.ok(linkResult(res)))
+	printLinkResult(term, res)
 	return nil
 }
 
@@ -427,7 +524,7 @@ func (c *CLI) linkScope(ctx context.Context, p parsed) error {
 		sc.Wake = on
 		changes = append(changes, "wake "+onOff(on))
 	}
-	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("Change link %s: %s?", quote(l.Label), strings.Join(changes, ", ")))
+	a, err := c.confirmedAdmin(ctx, term, scopeQuestion(l.Label, changes...))
 	if err != nil {
 		return err
 	}
@@ -435,7 +532,7 @@ func (c *CLI) linkScope(ctx context.Context, p parsed) error {
 	if err != nil {
 		return err
 	}
-	term.Printf("%s\n", termStyles(term).ok(linkResult(res)))
+	printLinkResult(term, res)
 	return nil
 }
 
@@ -449,18 +546,14 @@ func (c *CLI) linkRevoke(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	st := termStyles(term)
-	if l.Unread > 0 {
-		term.Printf("%s\n", st.warn(fmt.Sprintf("This link has %s; ending it deletes %s.", plural(l.Unread, "unread message", "unread messages"),
-			pronoun(l.Unread))))
-	}
-	a, err := c.confirmedAdmin(ctx, term, fmt.Sprintf("End link %s? The other side will see that it ended.", quote(l.Label)))
+	warnUnread(term, l.Unread)
+	a, err := c.confirmedAdmin(ctx, term, revokeQuestion(l.Label))
 	if err != nil {
 		return err
 	}
 	if _, err := a.LinkRevoke(ctx, l.ID); err != nil {
 		return err
 	}
-	term.Printf("%s\n", st.ok(fmt.Sprintf("Link %s (%s) ended.", quote(l.Label), shortID(l.ID))))
+	printRevoked(term, l)
 	return nil
 }

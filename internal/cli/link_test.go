@@ -284,6 +284,43 @@ func TestLinkShowFingerprint(t *testing.T) {
 	}
 }
 
+func TestLinkShowInvite(t *testing.T) {
+	const invite = "FALAR-INVITE-STRING"
+	setup := func() *harness {
+		h := linkHarness(t)
+		h.admin.links[0].State = daemon.LinkInvited
+		h.admin.invites = map[string]daemon.LinkInvite{linkID: {ID: linkID, Invite: invite, ExpiresAt: linkExpires}}
+		return h
+	}
+	h := setup()
+	code, out := h.run(nil, "link", "show", "acme")
+	want := "Invite for link \"acme\", valid until 2026-12-04 10:00. Send it to the other person; it works once:\n\n" + invite + "\n\n"
+	if code != 0 || h.term.output() != want || strings.Contains(out, invite) || !strings.Contains(out, "\nInvite       shown above, on your terminal only\n") {
+		t.Fatalf("exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	const hidden = "\nInvite       shown only to you: run falar link show in a terminal of your own\n"
+	h = setup()
+	h.noTerm = true
+	if code, out := h.run(nil, "link", "show", "acme"); code != 0 || !strings.Contains(out, hidden) || strings.Contains(out, invite) {
+		t.Fatalf("no terminal: exit %d:\n%s", code, out)
+	}
+	h = setup()
+	h.admin.terminalErr = &daemonclient.Error{Status: http.StatusForbidden, Text: daemon.TextRefused}
+	if code, out := h.run(nil, "link", "show", "acme"); code != 0 || !strings.Contains(out, hidden) || h.term.output() != "" {
+		t.Fatalf("refused: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	h = setup()
+	if code, out := h.run(nil, "link", "show", "acme", "--json"); code != 0 || strings.Contains(strings.ToLower(out), "invite\"") || h.term.output() != "" {
+		t.Fatalf("json: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
+	}
+	// The redeemer's side and a redeemed link have none.
+	h = setup()
+	h.admin.links[0].State = daemon.LinkRedeemed
+	if _, out := h.run(nil, "link", "show", "acme"); strings.Contains(out, "\nInvite") || h.term.output() != "" {
+		t.Fatalf("redeemed:\n%s\nterminal:\n%s", out, h.term.output())
+	}
+}
+
 func TestLinkScopeRevoke(t *testing.T) {
 	h := linkHarness(t)
 	h.admin.links[0].State = daemon.LinkActive

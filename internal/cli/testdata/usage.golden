@@ -5,6 +5,8 @@ Usage: falar COMMAND [ARGS]
 Sessions and links
   sessions [--all]                 List the account's agent sessions
   sessions end SESSION             End a live session on this device
+  sessions allow-asking SESSION    Let a session prepare operations again
+  confirm [CODE]                   Confirm an operation your agent prepared
   link [list] [--all]              List this device's links to other accounts
   link show LINK                   Show one link
   link invite SESSION              Create a one-time invite to link a session

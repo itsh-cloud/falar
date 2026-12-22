@@ -126,3 +126,23 @@ func TestSessionsEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionsAllowAsking(t *testing.T) {
+	for _, arg := range []string{"dev/proj", "s1"} {
+		h := linkHarness(t)
+		code, out := h.run(nil, "sessions", "allow-asking", arg)
+		if code != 0 || out != "" || !slices.Equal(h.admin.asking, []string{"s1"}) || h.admin.terminalChecks != 1 ||
+			h.term.output() != "Session \"dev/proj\" (s1) may prepare operations for you to confirm again.\n" {
+			t.Fatalf("%s: exit %d, allowed %v:\n%s\nterminal:\n%s", arg, code, h.admin.asking, out, h.term.output())
+		}
+	}
+	h := linkHarness(t)
+	h.noTerm = true
+	if code, out := h.run(nil, "sessions", "allow-asking", "s1"); code != 1 || !strings.Contains(out, errNoTerminal.Error()) || len(h.admin.asking) != 0 {
+		t.Fatalf("no terminal: exit %d:\n%s", code, out)
+	}
+	h = linkHarness(t)
+	if code, out := h.run(nil, "sessions", "allow-asking", "dev/other"); code != 1 || !strings.Contains(out, "no live session") || len(h.admin.asking) != 0 {
+		t.Fatalf("an unknown name: exit %d:\n%s", code, out)
+	}
+}

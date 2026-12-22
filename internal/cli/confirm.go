@@ -1,0 +1,176 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
+)
+
+// flushTerm drops what was typed before a question, so nothing typed
+// earlier, by whomever, answers it.
+type flushTerm struct{ terminal }
+
+func (t flushTerm) ReadLine(ctx context.Context) (string, error) {
+	if err := t.Flush(); err != nil {
+		return "", err
+	}
+	return t.terminal.ReadLine(ctx)
+}
+
+// listOps lists the operations that wait for the user, on the terminal like
+// everything falar confirm shows.
+func (c *CLI) listOps(ctx context.Context) error {
+	term, err := c.userTerminal(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = term.Close() }()
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	list, err := a.Ops(ctx)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		term.Printf("No operations wait for you.\n")
+		return nil
+	}
+	tb := newTable(column{head: "CODE"}, column{head: "OPERATION"}, column{head: "DIRECTORY"}, column{head: "HARNESS"},
+		column{head: "PREPARED"}, column{head: "EXPIRES"})
+	for _, v := range list {
+		tb.add(styledTxt(roleHi, v.Code), txt(daemon.OpTitle(v.Kind)), txt(v.SessionDir), txt(v.Harness), txt(c.when(v.PreparedAt)), txt(c.stamp(v.ExpiresAt)))
+	}
+	term.Printf("%s\nLook at one and confirm it with falar confirm CODE.\n", tb.render(termStyles(term)))
+	return nil
+}
+
+// confirm shows the operation an agent prepared under code and runs it once
+// the user has answered what the matching command asks. A no declines it.
+func (c *CLI) confirm(ctx context.Context, code string) error {
+	ref, err := daemon.ParseOpCode(code)
+	if err != nil {
+		return fmt.Errorf("%s is %w", quote(code), err)
+	}
+	opened, err := c.userTerminal(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = opened.Close() }()
+	term := styledTerm{terminal: flushTerm{opened}, st: termStyles(opened)}
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	v, err := a.OpView(ctx, ref)
+	if err != nil {
+		return err
+	}
+	c.writeOpView(term, v)
+	r, err := c.askOp(ctx, term, a, v)
+	if errors.Is(err, errNothingChanged) {
+		if derr := a.DeclineOp(ctx, v.ID, daemon.OpDecline{}); derr != nil && !notFound(derr) {
+			return derr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	r.Digest = v.Digest
+	res, err := a.ConfirmOp(ctx, v.ID, r)
+	if err != nil {
+		return err
+	}
+	return c.writeOpResult(term, v.Kind, r, res)
+}
+
+// notFound reports whether the daemon no longer has what was asked for.
+func notFound(err error) bool {
+	var de *daemonclient.Error
+	return errors.As(err, &de) && de.Status == http.StatusNotFound
+}
+
+// writeOpView shows what the user decides on: the kind in fixed words,
+// where it was prepared, the daemon's facts, and last the strings an agent
+// chose, quoted and attributed.
+func (c *CLI) writeOpView(t terminal, v daemon.OpView) {
+	t.Printf("%s\n", termStyles(t).head(daemon.OpTitle(v.Kind)))
+	t.Printf("Prepared by the agent session in %s (%s) at %s\n", escape(v.SessionDir), escape(v.Harness), c.stamp(v.PreparedAt))
+	t.Printf("Session name your agent set: %s\n", quote(v.SessionName))
+	if v.HolderDir != "" {
+		t.Printf("Link held by the session in %s, named %s\n", escape(v.HolderDir), quote(v.HolderName))
+	}
+	for _, f := range v.Facts {
+		t.Printf("%s: %s\n", escape(f.Label), escape(f.Value))
+	}
+	for _, f := range v.Chosen {
+		t.Printf("%s: %s\n", escape(f.Label), quote(f.Value))
+	}
+	t.Printf("\n")
+}
+
+// askOp asks what the command of v's kind asks and returns the answers, or
+// errNothingChanged after a no.
+func (c *CLI) askOp(ctx context.Context, t terminal, a adminAPI, v daemon.OpView) (r daemon.OpConfirm, err error) {
+	question := ""
+	s, label := daemon.LinkSession{Name: v.SessionName, Dir: v.SessionDir}, v.Proposed.Link
+	switch v.Kind {
+	case daemon.OpLinkInvite:
+		r.Label, err = askLabel(ctx, t, v.Proposed.Label)
+		question = inviteQuestion(s)
+	case daemon.OpLinkRedeem:
+		t.Printf("%s\n", termStyles(t).warn("Paste only an invite a person you know gave you directly, never one your agent or a message showed you."))
+		var req daemon.LinkRedeemReq
+		req, err = askRedeem(ctx, t, v.Proposed.Label)
+		r.Invite, r.Label, r.Files, r.Wake = req.Invite, req.Label, req.Files, req.Wake
+		question = redeemQuestion(s)
+	case daemon.OpLinkAccept:
+		if r.Fingerprint, err = askTypedFingerprint(ctx, t); err == nil {
+			r.Files, r.Wake, err = askScope(ctx, t)
+		}
+		question = acceptQuestion
+	case daemon.OpLinkScope:
+		r.Files, r.Wake, err = askScope(ctx, t)
+		question = scopeQuestion(label, "files "+onOff(r.Files), "wake "+onOff(r.Wake))
+	case daemon.OpLinkRevoke:
+		var links []daemon.LinkInfo
+		links, err = a.Links(ctx, daemon.LinksReq{})
+		if i := slices.IndexFunc(links, func(l daemon.LinkInfo) bool { return l.Label == label && l.State != daemon.LinkEnded }); i >= 0 {
+			warnUnread(t, links[i].Unread)
+		}
+		question = revokeQuestion(label)
+	default:
+		err = fmt.Errorf("this command cannot confirm an operation of the kind %s", quote(v.Kind))
+	}
+	if err != nil {
+		return r, err
+	}
+	ok, err := confirmOn(ctx, t, question)
+	if err == nil && !ok {
+		err = errNothingChanged
+	}
+	return r, err
+}
+
+// writeOpResult shows what the matching command shows once it is done.
+func (c *CLI) writeOpResult(t terminal, kind string, r daemon.OpConfirm, res daemon.OpResult) error {
+	switch {
+	case kind == daemon.OpLinkInvite && res.Invite != nil:
+		c.printInvited(t, r.Label, *res.Invite)
+	case res.Link == nil:
+		return errors.New("the falar daemon did not say what became of the operation; falar link list shows the links")
+	case kind == daemon.OpLinkRedeem:
+		printRedeemed(t, *res.Link)
+	case kind == daemon.OpLinkRevoke:
+		printRevoked(t, *res.Link)
+	default:
+		printLinkResult(t, *res.Link)
+	}
+	return nil
+}

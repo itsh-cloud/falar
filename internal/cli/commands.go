@@ -63,6 +63,22 @@ func init() {
 				"that conversation.",
 			minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.endSession(ctx, p.pos[0]) }},
+		{path: "sessions allow-asking", name: "sessions allow-asking SESSION", group: groupSessions,
+			summary: "Let a session prepare operations again",
+			details: "Let SESSION, a live session on this device, prepare operations for you to confirm again after\n" +
+				"you declined one and told it to stop asking. It needs a terminal of your own.",
+			minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.allowAsking(ctx, p.pos[0]) }},
+		{path: "confirm", name: "confirm [CODE]", group: groupSessions, summary: "Confirm an operation your agent prepared",
+			details: "Show the operation your agent prepared under CODE and ask you to confirm it, on the terminal.\n" +
+				"Without a code, list the operations that wait for you. Each waits for 10 minutes.",
+			maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error {
+				if len(p.pos) == 0 {
+					return c.listOps(ctx)
+				}
+				return c.confirm(ctx, p.pos[0])
+			}},
 		{path: "link list", name: "link [list] [--all]", group: groupSessions, summary: "List this device's links to other accounts",
 			usage: []string{"link [list] [--all] [--json]"},
 			flags: []flagSpec{{"--all", "", "Also list ended links"}, jsonFlag},
@@ -70,8 +86,9 @@ func init() {
 				return c.listLinks(ctx, p.has("--all"), p.has("--json"))
 			}},
 		{path: "link show", name: "link show LINK", group: groupSessions, summary: "Show one link",
-			details: "Show one link. Until a link you redeemed is active, its fingerprint shows only on the\n" +
-				"terminal, for you to read out to the person who sent the invite.",
+			details: "Show one link. An invite nobody has redeemed yet shows only on the terminal, and so does the\n" +
+				"fingerprint of a link you redeemed until it is active, for you to read out to the person who\n" +
+				"sent the invite.",
 			usage: []string{"link show LINK [--json]"}, flags: []flagSpec{jsonFlag}, minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.showLink(ctx, p.pos[0], p.has("--json")) }},
 		{path: "link invite", name: "link invite SESSION", group: groupSessions, summary: "Create a one-time invite to link a session",

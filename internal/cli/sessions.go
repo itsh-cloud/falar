@@ -161,3 +161,27 @@ func (c *CLI) endSession(ctx context.Context, arg string) error {
 	term.Printf("%s\n", termStyles(term).ok("Session "+named+" ended."))
 	return nil
 }
+
+// allowAsking lets a live session of this device prepare operations again
+// after the user stopped it. It is refused below a live session, whose
+// agent could otherwise lift its own stop.
+func (c *CLI) allowAsking(ctx context.Context, arg string) error {
+	term, err := c.userTerminal(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = term.Close() }()
+	s, err := c.linkSession(ctx, arg)
+	if err != nil {
+		return err
+	}
+	a, err := c.admin()
+	if err != nil {
+		return err
+	}
+	if err := a.AllowAsking(ctx, s.ID); err != nil {
+		return err
+	}
+	term.Printf("%s\n", termStyles(term).ok(fmt.Sprintf("Session %s (%s) may prepare operations for you to confirm again.", quote(s.Name), shortID(s.ID))))
+	return nil
+}

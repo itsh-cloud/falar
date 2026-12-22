@@ -96,6 +96,58 @@ type fakeAdmin struct {
 	terminalErr    error
 	terminalChecks int
 	ended          []string // sessions ended
+
+	// ops are the waiting operations, listed as they are and found by
+	// code; opReads counts the reads. confirms and declines record the
+	// answers, which opResult and confirmErr answer.
+	ops        []daemon.OpView
+	opReads    int
+	confirms   []opAnswer
+	declines   []string
+	opResult   daemon.OpResult
+	confirmErr error
+	asking     []string // sessions allowed to ask again
+	// invites answers LinkInviteAgain by link ID.
+	invites map[string]daemon.LinkInvite
+}
+
+// opAnswer is a confirmation of the operation id.
+type opAnswer struct {
+	id string
+	r  daemon.OpConfirm
+}
+
+func (f *fakeAdmin) Ops(context.Context) ([]daemon.OpView, error) {
+	f.opReads++
+	return f.ops, nil
+}
+func (f *fakeAdmin) OpView(_ context.Context, ref string) (daemon.OpView, error) {
+	f.opReads++
+	for _, v := range f.ops {
+		if v.Code == ref {
+			return v, nil
+		}
+	}
+	return daemon.OpView{}, &daemonclient.Error{Status: http.StatusNotFound, Text: "no such operation"}
+}
+func (f *fakeAdmin) ConfirmOp(_ context.Context, id string, r daemon.OpConfirm) (daemon.OpResult, error) {
+	f.confirms = append(f.confirms, opAnswer{id, r})
+	return f.opResult, f.confirmErr
+}
+func (f *fakeAdmin) DeclineOp(_ context.Context, id string, _ daemon.OpDecline) error {
+	f.declines = append(f.declines, id)
+	return nil
+}
+func (f *fakeAdmin) LinkInviteAgain(_ context.Context, link string) (daemon.LinkInvite, error) {
+	inv, ok := f.invites[link]
+	if f.terminalErr != nil || !ok {
+		return daemon.LinkInvite{}, errors.New("refused")
+	}
+	return inv, nil
+}
+func (f *fakeAdmin) AllowAsking(_ context.Context, session string) error {
+	f.asking = append(f.asking, session)
+	return nil
 }
 
 func (f *fakeAdmin) Devices(context.Context) ([]daemon.DeviceInfo, error) { return f.devices, nil }
