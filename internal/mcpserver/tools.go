@@ -35,6 +35,13 @@ const (
 // lists an offline session unasked.
 const offlineShown = 7 * 24 * time.Hour
 
+// What an agent is told while an alarm pauses messages.
+const (
+	pausedRead = "Messages are paused by a security alarm, so none can be read until it is cleared. falar_status has the reason; tell the user about it."
+	pausedSend = "messages are paused by a security alarm, so nothing was sent; falar_status has the reason: " +
+		"tell the user, who can also see it with falar status in a terminal"
+)
+
 const errRecipient = "name the recipient with to or with link, not both"
 
 type tools struct {
@@ -279,6 +286,9 @@ func toolErr(err error) error {
 			_, detail := stateDetail(e.Text)
 			return errors.New(detail)
 		}
+		if e.Text == daemon.TextStopped {
+			return errors.New(pausedSend)
+		}
 		return errors.New(e.Text)
 	}
 	return errors.New("the falar daemon is not reachable, so no messages can be sent or read; ask the user to run falar status in a terminal")
@@ -430,6 +440,19 @@ func (t *tools) sent(ctx context.Context, req *mcp.CallToolRequest, in sentIn) (
 	return nil, out, nil
 }
 
+// received is readResult, with a notice when an alarm is why there is no
+// message.
+func (t *tools) received(ctx context.Context, res daemon.ReadRes) readOut {
+	out := readResult(res)
+	if len(out.Messages) > 0 {
+		return out
+	}
+	if st, err := t.c.Status(ctx); err == nil && st.Stops.Any() {
+		out.Notice = pausedRead
+	}
+	return out
+}
+
 func readResult(res daemon.ReadRes) readOut {
 	out := readOut{Messages: make([]messageOut, 0, len(res.Messages)), Unread: res.Unread, Notice: notice(res.Unread), Source: source}
 	for _, m := range res.Messages {
@@ -456,7 +479,7 @@ func (t *tools) read(ctx context.Context, req *mcp.CallToolRequest, in readIn) (
 	if err != nil {
 		return nil, readOut{}, toolErr(err)
 	}
-	return nil, readResult(res), nil
+	return nil, t.received(ctx, res), nil
 }
 
 func (t *tools) wait(ctx context.Context, req *mcp.CallToolRequest, in waitIn) (*mcp.CallToolResult, readOut, error) {
@@ -471,7 +494,7 @@ func (t *tools) wait(ctx context.Context, req *mcp.CallToolRequest, in waitIn) (
 	if err != nil {
 		return nil, readOut{}, toolErr(err)
 	}
-	return nil, readResult(res), nil
+	return nil, t.received(ctx, res), nil
 }
 
 func (t *tools) rename(ctx context.Context, req *mcp.CallToolRequest, in renameIn) (*mcp.CallToolResult, renameOut, error) {

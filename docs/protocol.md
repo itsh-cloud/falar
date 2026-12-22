@@ -574,7 +574,7 @@ Enrollment semantics beyond these rules, including fork proofs that involve expi
 
 Devices confirm each other's state with signed acknowledgements. They live inside the sealed message of a control envelope (section 6.2), not in a structure of their own: the envelope signature and the HPKE info, which binds `to_session`, give them domain separation, and no other structure carries them. An acknowledgement therefore gets every check an envelope gets: chain position, signature, freshness, counter, deduplication and the stop states. On top of them a device notices when it is cut off, when a peer goes silent, and when its own key or a peer's key signs envelopes the device holding it did not send.
 
-The alarms `ack_conflict`, `bad_control` and `key_squatted` rest on signed evidence of a misused key. Status lists them before every other warning, says how many warnings it leaves out, and a full warning store evicts every other alarm before them.
+The alarms `ack_conflict`, `bad_control` and `key_squatted` rest on signed evidence of a misused key. `GET /status` lists them before every other warning, says how many warnings it leaves out, and a full warning store evicts every other alarm before them.
 
 #### Sending acknowledgements
 
@@ -1293,7 +1293,7 @@ or, for a single message, `falar: 1 unread message over a falar link from anothe
 
 A UserPromptSubmit that directly follows a SessionStart, with no other hook of the session between them, does not repeat a count line that SessionStart gave; headers not shown yet still show there.
 
-Codex's handlers for SessionStart, UserPromptSubmit and PostToolUse set `additionalContextLimit` to 0, so Codex never moves hook context into a file. During a stop (section 10.4) hooks add nothing and never block, and `read` returns no messages.
+Codex's handlers for SessionStart, UserPromptSubmit and PostToolUse set `additionalContextLimit` to 0, so Codex never moves hook context into a file. During a stop (section 10.4) hooks add nothing and never block, `read` returns no messages, and `wait` ends within a second without any.
 
 ### 15.5 Turns and wakes
 

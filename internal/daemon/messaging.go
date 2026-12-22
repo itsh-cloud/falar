@@ -762,8 +762,12 @@ func (d *daemon) unreadHeaders(session string) ([]header, error) {
 // maxWait caps a wait below the tool timeouts of the harnesses.
 const maxWait = 50 * time.Second
 
+// stopPoll is how soon a wait notices a stop, which wakes no waiter.
+const stopPoll = time.Second
+
 // wait returns the unread messages of a session as soon as there are any,
-// or after r.Seconds (at most 50).
+// or after r.Seconds (at most 50). In a stop, where nothing is readable, it
+// ends without any.
 func (d *daemon) wait(ctx context.Context, r WaitReq) (ReadRes, error) {
 	if _, err := d.session(r.Session); err != nil {
 		return ReadRes{}, err
@@ -773,6 +777,8 @@ func (d *daemon) wait(ctx context.Context, r WaitReq) (ReadRes, error) {
 		dur = time.Duration(r.Seconds) * time.Second
 	}
 	timer := d.cfg.waitTimer(dur)
+	poll := time.NewTicker(stopPoll)
+	defer poll.Stop()
 waiting:
 	for {
 		ch := d.arrival()
@@ -780,11 +786,12 @@ waiting:
 		if err != nil {
 			return ReadRes{}, err
 		}
-		if n > 0 && !d.chain.Stops().Any() {
+		if n > 0 || d.chain.Stops().Any() {
 			break
 		}
 		select {
 		case <-ch:
+		case <-poll.C:
 		case <-timer:
 			break waiting
 		case <-ctx.Done():

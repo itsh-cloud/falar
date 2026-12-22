@@ -362,6 +362,34 @@ func TestLoginErrorsAskTheUser(t *testing.T) {
 	}
 }
 
+func TestPausedByAlarm(t *testing.T) {
+	st := daemon.Status{State: daemon.StateRunning, Connected: true, Stops: daemon.Stops{Self: true}}
+	f := &fakeDaemon{status: &st, sendErr: &daemonclient.Error{Status: 409, Text: daemon.TextStopped}}
+	cs := connect(t, f)
+	const read = "Messages are paused by a security alarm, so none can be read until it is cleared. falar_status has the reason; tell the user about it."
+	for _, name := range []string{"falar_read", "falar_wait"} {
+		var out readOut
+		callTool(t, cs, name, nil, &out)
+		if len(out.Messages) != 0 || out.Notice != read {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+	const send = "messages are paused by a security alarm, so nothing was sent; falar_status has the reason: tell the user, who can also see it with falar status in a terminal"
+	for name, args := range map[string]map[string]any{
+		"falar_send":      {"to": "x", "text": "y"},
+		"falar_send_file": {"to": "x", "paths": []string{"/srv/a.txt"}},
+	} {
+		if res := callTool(t, cs, name, args, nil); !res.IsError || toolText(res) != send {
+			t.Errorf("%s: %q", name, toolText(res))
+		}
+	}
+	st.Stops = daemon.Stops{}
+	var out readOut
+	if callTool(t, cs, "falar_read", nil, &out); out.Notice != "" {
+		t.Errorf("notice without an alarm: %q", out.Notice)
+	}
+}
+
 func TestSessionsOrderAndAge(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	ago := func(d time.Duration) *time.Time { at := now.Add(-d); return &at }
