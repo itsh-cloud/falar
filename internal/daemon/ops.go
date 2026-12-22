@@ -497,6 +497,9 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 		return OpResult{}, err
 	}
 	if r.Dialog {
+		if o.Kind == OpWithdraw { // the user gives it in a terminal only
+			return OpResult{}, userErr(http.StatusForbidden, "%s", TextRefused)
+		}
 		if err := d.checkOpPeer(o.SessionID, peer, d.dialogMCP); err != nil {
 			return OpResult{}, err
 		}

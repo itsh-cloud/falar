@@ -1459,7 +1459,7 @@ An invite is too long for three lines, so no dialog shows it: the result says th
 
 The yes to a device approval sends the offer. A second form then has the pairing code alone on its first line, the name the new device gave itself, quoted, on the second and the device ID on the third. Its field `accepted2` is a required choice of `no` and `yes`, and its title repeats the code. Only `yes` adds the device. Everything else that ends this form, a failed, closed or expired dialog included, aborts the pairing, and the result says so. When no answer comes back at all, the daemon aborts the pairing after the operation has expired.
 
-A withdrawal has no dialog: `falar_withdraw` always answers `pending`.
+A withdrawal has no dialog: the person confirms it in a terminal only. `falar_withdraw` always answers `pending`, and the daemon refuses a dialog's answer to a withdrawal with 403.
 
 On protocol version 2026-07-28 and later the tool returns the form as an input request and the client calls it again with the answer; on older versions the server sends `elicitation/create` and waits, at most until the operation expires. Each form is tied to a request state: the operation's ID, the step, the tool, the kind, a random nonce and an expiry, with an HMAC-SHA256 under a key the process draws at its start. The state is opened once, by the process that sealed it, for the same tool and kind; the answer has to come under the step's own key, and the arguments of the second call are not read. A state that does not open runs nothing, and the tool says that the user confirms a waiting operation with `falar confirm`.
 

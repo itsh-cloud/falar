@@ -14,7 +14,7 @@ import (
 )
 
 var everyKind = []string{daemon.OpLinkInvite, daemon.OpLinkRedeem, daemon.OpLinkAccept, daemon.OpLinkScope, daemon.OpLinkRevoke,
-	daemon.OpDeviceApprove, daemon.OpDeviceRevoke, daemon.OpWithdraw}
+	daemon.OpDeviceApprove, daemon.OpDeviceRevoke}
 
 // view is an operation's view with what a test changes of it.
 type view struct{ daemon.OpView }
@@ -23,8 +23,6 @@ func viewOf(t *testing.T, kind string) view {
 	switch kind {
 	case daemon.OpDeviceApprove, daemon.OpDeviceRevoke:
 		return view{newDeviceHarness(t, multiRound, kind).admin.view}
-	case daemon.OpWithdraw:
-		return view{newWithdrawHarness(t, multiRound, testReceipt).admin.view}
 	}
 	return view{testView(kind)}
 }
@@ -164,7 +162,7 @@ func TestDialogsFit(t *testing.T) {
 					t.Errorf("%s, %s: a title of %d columns: %s", what, name, w, s)
 				}
 			}
-			if w := lipgloss.Width(f.Description); w > 72-longest && !strings.HasPrefix(what, daemon.OpWithdraw) { // which has placeholders
+			if w := lipgloss.Width(f.Description); w > 72-longest {
 				t.Errorf("%s, %s: a description of %d columns: %s", what, name, w, f.Description)
 			}
 		}
