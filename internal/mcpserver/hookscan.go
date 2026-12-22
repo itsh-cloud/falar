@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // hookScan looks for a hook that could read or answer a dialog in what
@@ -366,17 +367,17 @@ func object(v any) (map[string]any, bool) {
 
 // each calls scan for each directory in dir, which need not exist.
 func (s *scanner) each(dir string, scan func(string) error) error {
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
+	if _, err := stat(dir); err != nil {
 		return absent(err)
 	}
-	entries, err := s.list(root)
+	entries, err := s.list(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		path, isDir, err := s.resolve(root, filepath.Join(root, e.Name()), e)
-		if err == nil && isDir {
+		path := filepath.Join(dir, e.Name())
+		ok, err := isDir(path, e)
+		if err == nil && ok {
 			err = scan(path)
 		}
 		if err != nil {
@@ -393,6 +394,10 @@ func (s *scanner) pluginsIn(dir string) error {
 // skillsIn scans the skills in dir. Those in synced come from claude.ai and
 // lie one directory deeper.
 func (s *scanner) skillsIn(dir string) error {
+	dir, err := s.visit("skills ", dir)
+	if err != nil || dir == "" {
+		return err
+	}
 	return s.each(dir, func(skill string) error {
 		if strings.EqualFold(filepath.Base(skill), "synced") {
 			return s.each(skill, s.skillsIn)
@@ -404,7 +409,7 @@ func (s *scanner) skillsIn(dir string) error {
 // skill scans the skill in dir, which is also a plugin when it has a
 // manifest.
 func (s *scanner) skill(dir string) error {
-	if err := absent(s.markdown(dir, filepath.Join(dir, "SKILL.md"))); err != nil {
+	if err := absent(s.markdown(filepath.Join(dir, "SKILL.md"))); err != nil {
 		return err
 	}
 	if _, err := os.Lstat(filepath.Join(dir, ".claude-plugin")); err != nil {
@@ -416,12 +421,18 @@ func (s *scanner) skill(dir string) error {
 // plugin scans the plugin in dir, with its marketplace entry when it has
 // one. Hooks in a plugin's agents are not loaded.
 func (s *scanner) plugin(dir string, entry map[string]any) error {
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
+	if _, err := os.Stat(dir); err != nil {
 		return errHook
 	}
+	root, err := s.visit("plugin ", dir)
+	if err != nil {
+		return err
+	}
+	if root == "" {
+		return s.components(dir, entry)
+	}
 	var manifest map[string]any
-	b, err := s.readIn(root, filepath.Join(root, ".claude-plugin", "plugin.json"))
+	b, err := s.read(filepath.Join(root, ".claude-plugin", "plugin.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &manifest)
 	}
@@ -429,8 +440,8 @@ func (s *scanner) plugin(dir string, entry map[string]any) error {
 		return err
 	}
 	return errors.Join(
-		absent(s.hooksFile(root, filepath.Join(root, "hooks", "hooks.json"))),
-		absent(s.markdown(root, filepath.Join(root, "SKILL.md"))),
+		absent(s.hooksFile(filepath.Join(root, "hooks", "hooks.json"))),
+		absent(s.markdown(filepath.Join(root, "SKILL.md"))),
 		s.each(filepath.Join(root, "skills"), s.skill),
 		s.markdownIn(filepath.Join(root, "commands")),
 		s.components(root, manifest),
@@ -497,96 +508,100 @@ func items(v any) []any {
 }
 
 // component scans the file or directory path names in the plugin at root.
-func (s *scanner) component(root, path string, file func(root, path string) error, dir func(string) error) error {
-	path = filepath.Join(root, path)
-	fi, err := os.Lstat(path)
-	if err != nil {
+func (s *scanner) component(root, path string, file, dir func(string) error) error {
+	if !filepath.IsLocal(path) {
 		return errHook
 	}
-	path, isDir, err := s.resolve(root, path, fs.FileInfoToDirEntry(fi))
+	path = filepath.Join(root, path)
+	fi, err := os.Stat(path)
 	switch {
-	case err != nil:
-		return err
-	case isDir && dir != nil:
+	case err == nil && fi.IsDir() && dir != nil:
 		return dir(path)
-	case !isDir && file != nil:
-		return file(root, path)
+	case err == nil && !fi.IsDir() && file != nil:
+		return file(path)
 	}
 	return errHook
 }
 
 // markdownIn scans the markdown files in dir and below it.
 func (s *scanner) markdownIn(dir string) error {
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return absent(err)
-	}
-	for todo := []string{root}; len(todo) > 0; {
-		dir := todo[0]
+	for todo := []string{dir}; len(todo) > 0; {
+		dir, err := s.visit("markdown ", todo[0])
 		todo = todo[1:]
+		if err != nil {
+			return err
+		}
+		if dir == "" {
+			continue
+		}
 		entries, err := s.list(dir)
 		if err != nil {
 			return err
 		}
 		for _, e := range entries {
 			path := filepath.Join(dir, e.Name())
-			_, isDir, err := s.resolve(root, path, e)
-			switch {
-			case err != nil:
-				return err
-			case e.IsDir():
+			ok, err := isDir(path, e)
+			if err == nil && ok {
 				todo = append(todo, path)
-			case !isDir && strings.EqualFold(filepath.Ext(path), ".md"):
-				if err := absent(s.markdown(root, path)); err != nil {
-					return err
-				}
+			} else if err == nil && strings.EqualFold(filepath.Ext(path), ".md") {
+				err = absent(s.markdown(path))
 			}
-			// A link to a directory leads to one this loop visits itself.
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (s *scanner) markdown(root, path string) error {
-	b, err := s.readIn(root, path)
+func (s *scanner) markdown(path string) error {
+	b, err := s.read(path)
 	if err == nil && frontmatterHook(b) {
 		err = errHook
 	}
 	return err
 }
 
-func (s *scanner) hooksFile(root, path string) error {
-	b, err := s.readIn(root, path)
+func (s *scanner) hooksFile(path string) error {
+	b, err := s.read(path)
 	if err == nil {
 		_, err = parseHooks(b)
 	}
 	return err
 }
 
-// resolve follows the link e at path, and refuses one that leaves root. A
-// link to nothing is no directory.
-func (s *scanner) resolve(root, path string, e fs.DirEntry) (string, bool, error) {
-	if e.Type()&fs.ModeSymlink == 0 {
-		return path, e.IsDir(), nil
-	}
-	path, err := inside(root, path)
-	if err != nil {
-		return "", false, absent(err)
-	}
+// stat follows links. One that leads nowhere or in a circle leads to no
+// file.
+func stat(path string) (fs.FileInfo, error) {
 	fi, err := os.Stat(path)
-	return path, err == nil && fi.IsDir(), err
+	if errors.Is(err, syscall.ELOOP) {
+		err = fs.ErrNotExist
+	}
+	return fi, err
 }
 
-// inside returns the file path leads to, which has to lie in root.
-func inside(root, path string) (string, error) {
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
+// isDir reports whether the entry e at path is a directory or a link to
+// one.
+func isDir(path string, e fs.DirEntry) (bool, error) {
+	if e.Type()&fs.ModeSymlink == 0 {
+		return e.IsDir(), nil
+	}
+	fi, err := stat(path)
+	return err == nil && fi.IsDir(), absent(err)
+}
+
+// visit returns the directory dir leads to, or "" when there is none or
+// this scan has visited it for the same purpose, which ends loops of links.
+func (s *scanner) visit(purpose, dir string) (string, error) {
+	if _, err := stat(dir); err != nil {
+		return "", absent(err)
+	}
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil || s.seen[purpose+dir] {
 		return "", err
 	}
-	if rel, err := filepath.Rel(root, path); err != nil || !filepath.IsLocal(rel) {
-		return "", errHook
-	}
-	return path, nil
+	s.seen[purpose+dir] = true
+	return dir, nil
 }
 
 // list returns the entries of dir while the budget lasts.
@@ -606,17 +621,9 @@ func (s *scanner) list(dir string) ([]fs.DirEntry, error) {
 	return entries, nil
 }
 
-func (s *scanner) readIn(root, path string) ([]byte, error) {
-	path, err := inside(root, path)
-	if err != nil {
-		return nil, err
-	}
-	return s.read(path)
-}
-
 // read returns the file at path while the budget lasts.
 func (s *scanner) read(path string) ([]byte, error) {
-	fi, err := os.Stat(path)
+	fi, err := stat(path)
 	if err != nil {
 		return nil, err
 	}
