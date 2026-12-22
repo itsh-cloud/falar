@@ -101,6 +101,8 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar link ...` | Links to other accounts, see [below](#links-to-other-accounts) |
 | `falar sessions [--all]` | List the account's active and idle sessions; `--all` adds the offline ones |
 | `falar sessions end SESSION` | End a live session on this device, after a confirmation on the terminal |
+| `falar sessions allow-asking SESSION` | Let a session prepare changes again after you told it to stop asking |
+| `falar confirm [CODE]` | Confirm a change an agent prepared, or list those that wait |
 | `falar status` | Connection, alarms, warnings, the live sessions of this device and those not woken when idle |
 | `falar setup [--remove]` | Install or remove the Claude Code and Codex plugins |
 | `falar withdraw` | Withdraw from contract here: the relay mails a receipt, stops the account at once and deletes it after the grace period |
