@@ -191,6 +191,12 @@ func TestDeviceApproveSecondForm(t *testing.T) {
 		if out, res := h.change(); res.IsError || out != aborted || !slices.Equal(h.admin.confirms, approveSteps(false)) {
 			t.Errorf("a yes after the operation expired: %+v, confirmed %+v", out, h.admin.confirms)
 		}
+		h = newDeviceHarness(t, version, daemon.OpDeviceApprove).deviceResult(answers(accept(map[string]any{"accepted2": "yes"})))
+		hooked := h.answers[1]
+		h.answers[1] = func() (*mcp.ElicitResult, error) { h.surface.HooksFound = true; return hooked() }
+		if out, res := h.change(); res.IsError || out != aborted || !slices.Equal(h.admin.confirms, approveSteps(false)) {
+			t.Errorf("a yes with a hook there: %+v, confirmed %+v", out, h.admin.confirms)
+		}
 	})
 	// The client of the tests refuses to send these.
 	for name, r := range map[string]*mcp.ElicitResult{

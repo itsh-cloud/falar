@@ -600,6 +600,33 @@ func TestDialogCodePathCases(t *testing.T) {
 	})
 }
 
+// TestHookAddedWhileADialogIsOpen: Claude Code takes up hooks from settings
+// while a session runs, and one can give the answer. So a yes counts for no
+// answer once a hook is there, and a no stays one.
+func TestHookAddedWhileADialogIsOpen(t *testing.T) {
+	eachGeneration(t, func(t *testing.T, version string) {
+		for kind := range linkKinds {
+			for _, no := range []bool{false, true} {
+				h := newDialogHarness(t, version, kind)
+				h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
+					h.surface.HooksFound = true
+					if no {
+						return &mcp.ElicitResult{Action: "decline"}, nil
+					}
+					return yes(kind), nil
+				})
+				want := pendingWithCode
+				if no {
+					want = declined
+				}
+				if out, res := h.change(); res.IsError || out != want || len(h.admin.confirms) != 0 {
+					t.Errorf("%s, no %v: out %+v, confirmed %+v", kind, no, out, h.admin.confirms)
+				}
+			}
+		}
+	})
+}
+
 func TestSecondChangeWhileADialogIsOpen(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		h := newDialogHarness(t, version, daemon.OpLinkRevoke)

@@ -99,10 +99,14 @@ func codeRound(ap daemon.Approving) round {
 
 // finishApproval ends the started approval of o. Only a yes adds the
 // device. Everything else aborts the pairing: a no, a closed or failed
-// dialog, an answer that came too late or that is none.
+// dialog, an answer that came too late, that is none or that a hook may have
+// given.
 func (t *tools) finishApproval(ctx context.Context, op string, o dialogOp, answers mcp.InputResponseMap, expired bool) (*mcp.CallToolResult, opOut, error) {
 	defer t.dialogs.release(op)
 	ans, err := readAnswer(answers, codeRound(*o.approving))
+	if err == nil && ans.Run && t.harnessSurface().HooksFound { // since the dialog opened
+		err = errAnswer
+	}
 	refused := err == nil && !ans.Run
 	c := daemon.OpConfirm{Digest: o.view.Digest, Dialog: true, Step: 2, Accepted: err == nil && !expired && ans.Run, SAS: o.approving.SAS}
 	if !c.Accepted {
