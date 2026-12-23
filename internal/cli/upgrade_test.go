@@ -23,8 +23,12 @@ import (
 
 const oldProgram = "the old program"
 
-// program is a released falar that answers version as v.
-func program(v string) string { return "#!/bin/sh\n[ \"$*\" = version ] && echo \"falar " + v + "\"\n" }
+// program is a released falar that answers version as v, and like a real one
+// with color where that is forced.
+func program(v string) string {
+	return "#!/bin/sh\n[ \"$*\" = version ] || exit 1\n" +
+		"[ -n \"$CLICOLOR_FORCE\" ] && [ -z \"$NO_COLOR\" ] && { printf 'falar \\033[1m" + v + "\\033[m\\n'; exit; }\necho \"falar " + v + "\"\n"
+}
 
 // upgradeHarness is an installed falar v0.3.0 while the latest release is
 // v0.4.0. A test changes what the release serves.
@@ -83,7 +87,6 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 // upgrade runs falar upgrade, which runs the downloaded program for real.
 func (u *upgradeHarness) upgrade(ctx context.Context, args ...string) (int, string) {
 	u.t.Helper()
-	u.output = commandOutput
 	return u.runCtx(ctx, nil, append([]string{"upgrade"}, args...)...)
 }
 
@@ -172,10 +175,44 @@ func TestUpgradeInterrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	u.onDownload = cancel
-	if code, out := u.upgrade(ctx); code != 130 || u.downloads != 1 {
+	if code, out := u.upgrade(ctx); code != 130 || u.downloads != 1 || !strings.Contains(out, "\nfalar v0.3.0 stays installed.\n") {
 		t.Fatalf("exit %d, %d downloads:\n%s", code, u.downloads, out)
 	}
 	u.unchanged("interrupted")
+}
+
+func TestUpgradeInterruptedInSetup(t *testing.T) {
+	u := newUpgradeHarness(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	u.runHere = func(context.Context, string, ...string) error { cancel(); return errors.New("signal: interrupt") }
+	if code, out := u.upgrade(ctx); code != 130 || !strings.Contains(out, "Installed falar v0.4.0 to "+u.exe+".\nIts setup did not finish; run falar setup.\n") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+// TestUpgradeForcedColor: the check of the new program reads its version also
+// where the environment forces color.
+func TestUpgradeForcedColor(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("TERM", "xterm-256color")
+	u := newUpgradeHarness(t)
+	if code, out := u.upgrade(t.Context()); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+// TestVersionAnswer pins what programVersion of every earlier release reads.
+func TestVersionAnswer(t *testing.T) {
+	was := Version
+	Version = "v0.4.0"
+	t.Cleanup(func() { Version = was })
+	env := map[string]string{"CLICOLOR_FORCE": "1", "TERM": "xterm-256color", "NO_COLOR": "1"}
+	var out strings.Builder
+	c := &CLI{Out: &out, Err: &out, Getenv: func(k string) string { return env[k] }}
+	if code := c.Run(t.Context(), []string{"version"}); code != 0 || out.String() != "falar v0.4.0\n" {
+		t.Fatalf("exit %d: %q", code, out.String())
+	}
 }
 
 func TestUpgradeUnwritable(t *testing.T) {
@@ -189,7 +226,7 @@ func TestUpgradeUnwritable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	code, out := u.upgrade(t.Context())
-	want := "falar: falar v0.3.0 stays installed: cannot write to " + dir + "; run falar upgrade with the rights falar was installed with\n"
+	want := "falar: falar v0.3.0 stays installed: cannot write to " + dir + "; run falar upgrade with the rights falar was installed with, then falar setup as yourself\n"
 	if code != 1 || !strings.HasSuffix(out, want) || u.downloads != 0 {
 		t.Fatalf("exit %d, %d downloads:\n%s", code, u.downloads, out)
 	}
