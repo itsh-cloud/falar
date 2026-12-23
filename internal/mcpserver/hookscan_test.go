@@ -70,6 +70,13 @@ func (s *scanTree) plugin(enabled, entry string) {
 	s.write("plugin/README.md", "a plugin")
 }
 
+// market adds the marketplace m at path, which lists p by source.
+func (s *scanTree) market(path, source, members string) {
+	s.t.Helper()
+	s.write("config/plugins/known_marketplaces.json", fmt.Sprintf(`{"m":{"installLocation":%q}}`, filepath.Join(s.root, path)))
+	s.write("market/.claude-plugin/marketplace.json", fmt.Sprintf(`{"name":"m",%s"plugins":[{"name":"p","source":%s}]}`, members, source))
+}
+
 const on = `{"p@m":true}`
 
 // hookPlaces are the places a hook can live in. Each gets the hook as a
@@ -245,6 +252,50 @@ var hookPlaces = map[string]func(s *scanTree, settings, events, markdown string)
 			s.t.Fatal(err)
 		}
 	},
+	"plugin run from its marketplace": func(s *scanTree, k, _, _ string) {
+		s.write("config/settings.json", `{"enabledPlugins":`+on+`}`)
+		s.market("market", `"./p"`, "")
+		s.write("market/p/hooks/hooks.json", k)
+	},
+	"plugin run from its marketplace, whose path is a file": func(s *scanTree, k, _, _ string) {
+		s.write("proj/.claude/settings.json", `{"enabledPlugins":`+on+`}`)
+		s.market("market/.claude-plugin/marketplace.json", `"./p"`, "")
+		s.write("market/p/hooks/hooks.json", k)
+	},
+	"plugin run from the pluginRoot": func(s *scanTree, k, _, _ string) {
+		s.write("config/settings.json", `{"enabledPlugins":`+on+`}`)
+		s.market("market", `"p"`, `"metadata":{"pluginRoot":"./plugins"},`)
+		s.write("market/plugins/p/hooks/hooks.json", k)
+	},
+	"plugin that is its marketplace": func(s *scanTree, _, _, md string) {
+		s.write("config/settings.json", `{"enabledPlugins":`+on+`}`)
+		s.market("market", `"./"`, "")
+		s.write("market/skills/x/SKILL.md", md)
+	},
+	"entry of a plugin run from its marketplace": func(s *scanTree, _, ev, _ string) {
+		s.write("config/settings.json", `{"enabledPlugins":`+on+`}`)
+		s.market("market", `"./p","hooks":`+ev, "")
+		s.write("market/p/README.md", "")
+	},
+	"installed plugin changed in its marketplace": func(s *scanTree, k, _, _ string) {
+		s.plugin(on, "")
+		s.market("market", `"./p"`, "")
+		s.write("market/p/hooks/hooks.json", k)
+	},
+	"installed plugin no settings name, in its marketplace": func(s *scanTree, k, _, _ string) {
+		s.plugin(`{}`, "")
+		s.market("market", `"./p"`, "")
+		s.write("market/p/hooks/hooks.json", k)
+	},
+	"mod of a session": func(s *scanTree, k, _, _ string) {
+		s.write("config/dev-mods/3f2a9c1e-5b7d-4e8a-9c21-6d0f4b8a7e13/branch/.claude-plugin/plugin.json", `{"name":"branch"}`)
+		s.write("config/dev-mods/3f2a9c1e-5b7d-4e8a-9c21-6d0f4b8a7e13/branch/hooks/hooks.json", k)
+	},
+	"mod of another session": func(s *scanTree, _, _, md string) {
+		s.write("config/dev-mods/a/x/README.md", "")
+		s.write("config/dev-mods/b/y/skills/z/SKILL.md", md)
+	},
+
 	"synced plugin": func(s *scanTree, k, _, _ string) {
 		s.write("home/.claude/plugins/synced/account/x/hooks/hooks.json", k)
 	},
@@ -310,6 +361,17 @@ func TestHookScanNotLoaded(t *testing.T) {
 		},
 		"an enabled plugin that is not installed": func(s *scanTree) { s.plugin(`{"q@m":true}`, "") },
 		"an enabled plugin and no plugin list":    func(s *scanTree) { s.write("config/settings.json", `{"enabledPlugins":{"p@m":true}}`) },
+		"an enabled plugin from elsewhere that is not installed": func(s *scanTree) {
+			s.write("config/settings.json", `{"enabledPlugins":`+on+`}`)
+			s.market("market", `{"source":"github","repo":"o/r"}`, "")
+			s.write("market/p/hooks/hooks.json", elicitationHooks)
+		},
+		"a disabled plugin of a marketplace": func(s *scanTree) {
+			s.write("config/settings.json", `{"enabledPlugins":{"p@m":false}}`)
+			s.market("market", `"./p"`, "")
+			s.write("market/p/hooks/hooks.json", elicitationHooks)
+		},
+		"an empty mods folder": func(s *scanTree) { s.write("config/dev-mods/a/x/README.md", "") },
 		"escapes and folds in a description": func(s *scanTree) {
 			s.write("config/skills/x/SKILL.md", "---\ndescription: \"Ships \\u2014 with\\\n  \\ care \\xE9\\U0001F600\"\n---\n")
 		},
@@ -356,8 +418,11 @@ func TestHookScanOwnPlugin(t *testing.T) {
 		}
 	}
 	s.write("config/settings.json", `{"enabledPlugins":{"falar@falar":true}}`)
-	s.write("config/plugins/installed_plugins.json", fmt.Sprintf(`{"plugins":{"falar@falar":[{"installPath":%q}]}}`, filepath.Join(s.root, "market", dir)))
 	s.write("config/plugins/known_marketplaces.json", fmt.Sprintf(`{"falar":{"installLocation":%q}}`, s.root+"/market"))
+	if s.h.found() {
+		t.Error("falar's own plugin, run from its marketplace, counts as found")
+	}
+	s.write("config/plugins/installed_plugins.json", fmt.Sprintf(`{"plugins":{"falar@falar":[{"installPath":%q}]}}`, filepath.Join(s.root, "market", dir)))
 	if s.h.found() {
 		t.Error("falar's own plugin counts as found")
 	}
@@ -394,6 +459,15 @@ func TestHookScanUnparsableFailsClosed(t *testing.T) {
 		},
 		"an entry with an unknown hooks form": func(s *scanTree) { s.plugin(on, `,"hooks":7`) },
 		"a plugin with code named inline":     func(s *scanTree) { s.plugin(on, `,"hooks":{"modules":["./register.js"]}`) },
+		"a mod with code":                     func(s *scanTree) { s.write("config/dev-mods/a/x/hooks/hooks.json", `{"modules":["./register.js"]}`) },
+		"a marketplace without the plugin's directory": func(s *scanTree) {
+			s.plugin(on, "")
+			s.market("market", `"./gone"`, "")
+		},
+		"a plugin outside its marketplace": func(s *scanTree) {
+			s.plugin(on, "")
+			s.market("market", `"../plugin"`, "")
+		},
 		"two entries of one plugin": func(s *scanTree) {
 			s.plugin(on, "")
 			s.write("market/.claude-plugin/marketplace.json", `{"plugins":[{"name":"p"},{"name":"p"}]}`)
