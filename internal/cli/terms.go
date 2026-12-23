@@ -76,9 +76,6 @@ func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, e
 	for _, line := range strings.Split(strings.TrimSuffix(cfg.BetaLimits, "\n"), "\n") {
 		t.Printf("%s\n", escape(strings.TrimSuffix(line, "\r")))
 	}
-	if err := t.Flush(); err != nil {
-		return false, err
-	}
 	accepted, err := confirmOn(ctx, t, "Do you accept these beta limits?")
 	if err != nil {
 		return false, err
@@ -94,15 +91,11 @@ func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, e
 		"Type t to read the terms here.\n", st.hi(escape(cfg.TermsVersion)), st.link(escape(cfg.TermsURL)),
 		st.dim("(German original and English translation; you can save or print them there)"))
 	for {
-		t.Printf("%s [y/N/t] ", st.ask("Do you agree to the beta terms?"))
-		if err := t.Flush(); err != nil {
-			return false, err
-		}
-		answer, err := t.ReadLine(ctx)
+		answer, err := askLine(ctx, t, st.ask("Do you agree to the beta terms?")+" [y/N/t] ")
 		if err != nil {
 			return false, err
 		}
-		switch strings.ToLower(strings.TrimSpace(answer)) {
+		switch strings.ToLower(answer) {
 		case "y":
 			return true, nil
 		case "t":

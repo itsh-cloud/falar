@@ -114,7 +114,7 @@ func askWithdrawal(ctx context.Context, term terminal, acct api.Account, creds p
 	var err error
 	receipt := acct.Email
 	if receipt == "" {
-		if req.Email, err = askWithdraw(ctx, term, "Email address for the receipt: "); err != nil {
+		if req.Email, err = askOn(ctx, term, "Email address for the receipt: "); err != nil {
 			return req, false, err
 		}
 		if req.Email == "" || daemon.CheckWithdraw(api.Withdraw{Email: req.Email}) != nil {
@@ -126,7 +126,7 @@ func askWithdrawal(ctx context.Context, term terminal, acct api.Account, creds p
 		term.Printf("  Receipt:   by email to %s\n", escape(receipt))
 	}
 	term.Printf("\n")
-	if req.Name, err = askWithdraw(ctx, term, "Your name, as it should appear on the receipt (optional): "); err != nil {
+	if req.Name, err = askOn(ctx, term, "Your name, as it should appear on the receipt (optional): "); err != nil {
 		return req, false, err
 	}
 	if daemon.CheckWithdraw(api.Withdraw{Name: req.Name}) != nil {
@@ -140,9 +140,6 @@ func askWithdrawal(ctx context.Context, term terminal, acct api.Account, creds p
 	}
 	term.Printf("\nYour withdrawal statement:\n  %s\n  Name:      %s\n  Contract:  %s\n  Receipt:   by email to %s\n\n%s\n",
 		withdrawStatement, name, contract, escape(receipt), withdrawEffectsFor(acct.WithdrawalFinal))
-	if err := term.Flush(); err != nil {
-		return req, false, err
-	}
 	ok, err := confirmOn(ctx, term, "Confirm withdrawal")
 	if err == nil && !ok {
 		term.Printf("%s\n", st.warn(withdrawUnchanged))
@@ -223,15 +220,6 @@ func refused(err error) bool {
 		return true
 	}
 	return false
-}
-
-// askWithdraw asks for one line on t, dropping input typed before the
-// question.
-func askWithdraw(ctx context.Context, t terminal, prompt string) (string, error) {
-	if err := t.Flush(); err != nil {
-		return "", err
-	}
-	return askOn(ctx, t, prompt)
 }
 
 // notLoggedIn reports whether the daemon refused an account request
