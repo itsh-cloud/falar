@@ -47,7 +47,7 @@ const versionTimeout = 10 * time.Second
 // upgrade replaces this program with the latest release and has that one
 // refresh the daemon and the plugins; with check it only says which it is.
 func (c *CLI) upgrade(ctx context.Context, check bool) error {
-	if c.Releases == nil || c.Executable == nil || c.CommandOutput == nil || c.RunHere == nil {
+	if c.Releases == nil || c.Executable == nil || c.RunHere == nil {
 		return errors.New("upgrade is not available")
 	}
 	if !check {
@@ -84,10 +84,16 @@ func (c *CLI) upgrade(ctx context.Context, check bool) error {
 	}
 	c.printf("Downloading falar %s.\n", latest)
 	if err := c.replaceProgram(ctx, exe, latest); err != nil {
+		if ctx.Err() != nil { // an interrupt hides the error
+			c.printf("falar %s stays installed.\n", Version)
+		}
 		return fmt.Errorf("falar %s stays installed: %w", Version, err)
 	}
 	c.printf("%s\n", c.outStyles().ok(fmt.Sprintf("Installed falar %s to %s.", latest, escape(exe))))
 	if err := c.RunHere(ctx, exe, "setup", "--refresh"); err != nil {
+		if ctx.Err() != nil {
+			c.printf("Its setup did not finish; run falar setup.\n")
+		}
 		return fmt.Errorf("falar %s is installed, but its setup failed; run falar setup", latest)
 	}
 	c.printf("%s\n", c.outStyles().warn(fmt.Sprintf("Agent sessions that are already running keep the tools of falar %s until you restart them.", Version)))
@@ -103,7 +109,7 @@ func (c *CLI) replaceProgram(ctx context.Context, exe string, v release.Version)
 	dir := filepath.Dir(exe)
 	f, err := os.CreateTemp(dir, ".falar.new.*")
 	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
-		return fmt.Errorf("cannot write to %s; run falar upgrade with the rights falar was installed with", dir)
+		return fmt.Errorf("cannot write to %s; run falar upgrade with the rights falar was installed with, then falar setup as yourself", dir)
 	}
 	if err != nil {
 		return err
@@ -120,14 +126,25 @@ func (c *CLI) replaceProgram(ctx context.Context, exe string, v release.Version)
 	}
 	vctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
-	out, _, err := c.CommandOutput(vctx, f.Name(), "version")
-	if err != nil || strings.TrimSpace(string(out)) != "falar "+v.String() {
+	out, err := programVersion(vctx, f.Name())
+	if err != nil || out != "falar "+v.String() {
 		return errors.Join(ctx.Err(), fmt.Errorf("the downloaded program does not run as falar %s", v))
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), exe)
+}
+
+// programVersion asks the falar program file for its version. Every release
+// has to answer falar version with "falar vX.Y.Z", without color under
+// NO_COLOR, or the versions before it refuse to install it.
+func programVersion(ctx context.Context, file string) (string, error) {
+	cmd := exec.CommandContext(ctx, file, "version")
+	cmd.Env = append(os.Environ(), "NO_COLOR=1")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
 }
 
 // runHere runs a command on this process's terminal and output.
