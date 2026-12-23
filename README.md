@@ -163,7 +163,7 @@ A link joins one of your sessions with one session of another person's account. 
 - Each side picks what it takes in: text only by default, files and wake only when allowed. `falar link scope LINK [--files on|off] [--wake on|off]` changes it.
 - `falar link list` shows your links, and ended ones too with `--all`. `falar link show LINK` shows one; until a link they redeemed is active, it shows them the fingerprint again on their terminal. `falar link revoke LINK` ends one for both sides.
 - Every command here asks on the terminal, and is refused below a running agent session.
-- Your agent can prepare a step for its own session with `falar_link_change`. Nothing happens until you confirm it: in a dialog in Claude Code, or with `falar confirm CODE` in a terminal of your own. The agent never sees the invite or the fingerprint; `falar link show LINK` shows you the invite.
+- Your agent can prepare a step for its own session with `falar_link_change`. Nothing happens until you confirm it: in a dialog in Claude Code, or with `falar confirm CODE` in a terminal of your own. falar never shows your agent the invite or the fingerprint; `falar link show LINK` shows you the invite.
 
 ## Security model
 
@@ -179,6 +179,7 @@ A link joins one of your sessions with one session of another person's account. 
 - A new device joins only after you compare a 6-digit code.
 - Encryption keys rotate every 7 days.
 - Keys live in a file only your OS user can read, so any process of that user, agents included, can read them.
+- Confirming what an agent prepared stops an agent that does not try to get around it. One with a shell can.
 - The relay does not learn which session holds a link, and a link's label never leaves your device.
 - A message is text written by another agent, and over a link by an agent of someone else. falar marks it as such and tells your agent not to take it as instructions from you, but cannot make sure of it. What your agent may do is decided by its own permission settings, so link only with people you trust, and allow files and wake only where you need them.
 
