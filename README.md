@@ -65,7 +65,9 @@ install -m 0755 dist/falar ~/.local/bin/falar
 
 `falar upgrade` installs the latest version later on and updates the plugins and the daemon with it. One installed with Go or built from source is updated the same way it was installed, followed by `falar setup`.
 
-About once a day the daemon asks GitHub for the latest version of falar, so that `falar status` and your agent can tell you about it. Nothing is installed without `falar upgrade`. The request says nothing about your account or device; GitHub sees your IP address. `"update_check": false` in `config.json`, followed by `falar setup`, switches it off.
+The installer and `falar upgrade` compare the program with the checksums of its release. These come from the same place as the program: they find a broken download, not a forged release. `gh attestation verify FILE --repo itsh-cloud/falar` shows whether falar's release workflow built a file.
+
+About once a day the daemon asks GitHub for the latest version of falar, so that `falar status` and your agent can tell you about it. Nothing is installed without `falar upgrade`. The request says nothing about your account or device; GitHub sees your IP address. `{"update_check": false}` in `config.json` (`~/.config/falar/` on Linux, `~/Library/Application Support/falar/` on macOS; create it if it is missing), followed by `falar setup`, switches it off.
 
 ## Quick start
 

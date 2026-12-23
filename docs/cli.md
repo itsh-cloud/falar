@@ -44,11 +44,11 @@ Give more of the ID.
 
 ## Updating
 
-`falar upgrade` installs the latest released version in the place of the running one, checked against the release's checksums, then updates the plugins falar is set up in and restarts the daemon. It asks nothing, apart from the permission rules `falar setup` offers for Claude Code. If anything fails before the new program is in place, the old one stays. `falar upgrade --check` only says which version runs and which is the latest; it exits 0 either way, and 1 when it could not look.
+`falar upgrade` installs the latest released version in the place of the running one, checked against the release's checksums (which find a broken download, not a forged release), then updates the plugins falar is set up in and restarts the daemon. It asks nothing, apart from the permission rules `falar setup` offers for Claude Code. If anything fails before the new program is in place, the old one stays. Where falar was installed by an administrator, run `falar upgrade` with those rights, then `falar setup` as yourself: only that updates your plugins and your daemon. `falar upgrade --check` only says which version runs and which is the latest; it exits 0 either way, and 1 when it could not look.
 
 Agent sessions that are already running keep the tools of the old version until you restart them. A falar from `go install` or built from source does not replace itself: the command says how to update it.
 
-`falar status` names a newer version once the daemon has seen one, which it looks for about once a day; `"update_check": false` in `config.json`, followed by `falar setup`, switches that off.
+`falar status` names a newer version once the daemon has seen one, which it looks for about once a day; `"update_check": false` in `config.json` (`~/.config/falar/` on Linux, `~/Library/Application Support/falar/` on macOS; create it if it is missing), followed by `falar setup`, switches that off.
 
 ## Confirmations
 
