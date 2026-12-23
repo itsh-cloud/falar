@@ -493,7 +493,7 @@ func TestAcceptScopeRevokeDialogs(t *testing.T) {
 			shown  string
 		}{
 			daemon.OpLinkAccept: {map[string]any{"fingerprint1": strings.ToLower(strings.ReplaceAll(testPrint, "-", "")), "files1": true, "answer1": "yes"},
-				daemon.OpConfirm{Fingerprint: testPrint, Files: true}, opOut{State: daemon.LinkActive}, "\nChoose No if they have none, or were told the invite was already used."},
+				daemon.OpConfirm{Fingerprint: testPrint, Files: true}, opOut{State: daemon.LinkActive}, "\nGet the fingerprint on a call, not in the channel the invite went through.\nChoose No if the person you invited has none, or was told it was used."},
 			daemon.OpLinkScope: {map[string]any{"answer1": "yes"},
 				daemon.OpConfirm{Files: true, Wake: true}, opOut{State: daemon.LinkActive, FilesIn: new(false), Wake: new(true)}, "falar: change link \"to beta\" of /w/proj\n"},
 			daemon.OpLinkRevoke: {map[string]any{"answer1": "yes"},
@@ -623,6 +623,20 @@ func TestHookAddedWhileADialogIsOpen(t *testing.T) {
 					t.Errorf("%s, no %v: out %+v, confirmed %+v", kind, no, out, h.admin.confirms)
 				}
 			}
+		}
+	})
+}
+
+// TestWrongFingerprintIsPassedOn: the agent has to give the warning to the
+// user, who is the one it is for.
+func TestWrongFingerprintIsPassedOn(t *testing.T) {
+	eachGeneration(t, func(t *testing.T, version string) {
+		h := newDialogHarness(t, version, daemon.OpLinkAccept).answer(yes(daemon.OpLinkAccept))
+		h.admin.confirmErr, h.f.over = &daemonclient.Error{Status: http.StatusConflict, Text: daemon.TextFingerprintMismatch}, true
+		const want = "the link was not accepted; tell the user in these words: the fingerprint you typed is not this link's: " +
+			"someone other than the person you sent the invite to may hold the invite; do not accept the link"
+		if _, res := h.change(); !res.IsError || toolText(res) != want {
+			t.Errorf("%+v", res.Content)
 		}
 	})
 }

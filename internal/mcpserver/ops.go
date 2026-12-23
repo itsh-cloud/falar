@@ -179,8 +179,8 @@ func askRound(v daemon.OpView) (round, bool) {
 			answerField(v, "Redeem the invite?", "Yes, redeem it")}
 	case daemon.OpLinkAccept:
 		r.Message = message(link("falar: accept link "),
-			"Get the fingerprint from the person you invited, such as on a call.",
-			"Choose No if they have none, or were told the invite was already used.")
+			"Get the fingerprint on a call, not in the channel the invite went through.",
+			"Choose No if the person you invited has none, or was told it was used.")
 		r.Fields = []field{{Name: "fingerprint1", Title: "Fingerprint they read out", Description: "20 letters and digits; dashes do not matter"}, files, wake,
 			answerField(v, "Accept the link?", "Yes, accept it")}
 	case daemon.OpLinkScope:
@@ -253,6 +253,9 @@ func opErr(err error) error {
 	if errors.As(err, &e) && e.Text == daemon.TextStopped {
 		return errors.New("falar is paused by a security alarm, so nothing was changed; falar_status has the reason: " +
 			"tell the user, who can also see it with falar status in a terminal")
+	}
+	if errors.As(err, &e) && e.Text == daemon.TextFingerprintMismatch {
+		return errors.New("the link was not accepted; tell the user in these words: " + e.Text)
 	}
 	return toolErr(err)
 }

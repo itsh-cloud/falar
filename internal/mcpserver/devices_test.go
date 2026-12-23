@@ -157,7 +157,7 @@ func TestDeviceApproveDialog(t *testing.T) {
 		if len(f1.Properties) != 1 {
 			t.Errorf("first form %+v", f1)
 		}
-		if p := f2.Properties["accepted2"]; len(f2.Properties) != 1 || p.Title != "Has the device showing 771020 accepted it?" || p.Default != nil || len(p.OneOf) != 2 ||
+		if p := f2.Properties["accepted2"]; len(f2.Properties) != 1 || p.Title != "Has the new device accepted the code 771020?" || p.Default != nil || len(p.OneOf) != 2 ||
 			p.OneOf[0].Const != "no" || p.OneOf[0].Title != "No, abort" || p.OneOf[1].Const != "yes" || p.OneOf[1].Title != "Yes, add the device" || !slices.Equal(f2.Required, []string{"accepted2"}) {
 			t.Errorf("second form %+v", f2)
 		}

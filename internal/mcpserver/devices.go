@@ -92,7 +92,7 @@ func codeRound(ap daemon.Approving) round {
 	const start = "Name the new device gave itself: "
 	return round{Key: roundKey(daemon.OpDeviceApprove, 2), Confirm: "accepted2",
 		Message: message(textsafe.Escape(ap.SAS), start+quotedIn(ap.JoinerName, maxLine-len(start)), "Device ID: "+ap.JoinerID.String()),
-		Fields: []field{{Name: "accepted2", Title: fmt.Sprintf("Has the device showing %s accepted it?", ap.SAS),
+		Fields: []field{{Name: "accepted2", Title: fmt.Sprintf("Has the new device accepted the code %s?", ap.SAS),
 			Description: "Only yes adds the device",
 			Choices:     []choice{{answerNo, "No, abort"}, {answerYes, "Yes, add the device"}}}}}
 }

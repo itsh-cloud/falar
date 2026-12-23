@@ -585,7 +585,7 @@ func TestConfirmRefusesChangedFacts(t *testing.T) {
 
 	op, digest = accept()
 	_, err = p.na.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Fingerprint: "ABCDE-FGHJK-MNPQR-STVWX"})
-	refusedWith(t, "a mistyped fingerprint", err, http.StatusConflict, textFingerprintMismatch)
+	refusedWith(t, "a mistyped fingerprint", err, http.StatusConflict, TextFingerprintMismatch)
 	if _, ok := storedOp(t, p.na, op.ID); ok {
 		t.Fatal("an operation that ran is still there")
 	}
