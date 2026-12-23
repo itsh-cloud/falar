@@ -973,3 +973,34 @@ func TestNumberedNameTooLong(t *testing.T) {
 		t.Fatalf("numbered past the name limit: %q", s2.Name)
 	}
 }
+
+// TestUserEndOutlivesARequest: a request of the session that read it
+// before the user ended it does not bring it back.
+func TestUserEndOutlivesARequest(t *testing.T) {
+	tn := newNet(t, "alpha")
+	n := tn.nodes[0]
+	id := n.register("/w").ID
+	before := n.stored(id)
+	if _, err := n.d.endSession(bg, id); err != nil {
+		t.Fatal(err)
+	}
+	n.d.touch(bg, before)
+	if s := n.stored(id); !s.UserEnded || s.EndedAt.IsZero() {
+		t.Errorf("the session the user ended is live again: user ended %v, ended at %v", s.UserEnded, s.EndedAt)
+	}
+}
+
+// TestTouchKeepsARename: neither does it take back what else changed since.
+func TestTouchKeepsARename(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	id := n.register("/w").ID
+	before := n.stored(id)
+	if _, err := n.d.rename(bg, RenameReq{Session: id, Name: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	before.Status = api.StatusIdle
+	n.d.touch(bg, before)
+	if s := n.stored(id); s.Name != "alpha/other" || s.Status != api.StatusActive {
+		t.Errorf("after a touch: %+v", s)
+	}
+}

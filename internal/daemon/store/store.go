@@ -696,8 +696,19 @@ func (s *Store) UpsertSession(se Session) error {
 		se.HarnessStart, se.MCPPID, se.MCPStart, se.UserEnded)
 }
 
+// TouchSession sets the status and last activity of the session id and
+// returns it, or reports that no live session has that ID.
+func (s *Store) TouchSession(id, status string, at time.Time) (Session, bool, error) {
+	return scanOneSession(s.db.QueryRow("UPDATE sessions SET status = ?, last_active = ? WHERE id = ? AND ended_at IS NULL RETURNING "+sessionCols,
+		status, unix(at), id))
+}
+
 func (s *Store) oneSession(where string, args ...any) (Session, bool, error) {
-	se, err := scanSession(s.db.QueryRow("SELECT "+sessionCols+" FROM sessions WHERE "+where, args...))
+	return scanOneSession(s.db.QueryRow("SELECT "+sessionCols+" FROM sessions WHERE "+where, args...))
+}
+
+func scanOneSession(row *sql.Row) (Session, bool, error) {
+	se, err := scanSession(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, false, nil
 	}

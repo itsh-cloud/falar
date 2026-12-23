@@ -684,15 +684,14 @@ func (d *daemon) touch(ctx context.Context, s store.Session) {
 	if !s.EndedAt.IsZero() {
 		return
 	}
-	wasActive := s.Status == api.StatusActive
-	s.LastActive = d.nowSecond()
-	s.Status = api.StatusActive
-	if err := d.store.UpsertSession(s); err != nil {
+	// Only what a call changes: s may be older than an end or a rename.
+	now, live, err := d.store.TouchSession(s.ID, api.StatusActive, d.nowSecond())
+	if err != nil {
 		d.log.Error("cannot update a session", "err", err)
 		return
 	}
-	if !wasActive {
-		d.push(ctx, s)
+	if live && s.Status != api.StatusActive {
+		d.push(ctx, now)
 	}
 }
 
