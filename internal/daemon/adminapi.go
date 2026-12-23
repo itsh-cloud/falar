@@ -43,6 +43,10 @@ const (
 	warnGrantUndelivered = "grant_undelivered"
 )
 
+// textNotApproved is why a yes adds nothing when the code it was given for
+// is not that of the approval under way, or when it names none.
+const textNotApproved = "no approval with the confirmed code is under way, as after a restart or an update of falar"
+
 var (
 	// errChainMoved ends a pairing whose add link cannot extend the
 	// offered head, or whose seq another link took.
@@ -55,7 +59,8 @@ var (
 		"It continues under a new ID and revokes the old one once it has joined")
 	errMachineLimit = userErr(http.StatusForbidden, "the account is at its machine limit; revoke a device first")
 	errNoReveal     = userErr(http.StatusGatewayTimeout, "the new device did not answer in time")
-	errNotApproved  = userErr(http.StatusNotFound, "approve this pairing first")
+	errNotApproved  = userErr(http.StatusNotFound, "%s; the pairing was aborted, and the new device has to run falar login again", textNotApproved)
+	errApproving    = userErr(http.StatusConflict, "an approval of this device is already under way; finish it there, or run falar login again on the new device")
 )
 
 // errAddLanded ends the build of an add link whose earlier upload in the
@@ -65,6 +70,7 @@ var errAddLanded = errors.New("daemon: the pending add landed")
 // approval is a pairing this device offered to and whose SAS it showed.
 type approval struct {
 	approver *pairing.Approver
+	sas      string
 	joiner   devicekey.ID
 	enc      devicekey.EncHash // the joiner's revealed encryption key
 	added    chain.Hash        // the add link AddLink built; zero before
@@ -255,9 +261,35 @@ func (d *daemon) failApproval(ctx context.Context, id string) {
 	}
 }
 
-// approve offers to the joiner of pairing id, waits for its reveal and
-// returns the SAS to show.
+// claimApproval reserves pairing id for one approval until release, unless
+// another one is under way or waits for its yes.
+func (d *daemon) claimApproval(id string) (release func(), err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if a := d.approvals[id]; d.approving[id] || a != nil && d.now().Before(a.expires) {
+		return nil, errApproving
+	}
+	d.approving[id] = true
+	return func() {
+		d.mu.Lock()
+		delete(d.approving, id)
+		d.mu.Unlock()
+	}, nil
+}
+
+// approve starts an approval of pairing id and returns the SAS to show.
 func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
+	release, err := d.claimApproval(id)
+	if err != nil {
+		return Approving{}, err
+	}
+	defer release()
+	return d.approveClaimed(ctx, id)
+}
+
+// approveClaimed offers to the joiner of pairing id, waits for its reveal
+// and returns the SAS to show. The caller holds the claim on id.
+func (d *daemon) approveClaimed(ctx context.Context, id string) (Approving, error) {
 	if !api.ValidID(id) {
 		return Approving{}, userErr(http.StatusBadRequest, "invalid pairing ID")
 	}
@@ -347,20 +379,28 @@ func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
 		return Approving{}, err
 	}
 	d.mu.Lock()
-	d.approvals[id] = &approval{approver: ap, joiner: joiner, enc: joinerEnc, expires: expires}
+	d.approvals[id] = &approval{approver: ap, sas: sas, joiner: joiner, enc: joinerEnc, expires: expires}
 	d.mu.Unlock()
 	return Approving{SAS: sas, JoinerName: reveal.Joiner.Name, JoinerID: joiner}, nil
 }
 
 // confirm appends the add link of an approved pairing, resending it until
-// it lands or the pairing expires, then sends the grant.
-func (d *daemon) confirm(ctx context.Context, id string) (Approved, error) {
+// it lands or the pairing expires, then sends the grant. The yes in r counts
+// for the code it was given for: with another one, or none, nothing is added
+// and the pairing is aborted.
+func (d *daemon) confirm(ctx context.Context, id string, r PairingConfirm) (Approved, error) {
+	if !api.ValidID(id) {
+		return Approved{}, userErr(http.StatusBadRequest, "invalid pairing ID")
+	}
 	d.approveMu.Lock()
 	defer d.approveMu.Unlock()
 	d.mu.Lock()
 	a := d.approvals[id]
 	d.mu.Unlock()
-	if a == nil {
+	if a == nil || r.SAS != a.sas {
+		if err := d.abortLocked(context.WithoutCancel(ctx), id); err != nil {
+			d.log.Warn("cannot abort a pairing", "pairing", id, "err", cutForLog(err.Error()))
+		}
 		return Approved{}, errNotApproved
 	}
 	if d.chain.Stops().Any() {

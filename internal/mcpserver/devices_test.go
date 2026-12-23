@@ -125,7 +125,7 @@ func answers(r *mcp.ElicitResult) func() (*mcp.ElicitResult, error) {
 }
 
 func approveSteps(accepted bool) []daemon.OpConfirm {
-	return []daemon.OpConfirm{{Digest: testDigest, Dialog: true, Step: 1}, {Digest: testDigest, Dialog: true, Step: 2, Accepted: accepted}}
+	return []daemon.OpConfirm{{Digest: testDigest, Dialog: true, Step: 1}, {Digest: testDigest, Dialog: true, Step: 2, Accepted: accepted, SAS: testSAS}}
 }
 
 func TestDeviceApproveDialog(t *testing.T) {

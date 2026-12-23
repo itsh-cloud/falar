@@ -240,7 +240,7 @@ func TestApproveReadsTerminalOnly(t *testing.T) {
 	h = setup()
 	h.term.answer("y")
 	code, out = h.run(nil, "devices", "approve")
-	if code != 0 || out != "" || !slices.Equal(h.admin.confirmed, []string{id}) || len(h.admin.aborted) != 0 {
+	if code != 0 || out != "" || !slices.Equal(h.admin.confirmed, []string{id}) || !slices.Equal(h.admin.codes, []string{h.admin.approving.SAS}) || len(h.admin.aborted) != 0 {
 		t.Fatalf("a y on the terminal: exit %d, confirmed %v:\n%s", code, h.admin.confirmed, out)
 	}
 	if got := h.term.output(); got != want+"Device \"beta\" ("+shortID(waitingA.String())+") was added.\n" {
