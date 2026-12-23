@@ -81,10 +81,10 @@ func TestDialogLines(t *testing.T) {
 		"redeem": {link(daemon.OpLinkRedeem), "falar: redeem a link invite for /home/anna/projects/shop\nPaste only an invite a person you know gave you directly."},
 		"redeem, a deep directory": {deepRedeem, "falar: redeem a link invite for …/december/shop-relaunch/live-dialogs/work\n" +
 			"Paste only an invite a person you know gave you directly."},
-		"accept": {link(daemon.OpLinkAccept), "falar: accept link \"Ben\" of /home/anna/projects/shop\nGet the fingerprint from the person you invited, such as on a call.\n" +
-			"Choose No if they have none, or were told the invite was already used."},
-		"accept, a label of 32 columns": {long, "falar: accept link \"Ben-from-the-warehouse-team-2026\" of …/work\nGet the fingerprint from the person you invited, such as on a call.\n" +
-			"Choose No if they have none, or were told the invite was already used."},
+		"accept": {link(daemon.OpLinkAccept), "falar: accept link \"Ben\" of /home/anna/projects/shop\nGet the fingerprint on a call, not in the channel the invite went through.\n" +
+			"Choose No if the person you invited has none, or was told it was used."},
+		"accept, a label of 32 columns": {long, "falar: accept link \"Ben-from-the-warehouse-team-2026\" of …/work\nGet the fingerprint on a call, not in the channel the invite went through.\n" +
+			"Choose No if the person you invited has none, or was told it was used."},
 		"scope, wake off": {scope("yes", "on", true, false), "falar: change link \"Ben\" of /home/anna/projects/shop\nFiles from the other side: on, stays on\nMessages wake the session: on, will be off"},
 		"scope, wake on":  {scope("no", "off", false, true), "falar: change link \"Ben\" of /home/anna/projects/shop\nFiles from the other side: off, stays off\nMessages wake the session: off, will be on"},
 		"revoke, 12 unread": {link(daemon.OpLinkRevoke).set(daemon.FactUnread, "12"), "falar: end link \"Ben\" of /home/anna/projects/shop\nThe other side will see that it ended.\n" +

@@ -636,7 +636,7 @@ func TestAcceptMismatchInterception(t *testing.T) {
 	id := p.redeemed(false, false)
 	stored := storedLink(t, p.na, id).Fingerprint
 	for typed, want := range map[string]string{
-		"AAAAA-AAAAA-AAAAA-AAAAA": textFingerprintMismatch,
+		"AAAAA-AAAAA-AAAAA-AAAAA": TextFingerprintMismatch,
 		"ABCDE":                   "invalid fingerprint",
 		"":                        "invalid fingerprint",
 		stored:                    "invalid fingerprint",

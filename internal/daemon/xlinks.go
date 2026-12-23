@@ -100,9 +100,9 @@ const (
 	textRedeemedHere  = "this invite was already redeemed on this device"
 )
 
-// textFingerprintMismatch refuses an acceptance: the redemption this side
+// TextFingerprintMismatch refuses an acceptance: the redemption this side
 // pinned is not the one the person on the other side made.
-const textFingerprintMismatch = "the fingerprint you typed is not this link's: someone other than the person you sent the invite to may hold the invite; do not accept the link"
+const TextFingerprintMismatch = "the fingerprint you typed is not this link's: someone other than the person you sent the invite to may hold the invite; do not accept the link"
 
 // redeemRefusals are the definitive refusals of a redemption, other than
 // conflict: each ends the link with its local reason, and a rerun of the
@@ -601,7 +601,7 @@ func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (L
 		pinned = xlink.FingerprintHash(pinned) // an acceptance waits for the relay
 	}
 	if subtle.ConstantTimeCompare([]byte(xlink.FingerprintHash(typed)), []byte(pinned)) != 1 {
-		return LinkInfo{}, userErr(http.StatusConflict, "%s", textFingerprintMismatch)
+		return LinkInfo{}, userErr(http.StatusConflict, "%s", TextFingerprintMismatch)
 	}
 	if l.Pending != nil && (r.Files != l.FilesIn || r.Wake != l.Wake) {
 		return LinkInfo{}, userErr(http.StatusConflict, "an acceptance of link %q with another scope is still being sent; see falar link list", l.Label)
