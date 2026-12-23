@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -217,8 +218,33 @@ func TestDeadline(t *testing.T) {
 	}
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestTimeLimits: a look and a download end by themselves, however slow the
+// answers are.
+func TestTimeLimits(t *testing.T) {
+	var left time.Duration
+	s := &Source{Base: releasesURL, Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		end, _ := r.Context().Deadline()
+		left = time.Until(end)
+		return nil, errors.New("no answer")
+	})}
+	if _, err := s.Latest(t.Context()); err == nil || left <= 0 || left > lookTimeout {
+		t.Errorf("a look: %v left, %v", left, err)
+	}
+	if err := s.Download(t.Context(), Version{0, 4, 0}, "linux", "amd64", io.Discard); err == nil || left <= lookTimeout || left > downloadTimeout {
+		t.Errorf("a download: %v left, %v", left, err)
+	}
+}
+
 func TestGitHub(t *testing.T) {
-	if s := GitHub(); s.Base != "https://github.com/itsh-cloud/falar/releases" {
+	s := GitHub()
+	if s.Base != "https://github.com/itsh-cloud/falar/releases" {
 		t.Errorf("base %q", s.Base)
+	}
+	if !s.Transport.(*http.Transport).DisableKeepAlives {
+		t.Error("connections stay open after an answer")
 	}
 }
