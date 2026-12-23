@@ -3,13 +3,16 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,7 +179,7 @@ func TestRefusesBelowDaemonAncestor(t *testing.T) {
 		sv := newServer(nil)
 		sv.procs = procTable(proctab.Proc{PID: os.Getpid(), PPID: daemonParent, Name: "falar", TTY: 9},
 			proctab.Proc{PID: 900, PPID: 800, Name: "sh"}, proctab.Proc{PID: 800, PPID: 1, Name: "node", Start: 7})
-		ctx := context.WithValue(context.Background(), peerKey{}, Cred{UID: os.Getuid(), PID: os.Getpid()})
+		ctx := context.WithValue(context.WithValue(context.Background(), peerKey{}, Cred{UID: os.Getuid(), PID: os.Getpid()}), startKey{}, new(int64))
 		if err := sv.terminalCheck(ctx, n.d); userText(err) != TextRefused {
 			t.Errorf("daemon below %d: %v", daemonParent, err)
 		}
@@ -257,8 +260,11 @@ func TestUserOnlyWaitsForState(t *testing.T) {
 	ls := n.mustRegister(Register{HarnessPID: 800, HarnessStart: 7, Harness: "other"})
 	sv := newServer(n.d.log)
 	table := callerBelow("node")
+	var reads atomic.Int32
 	sv.procs = func(pid int) (proctab.Proc, error) {
-		sv.core.Store(n.d)
+		if reads.Add(1) > 1 { // the first is of the new connection
+			sv.core.Store(n.d)
+		}
 		return table(pid)
 	}
 	_, admin := serveSockets(t, sv)
@@ -552,5 +558,101 @@ func TestRefusedRoutesDoNothing(t *testing.T) {
 	}
 	if now, _ := tn.head(); now != head {
 		t.Error("a refused revoke changed the device list")
+	}
+}
+
+// TestCallerIsTheOpener: once the process that opened a connection is
+// gone, a request over it is refused, whatever has its process ID now.
+func TestCallerIsTheOpener(t *testing.T) {
+	tn := newNet(t, "alpha")
+	n := tn.nodes[0]
+	self := os.Getpid()
+	opener := procTable(proctab.Proc{PID: self, PPID: 900, Name: "sh", TTY: 9, Start: 5}, proctab.Proc{PID: 900, PPID: 1, Name: "claude", Start: 4})
+	successor := procTable(proctab.Proc{PID: self, PPID: 901, Name: "sh", TTY: 9, Start: 8}, proctab.Proc{PID: 901, PPID: 1, Name: "bash", Start: 7})
+	var reused atomic.Bool
+	sv := newServer(slog.New(slog.NewTextHandler(n.log, nil)))
+	sv.procs = func(pid int) (proctab.Proc, error) {
+		if reused.Load() {
+			return successor(pid)
+		}
+		return opener(pid)
+	}
+	sv.core.Store(n.d)
+	_, admin := serveSockets(t, sv)
+	dials := 0
+	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		dials++
+		var dl net.Dialer
+		return dl.DialContext(ctx, "unix", admin)
+	}}}
+	check := func() int {
+		resp, err := c.Post("http://falar"+PathTerminalCheck, api.ContentType, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	if code := check(); code != http.StatusForbidden {
+		t.Fatalf("the opener itself: %d", code)
+	}
+	reused.Store(true)
+	if code := check(); code != http.StatusForbidden || dials != 1 {
+		t.Errorf("a request over the old connection answered %d after %d dials", code, dials)
+	}
+	if code, msg := call(t, admin, http.MethodPost, PathTerminalCheck, nil, nil); code != http.StatusOK {
+		t.Errorf("the later process over a connection of its own: %d %s", code, msg)
+	}
+	sv = newServer(n.d.log)
+	sv.core.Store(n.d)
+	var tries atomic.Int32
+	sv.procs = func(pid int) (proctab.Proc, error) {
+		if tries.Add(1) == 1 {
+			return proctab.Proc{}, errors.New("permission denied")
+		}
+		return successor(pid)
+	}
+	_, admin = serveSockets(t, sv)
+	if code, msg := call(t, admin, http.MethodPost, PathTerminalCheck, nil, nil); code != http.StatusForbidden || msg != TextRefused {
+		t.Errorf("an opener that could not be read: %d %s", code, msg)
+	}
+}
+
+// TestOwnMCPIsTheOpener: the same for the falar mcp that prepared an
+// operation, which the terminal check lets in to its view alone.
+func TestOwnMCPIsTheOpener(t *testing.T) {
+	self, n := selfBelowClaude(t)
+	s := linkSession(t, n, t.TempDir()).ID
+	ownedBy(t, n, s, self.PID, self.Start)
+	op, err := n.d.prepareOp(bg, Cred{PID: self.PID}, OpPrepare{Session: s, Kind: OpLinkInvite, Params: OpParams{Label: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var start atomic.Int64
+	sv := newServer(n.d.log)
+	sv.core.Store(n.d)
+	sv.procs = func(pid int) (proctab.Proc, error) {
+		p, err := callerBelow("claude")(pid)
+		p.Start += start.Load()
+		return p, err
+	}
+	_, admin := serveSockets(t, sv)
+	c := socketClient(admin)
+	view := func() int {
+		resp, err := c.Get("http://falar" + OpPath(op.ID, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	if code := view(); code != http.StatusOK {
+		t.Fatalf("the opener: %d", code)
+	}
+	start.Store(1)
+	if code := view(); code != http.StatusForbidden {
+		t.Errorf("over the old connection: %d", code)
 	}
 }
