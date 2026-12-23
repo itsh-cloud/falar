@@ -500,3 +500,23 @@ func TestLinkByPrefix(t *testing.T) {
 		t.Fatalf("ambiguous prefix: exit %d:\n%s", code, out)
 	}
 }
+
+// TestLinkCommandsDropTypeahead: what was typed before a question answers
+// none.
+func TestLinkCommandsDropTypeahead(t *testing.T) {
+	for name, c := range map[string]struct {
+		args  []string
+		ahead []string
+	}{
+		"invite": {[]string{"invite", "s1"}, []string{"acme", "y"}},
+		"scope":  {[]string{"scope", "acme", "--files", "on"}, []string{"y"}},
+		"revoke": {[]string{"revoke", "acme"}, []string{"y"}},
+	} {
+		h := linkHarness(t)
+		h.admin.links[0].State = daemon.LinkActive
+		h.term.typeahead = c.ahead
+		if code, _ := h.run(nil, append([]string{"link"}, c.args...)...); code != 1 || len(h.admin.linkReqs) != 0 {
+			t.Errorf("link %s: a y typed ahead confirmed: exit %d, requests %+v", name, code, h.admin.linkReqs)
+		}
+	}
+}

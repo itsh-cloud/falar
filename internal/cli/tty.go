@@ -164,12 +164,22 @@ func refusedCaller(err error) bool {
 	return errors.As(err, &de) && de.Status == http.StatusForbidden
 }
 
-// confirmOn asks question on t and reports whether the answer is y.
+// confirmOn asks question on t and reports whether the answer is y. Input
+// typed before the question is dropped, so nothing typed ahead answers it.
 func confirmOn(ctx context.Context, t terminal, question string) (bool, error) {
-	t.Printf("%s [y/N] ", termStyles(t).ask(question))
-	answer, err := t.ReadLine(ctx)
+	answer, err := askLine(ctx, t, termStyles(t).ask(question)+" [y/N] ")
 	if err != nil {
 		return false, err
 	}
-	return strings.EqualFold(strings.TrimSpace(answer), "y"), nil
+	return strings.EqualFold(answer, "y"), nil
+}
+
+// askLine drops what was typed so far, shows prompt on t and reads one line.
+func askLine(ctx context.Context, t terminal, prompt string) (string, error) {
+	if err := t.Flush(); err != nil {
+		return "", err
+	}
+	t.Printf("%s", prompt)
+	answer, err := t.ReadLine(ctx)
+	return strings.TrimSpace(answer), err
 }

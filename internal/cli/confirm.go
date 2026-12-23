@@ -13,17 +13,6 @@ import (
 	"falar.dev/falar/protocol/api"
 )
 
-// flushTerm drops what was typed before a question, so nothing typed
-// earlier, by whomever, answers it.
-type flushTerm struct{ terminal }
-
-func (t flushTerm) ReadLine(ctx context.Context) (string, error) {
-	if err := t.Flush(); err != nil {
-		return "", err
-	}
-	return t.terminal.ReadLine(ctx)
-}
-
 // listOps lists the operations that wait for the user, on the terminal like
 // everything falar confirm shows.
 func (c *CLI) listOps(ctx context.Context) error {
@@ -60,12 +49,11 @@ func (c *CLI) confirm(ctx context.Context, code string) error {
 	if err != nil {
 		return fmt.Errorf("%s is %w", quote(code), err)
 	}
-	opened, err := c.userTerminal(ctx)
+	term, err := c.userTerminal(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = opened.Close() }()
-	term := styledTerm{terminal: flushTerm{opened}, st: termStyles(opened)}
+	defer func() { _ = term.Close() }()
 	a, err := c.admin()
 	if err != nil {
 		return err
@@ -112,10 +100,20 @@ func declineOnNo(ctx context.Context, a adminAPI, v daemon.OpView, err error) er
 	return err
 }
 
-// confirmApproval runs both steps of a device approval as falar devices
-// approve does: the first shows the code, the second takes the answer. Any
-// end but a yes has the daemon abort the pairing.
+// confirmApproval asks whether to start the device approval v and runs its
+// two steps as falar devices approve does: the first shows the code, the
+// second takes the answer. Once started, any end but a yes has the daemon
+// abort the pairing.
 func confirmApproval(ctx context.Context, t terminal, a adminAPI, v daemon.OpView) error {
+	t.Printf("Compare the ID with the line \"This device:\" on the new machine.\n%s\n",
+		termStyles(t).warn("Say no unless you just ran falar login on a machine in front of you."))
+	ok, err := confirmOn(ctx, t, "Start the approval?")
+	if err == nil && !ok {
+		err = errNothingChanged
+	}
+	if err != nil {
+		return declineOnNo(ctx, a, v, err)
+	}
 	res, err := a.ConfirmOp(ctx, v.ID, daemon.OpConfirm{Digest: v.Digest, Step: 1})
 	if err != nil {
 		return err

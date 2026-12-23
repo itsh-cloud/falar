@@ -779,3 +779,17 @@ func TestRejoinRefusedBelowAgent(t *testing.T) {
 		t.Fatal("a refused rejoin changed something")
 	}
 }
+
+// TestRejoinDropsTypeahead: a yes here gives up this device's identity.
+func TestRejoinDropsTypeahead(t *testing.T) {
+	r, first := seeded(t)
+	h := newHarness(t, r)
+	joined(t, r, h, first)
+	r.mu.Lock()
+	r.slot = time.Second // a rejoin that wrongly starts ends soon
+	r.mu.Unlock()
+	h.term.typeahead = []string{"y"}
+	if code, _ := h.run(nil, "login", "--rejoin"); code != 1 || len(rejoinDirs(t, h)) != 0 {
+		t.Errorf("a y typed ahead confirmed: exit %d, moved aside %v", code, rejoinDirs(t, h))
+	}
+}

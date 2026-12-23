@@ -272,11 +272,9 @@ func (c *CLI) findLink(ctx context.Context, arg string) (daemon.LinkInfo, error)
 	return resolveLink(arg, list)
 }
 
-// askOn asks for one line on t.
+// askOn asks for one line on t, dropping input typed before the question.
 func askOn(ctx context.Context, t terminal, prompt string) (string, error) {
-	t.Printf("%s", termStyles(t).ask(prompt))
-	answer, err := t.ReadLine(ctx)
-	return strings.TrimSpace(answer), err
+	return askLine(ctx, t, termStyles(t).ask(prompt))
 }
 
 // confirmedAdmin asks question on t and opens the admin socket only after a

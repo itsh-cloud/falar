@@ -148,9 +148,6 @@ func (c *CLI) endSession(ctx context.Context, arg string) error {
 	n := idLenOf(st.Sessions, func(s daemon.LocalSessionInfo) string { return s.ID })
 	named := fmt.Sprintf("%s (%s)", quote(pick.Name), short(pick.ID, n))
 	term.Printf("Session %s, %s in %s\n", named, escape(pick.Harness), dirText(pick.Dir))
-	if err := term.Flush(); err != nil {
-		return err
-	}
 	a, err := c.confirmedAdmin(ctx, term, "End session "+named+"?")
 	if err != nil {
 		return err

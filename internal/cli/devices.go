@@ -344,10 +344,8 @@ func askAccepted(ctx context.Context, t terminal, ap daemon.Approving) bool {
 	t.Printf("Code         %s\n", st.hi(escape(ap.SAS)))
 	t.Printf("Device name  \"\u2068%s\u2069\"\n", st.hi(escape(ap.JoinerName)))
 	t.Printf("Device ID    %s\n", st.hi(ap.JoinerID.String()))
-	if t.Flush() == nil {
-		if ok, err := confirmOn(ctx, t, "Has the new device accepted the code?"); err == nil && ok {
-			return true
-		}
+	if ok, err := confirmOn(ctx, t, "Has the new device accepted the code?"); err == nil && ok {
+		return true
 	}
 	t.Printf("\n")
 	return false
@@ -421,9 +419,6 @@ func (c *CLI) askRevoke(ctx context.Context, term terminal, devs []daemon.Device
 	}
 	if len(enrolled) > 0 {
 		term.Printf("%s\n%s", st.warn("Devices added through its enrollment keys stay active after the revoke:"), strings.Join(enrolled, ""))
-	}
-	if err := term.Flush(); err != nil {
-		return "", err
 	}
 	ok, err := confirmOn(ctx, term, "Revoke device "+named+"?")
 	if err == nil && !ok {

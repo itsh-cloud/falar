@@ -35,14 +35,17 @@ func deviceOpHarness(t *testing.T, kind string) *harness {
 }
 
 func TestConfirmDeviceApprove(t *testing.T) {
-	shown := opHead("Approve a new device", "Device ID: "+waitingA.String()+"\n", "Devices waiting: 2\n") +
-		"Code         482913\nDevice name  \"\u2068beta\u2069\"\nDevice ID    " + waitingA.String() + "\n" +
+	asked := opHead("Approve a new device", "Device ID: "+waitingA.String()+"\n", "Devices waiting: 2\n") +
+		"Compare the ID with the line \"This device:\" on the new machine.\n" +
+		"Say no unless you just ran falar login on a machine in front of you.\n" +
+		"Start the approval? [y/N] "
+	shown := asked + "Code         482913\nDevice name  \"\u2068beta\u2069\"\nDevice ID    " + waitingA.String() + "\n" +
 		"Has the new device accepted the code? [y/N] "
 	steps := func(accepted bool) []opAnswer {
 		return []opAnswer{{opID, daemon.OpConfirm{Digest: "d1", Step: 1}}, {opID, daemon.OpConfirm{Digest: "d1", Step: 2, Accepted: accepted, SAS: "482913"}}}
 	}
 	h := deviceOpHarness(t, daemon.OpDeviceApprove)
-	h.term.answer("y")
+	h.term.answer("y", "y")
 	code, out := h.run(nil, "confirm", "d-k7q2")
 	if want := shown + "Device \"beta\" (" + shortID(waitingA.String()) + ") was added.\n"; code != 0 || out != "" || h.term.output() != want {
 		t.Fatalf("exit %d:\n%s\nterminal:\n%q\nwant\n%q", code, out, h.term.output(), want)
@@ -51,13 +54,26 @@ func TestConfirmDeviceApprove(t *testing.T) {
 		t.Fatalf("confirms %+v", h.admin.confirms)
 	}
 
+	// Both at the second question.
 	interrupted := func(h *harness) (int, string) {
 		ctx, cancel := context.WithCancel(context.Background())
-		h.term.onRead = func() error { cancel(); return ctx.Err() }
+		h.term.onRead = func() error {
+			if len(h.admin.confirms) == 0 {
+				return nil
+			}
+			cancel()
+			return ctx.Err()
+		}
+		h.term.answer("y")
 		return h.runCtx(ctx, nil, "confirm", "D-K7Q2")
 	}
 	typedAhead := func(h *harness) (int, string) {
-		h.term.typeahead = []string{"y"}
+		h.term.onRead = func() error {
+			if len(h.admin.confirms) == 0 { // one answers the first question
+				h.term.typeahead = []string{"y", "y"}
+			}
+			return nil
+		}
 		return h.run(strings.NewReader("y\ny\n"), "confirm", "D-K7Q2")
 	}
 	for what, run := range map[string]func(*harness) (int, string){"typed ahead": typedAhead, "interrupted": interrupted} {
@@ -68,10 +84,23 @@ func TestConfirmDeviceApprove(t *testing.T) {
 		}
 	}
 
-	// A first step that fails shows no code and asks nothing.
+	// Without a yes to the first question nothing starts, and a no declines.
 	h = deviceOpHarness(t, daemon.OpDeviceApprove)
+	h.term.typeahead = []string{"y"}
+	if code, out := h.run(nil, "confirm", "D-K7Q2"); code != 1 || h.term.output() != asked || len(h.admin.confirms) != 0 || !slices.Equal(h.admin.declines, []string{opID}) {
+		t.Fatalf("a no: exit %d, confirms %+v, declines %v:\n%s\nterminal:\n%q", code, h.admin.confirms, h.admin.declines, out, h.term.output())
+	}
+	h = deviceOpHarness(t, daemon.OpDeviceApprove)
+	h.term.onRead = func() error { return errors.New("the terminal is gone") }
+	if code, _ := h.run(nil, "confirm", "D-K7Q2"); code != 1 || len(h.admin.confirms)+len(h.admin.declines) != 0 {
+		t.Fatalf("without an answer: exit %d, %+v %v", code, h.admin.confirms, h.admin.declines)
+	}
+
+	// A first step that fails shows no code and asks nothing more.
+	h = deviceOpHarness(t, daemon.OpDeviceApprove)
+	h.term.answer("y")
 	h.admin.confirmErr = &daemonclient.Error{Status: http.StatusConflict, Text: "the pairing was aborted"}
-	if code, out := h.run(nil, "confirm", "D-K7Q2"); code != 1 || out != "falar: the pairing was aborted\n" || h.term.lines != 0 || len(h.admin.confirms) != 1 ||
+	if code, out := h.run(nil, "confirm", "D-K7Q2"); code != 1 || out != "falar: the pairing was aborted\n" || h.term.lines != 1 || len(h.admin.confirms) != 1 ||
 		strings.Contains(h.term.output(), "Code") {
 		t.Fatalf("a failed start: exit %d:\n%s\nterminal:\n%s", code, out, h.term.output())
 	}
