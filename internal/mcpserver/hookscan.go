@@ -94,6 +94,9 @@ func (s *scanner) scan() {
 	for _, dir := range []string{s.ConfigDir, filepath.Join(s.Home, ".claude")} {
 		s.each("synced plugins", filepath.Join(dir, "plugins", "synced"), s.pluginsIn, nil)
 	}
+	// The mods of a session lie in a folder of its own. Which one is this
+	// session's is not known here, so all count.
+	s.each("mods", filepath.Join(s.ConfigDir, "dev-mods"), s.pluginsIn, nil)
 	s.installed()
 }
 
@@ -174,8 +177,9 @@ func (s *scanner) cmdline() {
 
 // installed scans the installed plugins but those the settings only switch
 // off: one they do not name can start by default or for another plugin. One
-// they switch on that is not installed has no hooks to run, as when a
-// project's shared settings name a plugin of its team.
+// they switch on that is not installed runs only from its marketplace's own
+// directory. Any other has no hooks to run, as when a project's shared
+// settings name a plugin of its team.
 func (s *scanner) installed() {
 	var list struct {
 		Plugins map[string][]struct {
@@ -185,11 +189,17 @@ func (s *scanner) installed() {
 	dir := filepath.Join(s.ConfigDir, "plugins")
 	s.json(filepath.Join(dir, "installed_plugins.json"), &list)
 	entries := s.marketplaces(dir)
+	for id, on := range s.plugins {
+		if _, ok := list.Plugins[id]; on && !ok {
+			s.inPlace(entries[id])
+		}
+	}
 	for id, installs := range list.Plugins {
 		on, named := s.plugins[id]
 		if named && !on {
 			continue
 		}
+		s.inPlace(entries[id])
 		for _, in := range installs {
 			s.require(filepath.IsAbs(in.InstallPath))
 			if _, err := os.Stat(in.InstallPath); !named && errors.Is(err, fs.ErrNotExist) {
@@ -198,17 +208,53 @@ func (s *scanner) installed() {
 			// Of two entries either could be the one in use.
 			s.require(len(entries[id]) == 1)
 			for _, entry := range entries[id] {
-				s.components(in.InstallPath, entry)
+				s.components(in.InstallPath, entry.plugin)
 			}
 			s.plugin(in.InstallPath)
 		}
 	}
 }
 
+// inPlace scans the plugins of entries whose source is a path in their
+// marketplace. Claude Code can load such a plugin from there, installed or
+// not, and then not from the copy the installation made.
+func (s *scanner) inPlace(entries []marketEntry) {
+	for _, e := range entries {
+		source, ok := e.plugin["source"].(string)
+		if !ok {
+			continue // from elsewhere, so it runs only once installed
+		}
+		paths := []string{source}
+		if e.pluginRoot != "" {
+			paths = append(paths, filepath.Join(e.pluginRoot, source))
+		}
+		found := false
+		for _, path := range paths {
+			s.require(filepath.IsLocal(path))
+			path = filepath.Join(e.root, path)
+			if _, err := os.Stat(path); err != nil {
+				s.note(err)
+				continue
+			}
+			found = true
+			s.components(path, e.plugin)
+			s.plugin(path)
+		}
+		s.require(found)
+	}
+}
+
+// marketEntry is a plugin as the marketplace at root lists it. Sources can
+// be relative to pluginRoot there.
+type marketEntry struct {
+	plugin           map[string]any
+	root, pluginRoot string
+}
+
 // marketplaces returns the entries of the known marketplaces by plugin ID.
 // An entry can bring hooks the plugin's own files do not have.
-func (s *scanner) marketplaces(dir string) map[string][]map[string]any {
-	entries := map[string][]map[string]any{}
+func (s *scanner) marketplaces(dir string) map[string][]marketEntry {
+	entries := map[string][]marketEntry{}
 	for _, file := range []string{"known_marketplaces.json", "known_marketplaces_claudeai.json"} {
 		var known map[string]struct {
 			InstallLocation string `json:"installLocation"`
@@ -219,8 +265,12 @@ func (s *scanner) marketplaces(dir string) map[string][]map[string]any {
 			if fi, err := os.Stat(path); err == nil && fi.IsDir() {
 				path = filepath.Join(path, ".claude-plugin", "marketplace.json")
 			}
+			root := filepath.Dir(filepath.Dir(path))
 			var m struct {
-				Plugins []map[string]any `json:"plugins"`
+				Plugins  []map[string]any `json:"plugins"`
+				Metadata struct {
+					PluginRoot string `json:"pluginRoot"`
+				} `json:"metadata"`
 			}
 			// One that cannot be read leaves its plugins without an entry.
 			b, err := s.read(path)
@@ -230,7 +280,7 @@ func (s *scanner) marketplaces(dir string) map[string][]map[string]any {
 			for _, p := range m.Plugins {
 				plugin, _ := p["name"].(string)
 				id := plugin + "@" + name
-				entries[id] = append(entries[id], p)
+				entries[id] = append(entries[id], marketEntry{p, root, m.Metadata.PluginRoot})
 			}
 		}
 	}
