@@ -204,9 +204,10 @@ func TestDeviceApproveSteps(t *testing.T) {
 	if list, err := n.d.opViews(bg); err != nil || len(list) != 0 {
 		t.Fatalf("a started approval is listed: %+v %v", list, err)
 	}
-	_, err := step(OpConfirm{Digest: "x", Step: 2, Accepted: true})
+	sas := n.sas(id)
+	_, err := step(OpConfirm{Digest: "x", Step: 2, Accepted: true, SAS: sas})
 	refusedWith(t, "step 2 with another digest", err, http.StatusConflict, "nothing was changed")
-	res, err := step(OpConfirm{Step: 2, Accepted: true})
+	res, err := step(OpConfirm{Step: 2, Accepted: true, SAS: sas})
 	if err != nil || res.Approved == nil || res.Approved.DeviceID != j.id || res.Aborted {
 		t.Fatalf("step 2: %+v %v", res, err)
 	}
@@ -250,13 +251,14 @@ func TestDeviceApproveCannotFinish(t *testing.T) {
 		text  string
 	}{
 		"in a stop":       {func(_ *testNet, n *node) { setStop(n.t, n, true) }, TextStopped},
-		"after a restart": {func(_ *testNet, n *node) { n.restart() }, "the approval is no longer under way"},
+		"after a restart": {func(_ *testNet, n *node) { n.restart() }, textNotApproved},
 	} {
 		tn, n, _ := newOpNet(t, "alpha")
 		op, digest, j, id := startedApproval(t, tn, n)
+		sas := n.sas(id)
 		c.block(tn, n)
 		// Neither 403 nor 404, which would say that the operation still waits.
-		_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true})
+		_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true, SAS: sas})
 		refusedWith(t, what, err, http.StatusConflict, c.text)
 		if st := tn.relay.pairing(id).State; st != api.PairingAborted || failures(t, n) != 1 {
 			t.Errorf("%s: pairing %s, %d failures", what, st, failures(t, n))
@@ -338,7 +340,7 @@ func TestDeviceApproveRevealMismatch(t *testing.T) {
 	if _, ok := storedOp(t, n, op.ID); ok || res.Approving != nil || tn.relay.pairing(id).State != api.PairingAborted || failures(t, n) != 1 {
 		t.Fatalf("still there %v, %+v, pairing %s, %d failures", ok, res, tn.relay.pairing(id).State, failures(t, n))
 	}
-	if _, err := n.d.confirm(bg, id); !errors.Is(err, errNotApproved) {
+	if _, err := n.yes(id); !errors.Is(err, errNotApproved) {
 		t.Fatalf("a confirm of the aborted pairing: %v", err)
 	}
 }
@@ -581,10 +583,10 @@ func TestDeviceApproveOwnMCPSteps(t *testing.T) {
 	if code, _ := call(t, admin, http.MethodGet, OpPath(op.ID, ""), nil, nil); code != http.StatusNotFound {
 		t.Errorf("the view past the first step: %d", code)
 	}
-	if _, code, msg := post(OpConfirm{Step: 2, Accepted: true}); code != http.StatusForbidden || msg != TextRefused {
+	if _, code, msg := post(OpConfirm{Step: 2, Accepted: true, SAS: n.sas(id)}); code != http.StatusForbidden || msg != TextRefused {
 		t.Errorf("step 2 without a dialog: %d %s", code, msg)
 	}
-	if res, code, msg := post(OpConfirm{Step: 2, Accepted: true, Dialog: true}); code != http.StatusOK || res.Approved == nil {
+	if res, code, msg := post(OpConfirm{Step: 2, Accepted: true, SAS: n.sas(id), Dialog: true}); code != http.StatusOK || res.Approved == nil {
 		t.Fatalf("step 2: %d %s", code, msg)
 	}
 }
@@ -639,9 +641,9 @@ func TestStartedApprovalOutlivesView(t *testing.T) {
 // got no access, so a refusal by the relay answers something else.
 func TestDeviceApproveRelayRefuses(t *testing.T) {
 	tn, n, _ := newOpNet(t, "alpha")
-	op, digest, j, _ := startedApproval(t, tn, n)
+	op, digest, j, id := startedApproval(t, tn, n)
 	tn.relay.revokeToken(n.id)
-	_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true})
+	_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true, SAS: n.sas(id)})
 	refusedWith(t, "a refused token", err, http.StatusConflict, "")
 	if _, ok := n.d.chain.State().Device(j.id); ok {
 		t.Error("the device was added")
@@ -663,5 +665,161 @@ func TestApprovalLogsNoCode(t *testing.T) {
 	}
 	if strings.Contains(n.log.String(), res.Approving.SAS) {
 		t.Error("the log holds the code")
+	}
+}
+
+// reopened has the relay serve pairing id again as one that waits, now with
+// the first message of joiner as named by ident.
+func reopened(t *testing.T, tn *testNet, id string, ident pairing.Identity) *pairing.Joiner {
+	t.Helper()
+	jn, commit, err := pairing.NewJoiner(ident)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	exp := now.Add(10 * time.Minute)
+	tn.relay.mu.Lock()
+	defer tn.relay.mu.Unlock()
+	tn.relay.pairings[id] = &fakePairing{
+		summary: api.PairingSummary{ID: id, JoinerDevice: devicekey.IDFromSignKey(ident.Sign), Commit: commit, State: api.PairingCommitted, CreatedAt: now, ExpiresAt: exp},
+		state:   api.PairingState{ID: id, State: api.PairingCommitted, Commit: &commit, ExpiresAt: exp},
+	}
+	return jn
+}
+
+// TestApprovalBoundToTheShownCode: after a restart another device answers in
+// the same pairing and its approval waits, while the question about the first
+// one's code is still open. The yes to that code, or to none, adds nobody and
+// ends the pairing, on both ways in.
+func TestApprovalBoundToTheShownCode(t *testing.T) {
+	for what, c := range map[string]struct {
+		code   bool
+		status int
+		yes    func(n *node, op OpPrepared, digest, id, sas string) error
+	}{
+		"a prepared approval": {true, http.StatusConflict, func(n *node, op OpPrepared, digest, _, sas string) error {
+			_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true, SAS: sas})
+			return err
+		}},
+		"a prepared approval, no code": {false, http.StatusConflict, func(n *node, op OpPrepared, digest, _, _ string) error {
+			_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true})
+			return err
+		}},
+		"the terminal": {true, http.StatusNotFound, func(n *node, _ OpPrepared, _, id, sas string) error {
+			_, err := n.d.confirm(bg, id, PairingConfirm{SAS: sas})
+			return err
+		}},
+		"the terminal, no code": {false, http.StatusNotFound, func(n *node, _ OpPrepared, _, id, _ string) error {
+			_, err := n.d.confirm(bg, id, PairingConfirm{})
+			return err
+		}},
+	} {
+		tn, n, _ := newOpNet(t, "alpha")
+		op, digest, delta, id := startedApproval(t, tn, n)
+		sas := n.sas(id)
+		n.restart()
+		other := newNodeKeys(t, "other")
+		jn := reopened(t, tn, id, pairing.Identity{Sign: other.signer.PublicKey(), Enc: other.enc.Public(), Name: "other"})
+		revealWhenOffered(t, tn, jn, id)
+		if ap, err := n.d.approve(bg, id); err != nil || ap.JoinerID != other.id || ap.SAS == sas {
+			t.Fatalf("%s: the approval after the restart: %+v %v", what, ap, err)
+		}
+		refusedWith(t, what, c.yes(n, op, digest, id, sas), c.status, textNotApproved)
+		for _, j := range []*node{delta, other} {
+			if _, ok := tn.relay.chainState().Device(j.id); ok {
+				t.Errorf("%s: %s was added", what, j.name)
+			}
+		}
+		if st := tn.relay.pairing(id).State; st != api.PairingAborted || n.sas(id) != "" || failures(t, n) != 1 {
+			t.Errorf("%s: pairing %s, approval left %v, %d failures", what, st, n.sas(id) != "", failures(t, n))
+		}
+	}
+}
+
+// TestApprovalRefusedWhileOneWaits: while the user is asked about a code, no
+// other approval of the pairing starts, and the refusal leaves the first one
+// and the prepared operation as they are.
+func TestApprovalRefusedWhileOneWaits(t *testing.T) {
+	tn, n, _ := newOpNet(t, "alpha")
+	op, digest, j, id := startedApproval(t, tn, n)
+	sas := n.sas(id)
+	other := newNodeKeys(t, "other")
+	granted := tn.relay.pairing(id)
+	reopened(t, tn, id, pairing.Identity{Sign: other.signer.PublicKey(), Enc: other.enc.Public(), Name: "other"})
+	ctx, cancel := context.WithTimeout(bg, 5*time.Second) // nobody reveals
+	defer cancel()
+	if _, err := n.d.approve(ctx, id); !errors.Is(err, errApproving) {
+		t.Fatalf("on a terminal: %v", err)
+	}
+	second := mustPrepare(t, n, opSession(t, n), OpDeviceApprove, OpParams{})
+	if _, err := n.d.confirmOp(ctx, strayPeer, second.ID, OpConfirm{Digest: mustView(t, n, second.ID).Digest, Step: 1}); !errors.Is(err, errApproving) {
+		t.Fatalf("a second prepared one: %v", err)
+	}
+	if o, ok := storedOp(t, n, second.ID); !ok || o.Step != 0 {
+		t.Fatalf("the second operation: %v %+v", ok, o)
+	}
+	if o, ok := storedOp(t, n, op.ID); !ok || o.Step != 1 || n.sas(id) != sas || tn.relay.pairing(id).State != api.PairingCommitted || failures(t, n) != 0 {
+		t.Fatalf("the first approval: %v %+v, pairing %s, %d failures", ok, o, tn.relay.pairing(id).State, failures(t, n))
+	}
+	tn.relay.mu.Lock()
+	tn.relay.pairings[id].state = granted
+	tn.relay.mu.Unlock()
+	res, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true, SAS: sas})
+	if err != nil || res.Approved == nil || res.Approved.DeviceID != j.id {
+		t.Fatalf("the yes to the first: %+v %v", res, err)
+	}
+}
+
+// TestApprovalsAtOnce: of two approvals of one pairing started together one
+// runs, and the other is refused at once and not after it.
+func TestApprovalsAtOnce(t *testing.T) {
+	tn, n, clock := newOpNet(t, "alpha")
+	_, jn, id := joinerFor(t, tn, "delta")
+	ctx, cancel := context.WithTimeout(bg, 10*time.Second)
+	defer cancel()
+	refused := make(chan error, 2)
+	shown := make(chan Approving, 2)
+	for range 2 {
+		go func() {
+			ap, err := n.d.approve(ctx, id)
+			if err != nil {
+				refused <- err
+				return
+			}
+			shown <- ap
+		}()
+	}
+	if err := <-refused; !errors.Is(err, errApproving) {
+		t.Fatalf("the second: %v", err)
+	}
+	revealWhenOffered(t, tn, jn, id) // only now can the first one end
+	select {
+	case ap := <-shown:
+		if ap.SAS != n.sas(id) {
+			t.Fatalf("shown %+v", ap)
+		}
+	case err := <-refused:
+		t.Fatalf("the first: %v", err)
+	}
+	clock.add(maxSlot)
+	if release, err := n.d.claimApproval(id); err != nil {
+		t.Errorf("after the first expired: %v", err)
+	} else {
+		release()
+	}
+}
+
+// TestConfirmWithoutABody: falar devices approve of an earlier release names
+// no code, so its yes ends the pairing.
+func TestConfirmWithoutABody(t *testing.T) {
+	tn, n, _ := newOpNet(t, "alpha")
+	j, jn, id := joinerFor(t, tn, "delta")
+	approved(t, tn, n, jn, id)
+	_, admin := serveNode(t, n, nil)
+	if code, msg := call(t, admin, http.MethodPost, "/pairings/"+id+"/confirm", nil, nil); code != http.StatusNotFound || msg != errNotApproved.Error() {
+		t.Fatalf("%d %s", code, msg)
+	}
+	if _, ok := tn.relay.chainState().Device(j.id); ok || tn.relay.pairing(id).State != api.PairingAborted {
+		t.Fatalf("added %v, pairing %s", ok, tn.relay.pairing(id).State)
 	}
 }

@@ -116,10 +116,16 @@ func (d *daemon) pickRevoke(arg string) (DeviceInfo, error) {
 // the joiner and returns the code. An approval that fails to start ends the
 // operation, since its pairing cannot be offered to again.
 func (d *daemon) startApproval(ctx context.Context, o store.Op) (OpResult, error) {
+	// Claimed first: another approval of the pairing goes on, and o with it.
+	release, err := d.claimApproval(o.Pairing)
+	if err != nil {
+		return OpResult{}, err
+	}
+	defer release()
 	if ok, err := d.store.AdvanceOp(o.ID, 0, 1, o.Pairing, o.Joiner); err != nil || !ok {
 		return OpResult{}, cmp.Or(err, errNoOp)
 	}
-	ap, err := d.approve(ctx, o.Pairing)
+	ap, err := d.approveClaimed(ctx, o.Pairing)
 	if err == nil && ap.JoinerID.String() != o.Joiner {
 		err = errOtherJoiner
 		d.abortStarted(ctx, o.Pairing)
@@ -133,11 +139,11 @@ func (d *daemon) startApproval(ctx context.Context, o store.Op) (OpResult, error
 	return OpResult{Approving: &ap}, nil
 }
 
-// finishApproval runs the second step: accepted says whether the user saw
-// the new device accept the code. Whatever keeps the device from being
+// finishApproval runs the second step: r says whether the user saw the new
+// device accept the code, and which one. Whatever keeps the device from being
 // added also aborts the pairing.
-func (d *daemon) finishApproval(ctx context.Context, o store.Op, accepted bool) (OpResult, error) {
-	if !accepted {
+func (d *daemon) finishApproval(ctx context.Context, o store.Op, r OpConfirm) (OpResult, error) {
+	if !r.Accepted {
 		if err := d.dropOp(ctx, o, false); err != nil {
 			return OpResult{}, err
 		}
@@ -146,14 +152,14 @@ func (d *daemon) finishApproval(ctx context.Context, o store.Op, accepted bool) 
 	if _, ok, err := d.store.TakeOp(o.ID, 1); err != nil || !ok {
 		return OpResult{}, cmp.Or(err, errNoOp)
 	}
-	done, err := d.confirm(ctx, o.Pairing)
-	if errors.Is(err, errStopped) || errors.Is(err, errNotApproved) {
+	done, err := d.confirm(ctx, o.Pairing, PairingConfirm{SAS: r.SAS})
+	if errors.Is(err, errStopped) {
 		d.abortStarted(ctx, o.Pairing) // confirm leaves the pairing open here
 	}
 	var ae *relay.APIError
 	switch {
-	case errors.Is(err, errNotApproved): // the terminal command's advice
-		err = userErr(http.StatusConflict, "the approval is no longer under way, as after a restart of the daemon")
+	case errors.Is(err, errNotApproved):
+		err = userErr(http.StatusConflict, "%s", textNotApproved)
 	case errors.As(err, &ae):
 		// The relay refused the device, so its pairing was aborted. 502 is
 		// for a device that was added and got no access.

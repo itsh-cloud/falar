@@ -28,6 +28,21 @@ func approved(t *testing.T, tn *testNet, a *node, jn *pairing.Joiner, id string)
 	}
 }
 
+// sas is the code the approval of pairing id under way at n has shown, or "".
+func (n *node) sas(id string) string {
+	n.d.mu.Lock()
+	defer n.d.mu.Unlock()
+	if a := n.d.approvals[id]; a != nil {
+		return a.sas
+	}
+	return ""
+}
+
+// yes confirms the approval of pairing id under way at n with its code.
+func (n *node) yes(id string) (Approved, error) {
+	return n.d.confirm(bg, id, PairingConfirm{SAS: n.sas(id)})
+}
+
 func TestConfirmNearExpiryAppendsNothing(t *testing.T) {
 	tn := newNet(t, "alpha", "beta")
 	a := tn.nodes[0]
@@ -35,7 +50,7 @@ func TestConfirmNearExpiryAppendsNothing(t *testing.T) {
 	tn.relay.setExpiry(id, time.Now().Add(20*time.Second))
 	approved(t, tn, a, jn, id)
 	seq, _ := tn.head()
-	_, err := a.d.confirm(bg, id)
+	_, err := a.yes(id)
 	if err == nil || !strings.Contains(err.Error(), "about to end") {
 		t.Fatalf("confirm near expiry: %v", err)
 	}
@@ -68,7 +83,7 @@ func TestGrantRetriedAfterTransientError(t *testing.T) {
 	}
 	tn.relay.mu.Unlock()
 	approved(t, tn, a, jn, id)
-	done, err := a.d.confirm(bg, id)
+	done, err := a.yes(id)
 	if err != nil || done.DeviceID != j.id {
 		t.Fatalf("confirm %+v %v", done, err)
 	}
@@ -88,7 +103,7 @@ func TestGrantUndeliveredWarns(t *testing.T) {
 	tn.relay.grantHook = func() *sendAnswer { return &sendAnswer{code: api.CodeForbidden} }
 	tn.relay.mu.Unlock()
 	approved(t, tn, a, jn, id)
-	_, err := a.d.confirm(bg, id)
+	_, err := a.yes(id)
 	want := "device " + j.id.String() + " was added but did not receive its access; revoke it with falar devices revoke " + j.id.String()
 	if err == nil || err.Error() != want {
 		t.Fatalf("confirm: %v", err)
@@ -167,7 +182,7 @@ func TestRotationNotHeldWhileApproving(t *testing.T) {
 	clk.add(5 * time.Minute)
 	a.d.rotationTick(bg)
 	rotatedOnce(t, tn, a)
-	if _, err := a.d.confirm(bg, id); err != nil {
+	if _, err := a.yes(id); err != nil {
 		t.Fatal(err)
 	}
 	joinerAccepts(t, tn, j, jn, id, clk.now())
@@ -199,7 +214,7 @@ func TestConfirmBuildsOnCurrentHead(t *testing.T) {
 	if err := b.d.rotate(bg); err != nil {
 		t.Fatal(err)
 	}
-	done, err := a.d.confirm(bg, id)
+	done, err := a.yes(id)
 	if err != nil || done.DeviceID != j.id {
 		t.Fatalf("confirm %+v %v", done, err)
 	}
@@ -230,7 +245,7 @@ func TestConfirmAfterPendingRotate(t *testing.T) {
 		t.Fatalf("no pending rotate: %v", err)
 	}
 	down.Store(false)
-	if _, err := a.d.confirm(bg, id); err != nil {
+	if _, err := a.yes(id); err != nil {
 		t.Fatal(err)
 	}
 	st := tn.relay.chainState()
@@ -255,7 +270,7 @@ func TestConfirmAddAnswerLost(t *testing.T) {
 		}
 		return nil
 	})
-	done, err := a.d.confirm(bg, id)
+	done, err := a.yes(id)
 	if err != nil || done.DeviceID != j.id {
 		t.Fatalf("confirm %+v %v", done, err)
 	}
@@ -341,7 +356,7 @@ func TestKeyReservedAfterRevealSquatted(t *testing.T) {
 		t.Fatal(err)
 	}
 	tn.relay.appendLink(rot, true)
-	_, err = a.d.confirm(bg, id)
+	_, err = a.yes(id)
 	var ue *userError
 	if !errors.As(err, &ue) || ue.text != textKeyReserved {
 		t.Fatalf("confirm: %v", err)
@@ -369,7 +384,7 @@ func TestEarlierAttemptAddNoAlarm(t *testing.T) {
 		t.Fatal(err)
 	}
 	tn.relay.appendLink(late, true)
-	_, err = a.d.confirm(bg, id)
+	_, err = a.yes(id)
 	var ue *userError
 	if !errors.As(err, &ue) || ue.text != textIDReserved {
 		t.Fatalf("confirm: %v", err)
@@ -400,7 +415,7 @@ func TestEarlierAddSameKeyNoAlarm(t *testing.T) {
 		t.Fatal(err)
 	}
 	tn.relay.appendLink(late, true)
-	_, err = a.d.confirm(bg, id)
+	_, err = a.yes(id)
 	var ue *userError
 	if !errors.As(err, &ue) || ue.text != textIDReserved {
 		t.Fatalf("confirm: %v", err)
@@ -432,7 +447,7 @@ func TestJoinerSignedRotateSquat(t *testing.T) {
 		t.Fatal(err)
 	}
 	tn.relay.appendLink(rot, true)
-	_, err = a.d.confirm(bg, id)
+	_, err = a.yes(id)
 	var ue *userError
 	if !errors.As(err, &ue) || ue.text != textKeyReserved {
 		t.Fatalf("confirm: %v", err)
@@ -470,7 +485,7 @@ func TestEarlierAddAfterAddLink(t *testing.T) {
 		f.links = append(f.links, late)
 		return &sendAnswer{code: api.CodeUnavailable}
 	})
-	_, err := a.d.confirm(bg, id)
+	_, err := a.yes(id)
 	var ue *userError
 	if !errors.As(err, &ue) || ue.text != textIDReserved {
 		t.Fatalf("confirm: %v", err)
@@ -532,7 +547,7 @@ func TestConfirmAfterChainMoved(t *testing.T) {
 		}
 		return nil
 	})
-	_, err = a.d.confirm(bg, id)
+	_, err = a.yes(id)
 	var ue *userError
 	if !errors.As(err, &ue) || ue.status != http.StatusConflict || ue.text != want {
 		t.Fatalf("confirm: %v", err)

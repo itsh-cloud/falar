@@ -45,7 +45,7 @@ type adminAPI interface {
 	Devices(context.Context) ([]daemon.DeviceInfo, error)
 	Pairings(context.Context) ([]api.PairingSummary, error)
 	Approve(context.Context, string) (daemon.Approving, error)
-	Confirm(context.Context, string) (daemon.Approved, error)
+	Confirm(context.Context, string, daemon.PairingConfirm) (daemon.Approved, error)
 	Abort(context.Context, string) error
 	Revoke(context.Context, devicekey.ID) (daemon.Revoked, error)
 	Rotations(context.Context, devicekey.ID) ([]daemon.RotationInfo, error)

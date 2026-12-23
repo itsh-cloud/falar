@@ -103,7 +103,8 @@ type OpPrepared struct {
 // is that of the view they were shown. Dialog marks an answer the falar
 // mcp of the preparing session collected in a dialog of its harness.
 // Label, when empty, takes the proposed one. Step, Accepted, Name and
-// Email are for device approvals and withdrawals.
+// Email are for device approvals and withdrawals. SAS is the code Accepted
+// is about.
 type OpConfirm struct {
 	Digest      string `json:"digest"`
 	Dialog      bool   `json:"dialog"`
@@ -114,6 +115,7 @@ type OpConfirm struct {
 	Files       bool   `json:"files"`
 	Wake        bool   `json:"wake"`
 	Accepted    bool   `json:"accepted"`
+	SAS         string `json:"sas,omitempty"`
 	Name        string `json:"name"`
 	Email       string `json:"email"`
 }
@@ -523,7 +525,7 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 	}
 	switch {
 	case o.Step > 0:
-		res, err := d.finishApproval(ctx, o, r.Accepted)
+		res, err := d.finishApproval(ctx, o, r)
 		if err == nil && res.Approved != nil {
 			d.opRan(o)
 		}

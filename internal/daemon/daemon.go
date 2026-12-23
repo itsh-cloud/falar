@@ -164,6 +164,7 @@ type daemon struct {
 	recent       map[[sha256.Size]byte]time.Time
 	senderSyncs  map[devicekey.ID]time.Time
 	approvals    map[string]*approval
+	approving    map[string]bool      // pairings an approve runs for
 	warnLogged   map[string]time.Time // kind or logThrottled message to its last log line
 	waitBackoff  time.Duration        // next delay of a sync after a Wait verdict
 	waitPending  bool                 // a sync after a Wait verdict is scheduled
@@ -267,7 +268,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		revoked: make(chan struct{}), wake: make(chan struct{}, 1), chainWake: make(chan struct{}, 1), announceWake: make(chan struct{}, 1),
 		state: StateRunning, arrived: make(chan struct{}),
 		recent: map[[sha256.Size]byte]time.Time{}, senderSyncs: map[devicekey.ID]time.Time{},
-		approvals: map[string]*approval{}, warnLogged: map[string]time.Time{}, raised: map[string]raisedWarning{},
+		approvals: map[string]*approval{}, approving: map[string]bool{}, warnLogged: map[string]time.Time{}, raised: map[string]raisedWarning{},
 		keyRetry: map[devicekey.ID]time.Time{}, files: newFileState(),
 		pushes: newDirtySet(), wakes: newDirtySet(), mcpPIDs: map[string]map[int]int64{}, turns: map[string]*turn{},
 		wakeWaiters: map[string][]chan WakeAnswer{},

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -516,6 +518,12 @@ type Approving struct {
 	JoinerID   devicekey.ID `json:"joiner_id"`
 }
 
+// PairingConfirm is admin POST /pairings/{id}/confirm: the code of the
+// approval the user said yes to.
+type PairingConfirm struct {
+	SAS string `json:"sas"`
+}
+
 // Approved answers admin POST /pairings/{id}/confirm.
 type Approved struct {
 	DeviceID devicekey.ID `json:"device_id"`
@@ -655,7 +663,7 @@ func (sv *server) adminRoutes() []adminRoute {
 			return d.pairings(ctx)
 		})},
 		{"POST /pairings/{id}/approve", "", routeID(sv, (*daemon).approve)},
-		{"POST /pairings/{id}/confirm", "", routeID(sv, (*daemon).confirm)},
+		{"POST /pairings/{id}/confirm", "", optionalBody(routeLink(sv, (*daemon).confirm))},
 		{"POST /pairings/{id}/abort", "", routeID(sv, func(d *daemon, ctx context.Context, id string) (struct{}, error) {
 			return struct{}{}, d.abortPairing(ctx, id)
 		})},
@@ -889,6 +897,17 @@ func routeLink[Req, Res any](sv *server, fn func(*daemon, context.Context, strin
 		}
 		res, err := fn(d, r.Context(), r.PathValue("id"), req)
 		sv.answer(w, res, err)
+	}
+}
+
+// optionalBody has h read a request without a body, as an earlier release
+// sends it, as one that gives nothing.
+func optionalBody(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength == 0 {
+			r.Body = io.NopCloser(strings.NewReader("{}"))
+		}
+		h(w, r)
 	}
 }
 

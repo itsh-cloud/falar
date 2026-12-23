@@ -316,7 +316,7 @@ func TestApproveConfirmAddsDevice(t *testing.T) {
 	if err := jn.Confirm(ap.SAS); err != nil {
 		t.Fatal(err)
 	}
-	done, err := a.d.confirm(bg, id)
+	done, err := a.yes(id)
 	if err != nil || done.DeviceID != j.id {
 		t.Fatalf("confirm %+v %v", done, err)
 	}
@@ -383,7 +383,7 @@ func TestNoSecretsInDaemonLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.d.confirm(bg, id); err != nil {
+	if _, err := a.yes(id); err != nil {
 		t.Fatal(err)
 	}
 	logs := a.log.String() + b.log.String()

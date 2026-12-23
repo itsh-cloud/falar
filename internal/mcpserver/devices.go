@@ -104,7 +104,7 @@ func (t *tools) finishApproval(ctx context.Context, op string, o dialogOp, answe
 	defer t.dialogs.release(op)
 	ans, err := readAnswer(answers, codeRound(*o.approving))
 	refused := err == nil && !ans.Run
-	c := daemon.OpConfirm{Digest: o.view.Digest, Dialog: true, Step: 2, Accepted: err == nil && !expired && ans.Run}
+	c := daemon.OpConfirm{Digest: o.view.Digest, Dialog: true, Step: 2, Accepted: err == nil && !expired && ans.Run, SAS: o.approving.SAS}
 	if !c.Accepted {
 		// The call may have ended with the dialog.
 		ctx = context.WithoutCancel(ctx)

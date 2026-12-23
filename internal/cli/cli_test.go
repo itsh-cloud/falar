@@ -61,6 +61,7 @@ type fakeAdmin struct {
 	approving daemon.Approving
 	approved  []string
 	confirmed []string
+	codes     []string // the codes Confirm was given
 	aborted   []string
 	devices   []daemon.DeviceInfo
 	abortErr  error
@@ -175,10 +176,11 @@ func (f *fakeAdmin) Approve(_ context.Context, id string) (daemon.Approving, err
 	f.approved = append(f.approved, id)
 	return f.approving, nil
 }
-func (f *fakeAdmin) Confirm(_ context.Context, id string) (daemon.Approved, error) {
+func (f *fakeAdmin) Confirm(_ context.Context, id string, r daemon.PairingConfirm) (daemon.Approved, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.confirmed = append(f.confirmed, id)
+	f.codes = append(f.codes, r.SAS)
 	return daemon.Approved{DeviceID: f.approving.JoinerID}, nil
 }
 func (f *fakeAdmin) Abort(_ context.Context, id string) error {

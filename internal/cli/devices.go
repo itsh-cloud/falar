@@ -329,7 +329,7 @@ func (c *CLI) approve(ctx context.Context, id string) error {
 	if !askAccepted(ctx, term, ap) {
 		return approvalCancelled(a.Abort(context.WithoutCancel(ctx), pick.ID))
 	}
-	done, err := a.Confirm(ctx, pick.ID)
+	done, err := a.Confirm(ctx, pick.ID, daemon.PairingConfirm{SAS: ap.SAS})
 	if err != nil {
 		return err
 	}

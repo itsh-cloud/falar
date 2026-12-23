@@ -313,8 +313,9 @@ func (c *Client) Approve(ctx context.Context, id string) (daemon.Approving, erro
 	return call[daemon.Approving](ctx, c, http.MethodPost, "/pairings/"+url.PathEscape(id)+"/approve", nil)
 }
 
-func (c *Client) Confirm(ctx context.Context, id string) (daemon.Approved, error) {
-	return call[daemon.Approved](ctx, c, http.MethodPost, "/pairings/"+url.PathEscape(id)+"/confirm", nil)
+// Confirm adds the device of the approval that showed the code r names.
+func (c *Client) Confirm(ctx context.Context, id string, r daemon.PairingConfirm) (daemon.Approved, error) {
+	return call[daemon.Approved](ctx, c, http.MethodPost, "/pairings/"+url.PathEscape(id)+"/confirm", r)
 }
 
 func (c *Client) Abort(ctx context.Context, id string) error {

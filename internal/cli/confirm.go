@@ -123,7 +123,7 @@ func confirmApproval(ctx context.Context, t terminal, a adminAPI, v daemon.OpVie
 	if res.Approving == nil {
 		return errNoDeviceOutcome
 	}
-	r := daemon.OpConfirm{Digest: v.Digest, Step: 2, Accepted: askAccepted(ctx, t, *res.Approving)}
+	r := daemon.OpConfirm{Digest: v.Digest, Step: 2, Accepted: askAccepted(ctx, t, *res.Approving), SAS: res.Approving.SAS}
 	if !r.Accepted {
 		_, err := a.ConfirmOp(context.WithoutCancel(ctx), v.ID, r)
 		return approvalCancelled(err)

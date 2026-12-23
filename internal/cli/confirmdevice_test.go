@@ -39,7 +39,7 @@ func TestConfirmDeviceApprove(t *testing.T) {
 		"Code         482913\nDevice name  \"\u2068beta\u2069\"\nDevice ID    " + waitingA.String() + "\n" +
 		"Has the new device accepted the code? [y/N] "
 	steps := func(accepted bool) []opAnswer {
-		return []opAnswer{{opID, daemon.OpConfirm{Digest: "d1", Step: 1}}, {opID, daemon.OpConfirm{Digest: "d1", Step: 2, Accepted: accepted}}}
+		return []opAnswer{{opID, daemon.OpConfirm{Digest: "d1", Step: 1}}, {opID, daemon.OpConfirm{Digest: "d1", Step: 2, Accepted: accepted, SAS: "482913"}}}
 	}
 	h := deviceOpHarness(t, daemon.OpDeviceApprove)
 	h.term.answer("y")
