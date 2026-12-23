@@ -533,6 +533,9 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 	case o.Kind == OpDeviceApprove:
 		return d.startApproval(ctx, o)
 	}
+	if o.Kind == OpLinkScope && (r.Files != *f.params.Files || r.Wake != *f.params.Wake) {
+		return OpResult{}, errOpNotShown // the user was shown the proposal
+	}
 	if o.Kind == OpWithdraw {
 		// Checked before the operation is used up, since a session can
 		// prepare only one an hour.
@@ -587,6 +590,9 @@ func (d *daemon) runOp(ctx context.Context, kind string, f opFacts, r OpConfirm)
 		inv, err := d.inviteLink(ctx, LinkInviteReq{Session: f.session.ID, Dir: f.session.Dir, Label: label})
 		if err != nil {
 			return OpResult{}, err
+		}
+		if r.Dialog { // a dialog never shows it, so falar mcp does not get it
+			inv.Invite = ""
 		}
 		return OpResult{Invite: &inv}, nil
 	case OpLinkRedeem:
