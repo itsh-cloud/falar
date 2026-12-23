@@ -479,8 +479,8 @@ func TestConfirmRunsTheHandler(t *testing.T) {
 	if acc == nil || acc.State != LinkActive || acc.FilesIn || !acc.Wake {
 		t.Fatalf("accepted %+v", acc)
 	}
-	sc := run(p.na, p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Files: new(true), Wake: new(true)}, OpConfirm{Files: true}).Link
-	if sc == nil || !sc.FilesIn || sc.Wake {
+	sc := run(p.na, p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Files: new(true), Wake: new(true)}, OpConfirm{Files: true, Wake: true}).Link
+	if sc == nil || !sc.FilesIn || !sc.Wake {
 		t.Fatalf("scope %+v", sc)
 	}
 	if end := run(p.na, p.sa.ID, OpLinkRevoke, OpParams{Link: "to beta"}, OpConfirm{}).Link; end == nil || end.State != LinkEnded {
@@ -494,6 +494,25 @@ func TestConfirmRunsTheHandler(t *testing.T) {
 		if strings.Contains(strings.ReplaceAll(log, "-", ""), strings.ReplaceAll(secret, "-", "")) {
 			t.Errorf("a log holds the %s", what)
 		}
+	}
+}
+
+// TestScopeOtherThanShown: the user was shown the proposal, so nothing else
+// runs, and the operation goes on waiting.
+func TestScopeOtherThanShown(t *testing.T) {
+	p, _ := newOpPair(t)
+	id := p.active(false, false)
+	op := mustPrepare(t, p.na, p.sa.ID, OpLinkScope, OpParams{Link: "to beta", Wake: new(true)})
+	for _, r := range []OpConfirm{{}, {Files: true}, {Files: true, Wake: true}} {
+		if _, err := confirm(t, p.na, op, r); !errors.Is(err, errOpNotShown) {
+			t.Errorf("files %v, wake %v: %v", r.Files, r.Wake, err)
+		}
+	}
+	if l := storedLink(t, p.na, id); l.FilesIn || l.Wake {
+		t.Fatalf("the link changed: %+v", l)
+	}
+	if _, err := confirm(t, p.na, op, OpConfirm{Wake: true}); err != nil || !storedLink(t, p.na, id).Wake {
+		t.Fatalf("the proposal itself: %v", err)
 	}
 }
 
@@ -608,7 +627,7 @@ func TestConfirmDialogPeerMismatch(t *testing.T) {
 	if _, ok := storedOp(t, n, op.ID); !ok || len(xlinksOf(t, n)) != 0 {
 		t.Fatal("the refused answer ended or ran the operation")
 	}
-	if res, err := n.d.confirmOp(bg, opPeer, op.ID, r); err != nil || res.Invite == nil {
+	if res, err := n.d.confirmOp(bg, opPeer, op.ID, r); err != nil || res.Invite == nil || res.Invite.ID == "" || res.Invite.ExpiresAt.IsZero() || res.Invite.Invite != "" {
 		t.Fatalf("a dialog answer from the session's falar mcp: %+v %v", res, err)
 	}
 }
