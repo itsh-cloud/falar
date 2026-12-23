@@ -39,6 +39,7 @@ type Source struct {
 func GitHub() *Source {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DisableCompression = true // the limits count what is sent
+	t.DisableKeepAlives = true  // net/http prints what a server sends on an idle connection
 	return &Source{Base: releasesURL, Transport: t}
 }
 

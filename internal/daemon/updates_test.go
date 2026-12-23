@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -54,6 +55,41 @@ func TestNewUpdates(t *testing.T) {
 		if newUpdates(on, v) != nil {
 			t.Errorf("%s looks", v)
 		}
+	}
+}
+
+// TestUpdateCheckSwitch: the daemon takes update_check from config.json, and
+// a file it cannot read counts as off.
+func TestUpdateCheckSwitch(t *testing.T) {
+	was := Version
+	Version = "v0.3.0"
+	t.Cleanup(func() { Version = was })
+	n := newNet(t, "alpha").nodes[0]
+	n.stop()
+	dirs := paths.Dirs{Data: filepath.Dir(n.dbPath), Config: t.TempDir(), Runtime: t.TempDir()}
+	if err := (keystore.FileStore{Path: dirs.KeysFile()}).Save(n.keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.SaveCredentials(dirs, paths.Credentials{Relay: n.net.relay.srv.URL, Account: n.net.account, DeviceID: n.id, DeviceToken: n.token}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		config string
+		looks  bool
+	}{{"", true}, {`{"update_check":true}`, true}, {`{"update_check":false}`, false}, {`{"update_check":"no"}`, false}} {
+		if c.config != "" {
+			if err := os.WriteFile(dirs.ConfigFile(), []byte(c.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d, st, err := loadCore(dirs, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if looks := d.cfg.updates != nil; looks != c.looks {
+			t.Errorf("config %q: looks %v", c.config, looks)
+		}
+		_ = st.Close()
 	}
 }
 
