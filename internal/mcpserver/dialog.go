@@ -328,6 +328,9 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 	if err != nil || expired && !ans.Stop {
 		return t.unanswered(ctx, o.prepared)
 	}
+	if ans.Run && t.harnessSurface().HooksFound { // since the dialog opened
+		return t.unanswered(ctx, o.prepared)
+	}
 	if ans.Run {
 		return t.run(ctx, req, st, o, ans)
 	}
