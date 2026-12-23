@@ -128,7 +128,8 @@ func sharedParent(p proctab.Proc) bool {
 var errRefused = userErr(http.StatusForbidden, "%s", TextRefused)
 
 // terminalCheck refuses the calling terminal command when an agent may be
-// running it. d is nil on a device that is not set up.
+// running it, or when the process that opened the connection is gone. d is
+// nil on a device that is not set up.
 func (sv *server) terminalCheck(ctx context.Context, d *daemon) error {
 	peer, ok := peerFrom(ctx)
 	if !ok {
@@ -141,7 +142,8 @@ func (sv *server) terminalCheck(ctx context.Context, d *daemon) error {
 			return err
 		}
 	}
-	if refuses(proctab.Ancestors(sv.procs, peer.PID, maxAncestry), procs, sv.procs) {
+	chain := proctab.Ancestors(sv.procs, peer.PID, maxAncestry)
+	if refuses(chain, procs, sv.procs) || !openedBy(ctx, chain[0]) {
 		return errRefused
 	}
 	return nil

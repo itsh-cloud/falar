@@ -577,13 +577,25 @@ func (sv *server) listen(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-// peerConn is an accepted connection with the process that opened it.
+// peerConn is an accepted connection with the process that opened it and
+// that process's start time, or nil when it could not be read.
 type peerConn struct {
 	net.Conn
-	peer Cred
+	peer  Cred
+	start *int64
 }
 
-type peerKey struct{}
+type (
+	peerKey  struct{}
+	startKey struct{}
+)
+
+// openedBy reports whether p is the process that opened the connection a
+// request came over, and not a later one with its PID.
+func openedBy(ctx context.Context, p proctab.Proc) bool {
+	start, _ := ctx.Value(startKey{}).(*int64)
+	return start != nil && *start == p.Start
+}
 
 // peerFrom returns the process that opened the connection a request came
 // over.
@@ -606,7 +618,11 @@ func (l uidListener) Accept() (net.Conn, error) {
 		}
 		peer, err := l.sv.peerCred(c)
 		if err == nil && peer.UID == l.sv.uid {
-			return peerConn{c, peer}, nil
+			pc := peerConn{Conn: c, peer: peer}
+			if p, err := l.sv.procs(peer.PID); err == nil {
+				pc.start = &p.Start
+			}
+			return pc, nil
 		}
 		l.sv.log.Warn("refused a local connection from another user", "uid", peer.UID, "err", err)
 		_ = c.Close()
@@ -618,7 +634,7 @@ func (sv *server) serve(ctx context.Context, ln net.Listener, admin bool) error 
 	srv := &http.Server{Handler: sv.handler(admin), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(sv.log.Handler(), slog.LevelWarn),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if pc, ok := c.(peerConn); ok {
-				return context.WithValue(ctx, peerKey{}, pc.peer)
+				return context.WithValue(context.WithValue(ctx, peerKey{}, pc.peer), startKey{}, pc.start)
 			}
 			return ctx
 		}}
@@ -758,6 +774,9 @@ func (sv *server) fromOwnMCP(r *http.Request) bool {
 	d := sv.core.Load()
 	peer, ok := peerFrom(r.Context())
 	if d == nil || !ok {
+		return false
+	}
+	if p, err := sv.procs(peer.PID); err != nil || !openedBy(r.Context(), p) {
 		return false
 	}
 	o, err := d.findOp(r.PathValue("id"))
