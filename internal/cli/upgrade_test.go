@@ -69,7 +69,11 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 	}))
 	t.Cleanup(srv.Close)
 	u.releases, u.build = &release.Source{Base: srv.URL, Transport: srv.Client().Transport}, buildRelease
-	u.exe = filepath.Join(t.TempDir(), "falar")
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // on macOS /tmp is a link
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.exe = filepath.Join(dir, "falar")
 	if err := os.WriteFile(u.exe, []byte(oldProgram), 0o755); err != nil {
 		t.Fatal(err)
 	}
