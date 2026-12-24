@@ -254,10 +254,8 @@ func (d *daemon) dropApproval(id string) {
 
 // failApproval counts a failure and aborts the pairing on the relay.
 func (d *daemon) failApproval(ctx context.Context, id string) {
-	d.addFailure()
-	d.dropApproval(id)
-	if err := d.relay.Abort(context.WithoutCancel(ctx), id); err != nil {
-		d.log.Warn("cannot abort a pairing", "pairing", id, "err", err)
+	if err := d.abortLocked(context.WithoutCancel(ctx), id); err != nil {
+		d.log.Warn("cannot abort a pairing", "pairing", id, "err", cutForLog(err.Error()))
 	}
 }
 
@@ -398,9 +396,7 @@ func (d *daemon) confirm(ctx context.Context, id string, r PairingConfirm) (Appr
 	a := d.approvals[id]
 	d.mu.Unlock()
 	if a == nil || r.SAS != a.sas {
-		if err := d.abortLocked(context.WithoutCancel(ctx), id); err != nil {
-			d.log.Warn("cannot abort a pairing", "pairing", id, "err", cutForLog(err.Error()))
-		}
+		d.failApproval(ctx, id)
 		return Approved{}, errNotApproved
 	}
 	if d.chain.Stops().Any() {

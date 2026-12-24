@@ -76,6 +76,13 @@ func serveSockets(t *testing.T, sv *server) (daemonSock, adminSock string) {
 
 func call(t *testing.T, sock, method, path string, in, out any) (int, string) {
 	t.Helper()
+	return callOver(t, socketClient(sock), method, path, in, out)
+}
+
+// callOver is call with c, whose later requests come over the connection of
+// its first.
+func callOver(t *testing.T, c *http.Client, method, path string, in, out any) (int, string) {
+	t.Helper()
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -91,7 +98,7 @@ func call(t *testing.T, sock, method, path string, in, out any) (int, string) {
 	if in != nil {
 		req.Header.Set("Content-Type", api.ContentType)
 	}
-	resp, err := socketClient(sock).Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return 0, err.Error()
 	}
@@ -268,12 +275,18 @@ func TestAdminRoutesOnlyOnAdminSocket(t *testing.T) {
 // joinerFor starts a pairing on the fake relay for a new device.
 func joinerFor(t *testing.T, tn *testNet, name string) (*node, *pairing.Joiner, string) {
 	t.Helper()
+	j, jn, commit := newJoiner(t, name)
+	return j, jn, tn.relay.openPairing(j.id, commit)
+}
+
+func newJoiner(t *testing.T, name string) (*node, *pairing.Joiner, pairing.Commit) {
+	t.Helper()
 	j := newNodeKeys(t, name)
 	jn, commit, err := pairing.NewJoiner(pairing.Identity{Sign: j.signer.PublicKey(), Enc: j.enc.Public(), Name: name})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return j, jn, tn.relay.openPairing(j.id, commit)
+	return j, jn, commit
 }
 
 // revealWhenOffered answers the approver's offer as the joiner.

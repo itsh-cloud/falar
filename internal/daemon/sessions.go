@@ -685,13 +685,13 @@ func (d *daemon) touch(ctx context.Context, s store.Session) {
 		return
 	}
 	// Only what a call changes: s may be older than an end or a rename.
-	now, live, err := d.store.TouchSession(s.ID, api.StatusActive, d.nowSecond())
+	touched, live, err := d.store.TouchSession(s.ID, api.StatusActive, d.nowSecond())
 	if err != nil {
 		d.log.Error("cannot update a session", "err", err)
 		return
 	}
 	if live && s.Status != api.StatusActive {
-		d.push(ctx, now)
+		d.push(ctx, touched)
 	}
 }
 

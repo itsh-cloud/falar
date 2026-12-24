@@ -116,7 +116,7 @@ func (d *daemon) pickRevoke(arg string) (DeviceInfo, error) {
 // the joiner and returns the code. An approval that fails to start ends the
 // operation, since its pairing cannot be offered to again.
 func (d *daemon) startApproval(ctx context.Context, o store.Op) (OpResult, error) {
-	// Claimed first: another approval of the pairing goes on, and o with it.
+	// Claimed first, so that a refusal leaves o waiting.
 	release, err := d.claimApproval(o.Pairing)
 	if err != nil {
 		return OpResult{}, err
@@ -140,8 +140,8 @@ func (d *daemon) startApproval(ctx context.Context, o store.Op) (OpResult, error
 }
 
 // finishApproval runs the second step: r says whether the user saw the new
-// device accept the code, and which one. Whatever keeps the device from being
-// added also aborts the pairing.
+// device accept the code, and which one. Whatever keeps the device from
+// being added also aborts the pairing.
 func (d *daemon) finishApproval(ctx context.Context, o store.Op, r OpConfirm) (OpResult, error) {
 	if !r.Accepted {
 		if err := d.dropOp(ctx, o, false); err != nil {
