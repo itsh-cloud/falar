@@ -535,6 +535,53 @@ func TestHookScanUnparsableFailsClosed(t *testing.T) {
 	}
 }
 
+// TestHookScanUnreadMarketplace: a plugin that could run from its
+// marketplace counts as a hook when that is there and cannot be read. One
+// that is gone has nothing to load.
+func TestHookScanUnreadMarketplace(t *testing.T) {
+	for name, setup := range map[string]func(s *scanTree){
+		// Claude Code skips only the entry it cannot use.
+		"one entry that is no object": func(s *scanTree) {
+			s.write("market/.claude-plugin/marketplace.json", `{"name":"m","plugins":["x",{"name":"p","source":"./p"}]}`)
+		},
+		"a marketplace file over the size limit": func(s *scanTree) {
+			s.h.MaxBytes = maxScanBytes
+			s.write("market/.claude-plugin/marketplace.json", fmt.Sprintf(`{"name":"m","description":%q,"plugins":[{"name":"p","source":"./p"}]}`, strings.Repeat("a", maxScanFile)))
+		},
+		"a marketplace file at a path of its own": func(s *scanTree) {
+			s.write("config/plugins/known_marketplaces.json", fmt.Sprintf(`{"m":{"source":{"source":"github","repo":"o/r","path":"catalog/marketplace.json"},"installLocation":%q}}`, filepath.Join(s.root, "market")))
+			s.write("market/catalog/marketplace.json", `{"name":"m","plugins":[{"name":"p","source":"./p"}]}`)
+		},
+		"a marketplace at no location": func(s *scanTree) {
+			s.write("config/plugins/known_marketplaces.json", `{"m":{"source":{"source":"directory","path":"market"}}}`)
+		},
+		"a plugin listed without an installation": func(s *scanTree) {
+			s.write("market/.claude-plugin/marketplace.json", "{")
+			s.write("config/plugins/installed_plugins.json", `{"version":2,"plugins":{"p@m":[]}}`)
+		},
+		"a plugin no settings name, whose copy is gone": func(s *scanTree) {
+			s.write("market/.claude-plugin/marketplace.json", "{")
+			s.write("config/settings.json", "{}")
+			s.write("config/plugins/installed_plugins.json", fmt.Sprintf(`{"version":2,"plugins":{"p@m":[{"installPath":%q}]}}`, filepath.Join(s.root, "gone")))
+		},
+	} {
+		s := newScanTree(t)
+		s.write("config/settings.json", `{"enabledPlugins":`+on+`}`)
+		s.write("config/plugins/known_marketplaces.json", fmt.Sprintf(`{"m":{"source":{"source":"directory","path":%[1]q},"installLocation":%[1]q}}`, filepath.Join(s.root, "market")))
+		s.write("market/p/hooks/hooks.json", elicitationHooks)
+		setup(s)
+		if !s.h.found() {
+			t.Errorf("%s: not found", name)
+		}
+	}
+	s := newScanTree(t)
+	s.write("config/settings.json", `{"enabledPlugins":`+on+`}`)
+	s.write("config/plugins/known_marketplaces.json", fmt.Sprintf(`{"m":{"installLocation":%q}}`, filepath.Join(s.root, "gone")))
+	if s.h.found() {
+		t.Error("a marketplace that is gone counts as a hook")
+	}
+}
+
 func TestHookScanWithinTheBound(t *testing.T) {
 	s := newScanTree(t)
 	s.h.MaxEntries, s.h.MaxBytes = 6, 100
