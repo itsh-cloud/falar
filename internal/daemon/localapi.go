@@ -585,23 +585,21 @@ type peerConn struct {
 	start *int64
 }
 
-type (
-	peerKey  struct{}
-	startKey struct{}
-)
+// peerKey is the context key of a request's peerConn.
+type peerKey struct{}
 
 // openedBy reports whether p is the process that opened the connection a
 // request came over, and not a later one with its PID.
 func openedBy(ctx context.Context, p proctab.Proc) bool {
-	start, _ := ctx.Value(startKey{}).(*int64)
-	return start != nil && *start == p.Start
+	c, _ := ctx.Value(peerKey{}).(peerConn)
+	return c.start != nil && *c.start == p.Start
 }
 
 // peerFrom returns the process that opened the connection a request came
 // over.
 func peerFrom(ctx context.Context) (Cred, bool) {
-	c, ok := ctx.Value(peerKey{}).(Cred)
-	return c, ok && c.PID > 0
+	c, ok := ctx.Value(peerKey{}).(peerConn)
+	return c.peer, ok && c.peer.PID > 0
 }
 
 // uidListener accepts only connections from the daemon's own user.
@@ -634,7 +632,7 @@ func (sv *server) serve(ctx context.Context, ln net.Listener, admin bool) error 
 	srv := &http.Server{Handler: sv.handler(admin), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(sv.log.Handler(), slog.LevelWarn),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if pc, ok := c.(peerConn); ok {
-				return context.WithValue(context.WithValue(ctx, peerKey{}, pc.peer), startKey{}, pc.start)
+				return context.WithValue(ctx, peerKey{}, pc)
 			}
 			return ctx
 		}}

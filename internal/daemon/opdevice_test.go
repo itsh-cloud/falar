@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -668,23 +669,15 @@ func TestApprovalLogsNoCode(t *testing.T) {
 	}
 }
 
-// reopened has the relay serve pairing id again as one that waits, now with
-// the first message of joiner as named by ident.
-func reopened(t *testing.T, tn *testNet, id string, ident pairing.Identity) *pairing.Joiner {
+// reopened has the relay serve pairing id again as one that waits, now for
+// another joiner, named name.
+func reopened(t *testing.T, tn *testNet, id, name string) (*node, *pairing.Joiner) {
 	t.Helper()
-	jn, commit, err := pairing.NewJoiner(ident)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	exp := now.Add(10 * time.Minute)
+	j, jn, commit := newJoiner(t, name)
 	tn.relay.mu.Lock()
 	defer tn.relay.mu.Unlock()
-	tn.relay.pairings[id] = &fakePairing{
-		summary: api.PairingSummary{ID: id, JoinerDevice: devicekey.IDFromSignKey(ident.Sign), Commit: commit, State: api.PairingCommitted, CreatedAt: now, ExpiresAt: exp},
-		state:   api.PairingState{ID: id, State: api.PairingCommitted, Commit: &commit, ExpiresAt: exp},
-	}
-	return jn
+	tn.relay.pairings[id] = waitingPairing(id, j.id, commit)
+	return j, jn
 }
 
 // TestApprovalBoundToTheShownCode: after a restart another device answers in
@@ -692,46 +685,42 @@ func reopened(t *testing.T, tn *testNet, id string, ident pairing.Identity) *pai
 // one's code is still open. The yes to that code, or to none, adds nobody and
 // ends the pairing, on both ways in.
 func TestApprovalBoundToTheShownCode(t *testing.T) {
-	for what, c := range map[string]struct {
-		code   bool
+	for way, c := range map[string]struct {
 		status int
 		yes    func(n *node, op OpPrepared, digest, id, sas string) error
 	}{
-		"a prepared approval": {true, http.StatusConflict, func(n *node, op OpPrepared, digest, _, sas string) error {
+		"a prepared approval": {http.StatusConflict, func(n *node, op OpPrepared, digest, _, sas string) error {
 			_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true, SAS: sas})
 			return err
 		}},
-		"a prepared approval, no code": {false, http.StatusConflict, func(n *node, op OpPrepared, digest, _, _ string) error {
-			_, err := n.d.confirmOp(bg, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 2, Accepted: true})
-			return err
-		}},
-		"the terminal": {true, http.StatusNotFound, func(n *node, _ OpPrepared, _, id, sas string) error {
+		"the terminal": {http.StatusNotFound, func(n *node, _ OpPrepared, _, id, sas string) error {
 			_, err := n.d.confirm(bg, id, PairingConfirm{SAS: sas})
 			return err
 		}},
-		"the terminal, no code": {false, http.StatusNotFound, func(n *node, _ OpPrepared, _, id, _ string) error {
-			_, err := n.d.confirm(bg, id, PairingConfirm{})
-			return err
-		}},
 	} {
-		tn, n, _ := newOpNet(t, "alpha")
-		op, digest, delta, id := startedApproval(t, tn, n)
-		sas := n.sas(id)
-		n.restart()
-		other := newNodeKeys(t, "other")
-		jn := reopened(t, tn, id, pairing.Identity{Sign: other.signer.PublicKey(), Enc: other.enc.Public(), Name: "other"})
-		revealWhenOffered(t, tn, jn, id)
-		if ap, err := n.d.approve(bg, id); err != nil || ap.JoinerID != other.id || ap.SAS == sas {
-			t.Fatalf("%s: the approval after the restart: %+v %v", what, ap, err)
-		}
-		refusedWith(t, what, c.yes(n, op, digest, id, sas), c.status, textNotApproved)
-		for _, j := range []*node{delta, other} {
-			if _, ok := tn.relay.chainState().Device(j.id); ok {
-				t.Errorf("%s: %s was added", what, j.name)
+		for _, code := range []bool{true, false} {
+			what := fmt.Sprintf("%s, with a code %v", way, code)
+			tn, n, _ := newOpNet(t, "alpha")
+			op, digest, delta, id := startedApproval(t, tn, n)
+			sas := n.sas(id)
+			n.restart()
+			other, jn := reopened(t, tn, id, "other")
+			revealWhenOffered(t, tn, jn, id)
+			if ap, err := n.d.approve(bg, id); err != nil || ap.JoinerID != other.id || ap.SAS == sas {
+				t.Fatalf("%s: the approval after the restart: %+v %v", what, ap, err)
 			}
-		}
-		if st := tn.relay.pairing(id).State; st != api.PairingAborted || n.sas(id) != "" || failures(t, n) != 1 {
-			t.Errorf("%s: pairing %s, approval left %v, %d failures", what, st, n.sas(id) != "", failures(t, n))
+			if !code {
+				sas = ""
+			}
+			refusedWith(t, what, c.yes(n, op, digest, id, sas), c.status, textNotApproved)
+			for _, j := range []*node{delta, other} {
+				if _, ok := tn.relay.chainState().Device(j.id); ok {
+					t.Errorf("%s: %s was added", what, j.name)
+				}
+			}
+			if st := tn.relay.pairing(id).State; st != api.PairingAborted || n.sas(id) != "" || failures(t, n) != 1 {
+				t.Errorf("%s: pairing %s, approval left %v, %d failures", what, st, n.sas(id) != "", failures(t, n))
+			}
 		}
 	}
 }
@@ -743,9 +732,8 @@ func TestApprovalRefusedWhileOneWaits(t *testing.T) {
 	tn, n, _ := newOpNet(t, "alpha")
 	op, digest, j, id := startedApproval(t, tn, n)
 	sas := n.sas(id)
-	other := newNodeKeys(t, "other")
 	granted := tn.relay.pairing(id)
-	reopened(t, tn, id, pairing.Identity{Sign: other.signer.PublicKey(), Enc: other.enc.Public(), Name: "other"})
+	reopened(t, tn, id, "other")
 	ctx, cancel := context.WithTimeout(bg, 5*time.Second) // nobody reveals
 	defer cancel()
 	if _, err := n.d.approve(ctx, id); !errors.Is(err, errApproving) {

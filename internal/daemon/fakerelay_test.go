@@ -1143,14 +1143,19 @@ func (f *fakeRelay) openPairing(joiner devicekey.ID, c pairing.Commit) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := randomHex(16)
+	f.pairings[id] = waitingPairing(id, joiner, c)
+	f.broadcast(api.Event{Type: api.EventPairing, PairingID: id})
+	return id
+}
+
+// waitingPairing is pairing id before a device has offered to joiner.
+func waitingPairing(id string, joiner devicekey.ID, c pairing.Commit) *fakePairing {
 	now := time.Now().UTC().Truncate(time.Second)
 	exp := now.Add(10 * time.Minute)
-	f.pairings[id] = &fakePairing{
+	return &fakePairing{
 		summary: api.PairingSummary{ID: id, JoinerDevice: joiner, Commit: c, State: api.PairingCommitted, CreatedAt: now, ExpiresAt: exp},
 		state:   api.PairingState{ID: id, State: api.PairingCommitted, Commit: &c, ExpiresAt: exp},
 	}
-	f.broadcast(api.Event{Type: api.EventPairing, PairingID: id})
-	return id
 }
 
 // setExpiry moves the end of pairing id.
