@@ -420,11 +420,7 @@ func (c *CLI) askRevoke(ctx context.Context, term terminal, devs []daemon.Device
 	if len(enrolled) > 0 {
 		term.Printf("%s\n%s", st.warn("Devices added through its enrollment keys stay active after the revoke:"), strings.Join(enrolled, ""))
 	}
-	ok, err := confirmOn(ctx, term, "Revoke device "+named+"?")
-	if err == nil && !ok {
-		err = errNothingChanged
-	}
-	return named, err
+	return named, requireYes(ctx, term, "Revoke device "+named+"?")
 }
 
 func printDeviceRevoked(t terminal, named string) {

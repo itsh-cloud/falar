@@ -272,7 +272,7 @@ func (c *CLI) findLink(ctx context.Context, arg string) (daemon.LinkInfo, error)
 	return resolveLink(arg, list)
 }
 
-// askOn asks for one line on t, dropping input typed before the question.
+// askOn asks for one line on t.
 func askOn(ctx context.Context, t terminal, prompt string) (string, error) {
 	return askLine(ctx, t, termStyles(t).ask(prompt))
 }
@@ -280,12 +280,8 @@ func askOn(ctx context.Context, t terminal, prompt string) (string, error) {
 // confirmedAdmin asks question on t and opens the admin socket only after a
 // yes, so a no reaches nothing.
 func (c *CLI) confirmedAdmin(ctx context.Context, t terminal, question string) (adminAPI, error) {
-	ok, err := confirmOn(ctx, t, question)
-	if err != nil {
+	if err := requireYes(ctx, t, question); err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, errNothingChanged
 	}
 	return c.admin()
 }
