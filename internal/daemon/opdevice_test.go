@@ -252,7 +252,7 @@ func TestDeviceApproveCannotFinish(t *testing.T) {
 		text  string
 	}{
 		"in a stop":       {func(_ *testNet, n *node) { setStop(n.t, n, true) }, TextStopped},
-		"after a restart": {func(_ *testNet, n *node) { n.restart() }, textNotApproved},
+		"after a restart": {func(_ *testNet, n *node) { n.restart() }, errNotApproved.Error()},
 	} {
 		tn, n, _ := newOpNet(t, "alpha")
 		op, digest, j, id := startedApproval(t, tn, n)
@@ -712,7 +712,7 @@ func TestApprovalBoundToTheShownCode(t *testing.T) {
 			if !code {
 				sas = ""
 			}
-			refusedWith(t, what, c.yes(n, op, digest, id, sas), c.status, textNotApproved)
+			refusedWith(t, what, c.yes(n, op, digest, id, sas), c.status, errNotApproved.Error())
 			for _, j := range []*node{delta, other} {
 				if _, ok := tn.relay.chainState().Device(j.id); ok {
 					t.Errorf("%s: %s was added", what, j.name)
