@@ -445,7 +445,7 @@ func TestAnswerField(t *testing.T) {
 		f := formOf(t, p)
 		a := f.Properties["answer1"]
 		hint := "All details: falar confirm L-K7Q2 in a terminal"
-		if kind == daemon.OpDeviceApprove { // there the command starts the approval
+		if kind == daemon.OpDeviceApprove { // there the command goes on to the approval
 			hint = "Or in a terminal: falar confirm L-K7Q2"
 		}
 		var words []string
@@ -616,6 +616,7 @@ func TestHookAddedWhileADialogIsOpen(t *testing.T) {
 					return yes(kind), nil
 				})
 				want := pendingWithCode
+				want.Text += " " + textHookSince
 				if no {
 					want = declined
 				}

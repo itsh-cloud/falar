@@ -104,7 +104,8 @@ func codeRound(ap daemon.Approving) round {
 func (t *tools) finishApproval(ctx context.Context, op string, o dialogOp, answers mcp.InputResponseMap, expired bool) (*mcp.CallToolResult, opOut, error) {
 	defer t.dialogs.release(op)
 	ans, err := readAnswer(answers, codeRound(*o.approving))
-	if err == nil && ans.Run && t.harnessSurface().HooksFound { // since the dialog opened
+	hooked := err == nil && !expired && ans.Run && t.harnessSurface().HooksFound
+	if hooked {
 		err = errAnswer
 	}
 	refused := err == nil && !ans.Run
@@ -126,6 +127,9 @@ func (t *tools) finishApproval(ctx context.Context, op string, o dialogOp, answe
 		// aborts what is left of the approval once the operation expires.
 		if refused {
 			aborted.Status, aborted.Text = opDeclined, t.textDeclined(false)+" "+textAborted
+		}
+		if hooked {
+			aborted.Text = textHookSince + " " + textAborted
 		}
 		return nil, aborted, nil
 	case errors.As(err, &de) && de.Status != http.StatusInternalServerError && de.Status != http.StatusBadGateway:
