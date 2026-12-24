@@ -188,10 +188,10 @@ func (s *scanner) installed() {
 	}
 	dir := filepath.Join(s.ConfigDir, "plugins")
 	s.json(filepath.Join(dir, "installed_plugins.json"), &list)
-	entries := s.marketplaces(dir)
+	entries, unread := s.marketplaces(dir)
 	for id, on := range s.plugins {
 		if _, ok := list.Plugins[id]; on && !ok {
-			s.inPlace(entries[id])
+			s.inPlace(id, entries, unread)
 		}
 	}
 	for id, installs := range list.Plugins {
@@ -199,7 +199,7 @@ func (s *scanner) installed() {
 		if named && !on {
 			continue
 		}
-		s.inPlace(entries[id])
+		s.inPlace(id, entries, unread)
 		for _, in := range installs {
 			s.require(filepath.IsAbs(in.InstallPath))
 			if _, err := os.Stat(in.InstallPath); !named && errors.Is(err, fs.ErrNotExist) {
@@ -215,11 +215,13 @@ func (s *scanner) installed() {
 	}
 }
 
-// inPlace scans the plugins of entries whose source is a path in their
+// inPlace scans the plugin id where its source is a path in its
 // marketplace. Claude Code can load such a plugin from there, installed or
-// not, and then not from the copy the installation made.
-func (s *scanner) inPlace(entries []marketEntry) {
-	for _, e := range entries {
+// not, and then not from the copy the installation made. An unread
+// marketplace may hold one.
+func (s *scanner) inPlace(id string, entries map[string][]marketEntry, unread map[string]bool) {
+	s.require(!unread[id[strings.LastIndex(id, "@")+1:]])
+	for _, e := range entries[id] {
 		source, ok := e.plugin["source"].(string)
 		if !ok {
 			continue // from elsewhere, so it runs only once installed
@@ -251,10 +253,11 @@ type marketEntry struct {
 	root, pluginRoot string
 }
 
-// marketplaces returns the entries of the known marketplaces by plugin ID.
-// An entry can bring hooks the plugin's own files do not have.
-func (s *scanner) marketplaces(dir string) map[string][]marketEntry {
-	entries := map[string][]marketEntry{}
+// marketplaces returns the entries of the known marketplaces by plugin ID,
+// and the names of those that are there but cannot be read. An entry can
+// bring hooks the plugin's own files do not have.
+func (s *scanner) marketplaces(dir string) (entries map[string][]marketEntry, unread map[string]bool) {
+	entries, unread = map[string][]marketEntry{}, map[string]bool{}
 	for _, file := range []string{"known_marketplaces.json", "known_marketplaces_claudeai.json"} {
 		var known map[string]struct {
 			InstallLocation string `json:"installLocation"`
@@ -262,7 +265,11 @@ func (s *scanner) marketplaces(dir string) map[string][]marketEntry {
 		s.json(filepath.Join(dir, file), &known)
 		for name, k := range known {
 			path := k.InstallLocation
-			if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+			fi, err := os.Stat(path)
+			if filepath.IsAbs(path) && errors.Is(err, fs.ErrNotExist) {
+				continue // there is nothing to load
+			}
+			if err == nil && fi.IsDir() {
 				path = filepath.Join(path, ".claude-plugin", "marketplace.json")
 			}
 			root := filepath.Dir(filepath.Dir(path))
@@ -272,9 +279,9 @@ func (s *scanner) marketplaces(dir string) map[string][]marketEntry {
 					PluginRoot string `json:"pluginRoot"`
 				} `json:"metadata"`
 			}
-			// One that cannot be read leaves its plugins without an entry.
 			b, err := s.read(path)
 			if err != nil || !filepath.IsAbs(path) || json.Unmarshal(b, &m) != nil {
+				unread[name] = true
 				continue
 			}
 			for _, p := range m.Plugins {
@@ -284,7 +291,7 @@ func (s *scanner) marketplaces(dir string) map[string][]marketEntry {
 			}
 		}
 	}
-	return entries
+	return entries, unread
 }
 
 // settings scans one settings object and notes the plugins and directories
