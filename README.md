@@ -163,7 +163,7 @@ A link joins one of your sessions with one session of another person's account. 
 - Each side picks what it takes in: text only by default, files and wake only when allowed. `falar link scope LINK [--files on|off] [--wake on|off]` changes it.
 - `falar link list` shows your links, and ended ones too with `--all`. `falar link show LINK` shows one; until a link they redeemed is active, it shows them the fingerprint again on their terminal. `falar link revoke LINK` ends one for both sides.
 - Every command here asks on the terminal, and is refused below a running agent session.
-- Your agent can prepare a step for its own session with `falar_link_change`. Nothing happens until you confirm it: in a dialog in Claude Code, or with `falar confirm CODE` in a terminal of your own. falar never shows your agent the invite or the fingerprint; `falar link show LINK` shows you the invite.
+- Your agent can prepare a step for its own session with `falar_link_change`. Nothing happens until you confirm it: in a dialog in Claude Code, or with `falar confirm CODE` in a terminal of your own. falar shows your agent neither the invite nor, before the link is active, the fingerprint; `falar link show LINK` shows you the invite.
 
 ## Security model
 
