@@ -158,7 +158,7 @@ func (d *daemon) finishApproval(ctx context.Context, o store.Op, r OpConfirm) (O
 	}
 	var ae *relay.APIError
 	switch {
-	case errors.Is(err, errNotApproved):
+	case errors.Is(err, errNotApproved) && r.Dialog: // falar mcp adds what became of the pairing
 		err = userErr(http.StatusConflict, "%s", textNotApproved)
 	case errors.As(err, &ae):
 		// The relay refused the device, so its pairing was aborted. 502 is
