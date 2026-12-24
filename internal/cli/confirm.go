@@ -107,11 +107,7 @@ func declineOnNo(ctx context.Context, a adminAPI, v daemon.OpView, err error) er
 func confirmApproval(ctx context.Context, t terminal, a adminAPI, v daemon.OpView) error {
 	t.Printf("Compare the ID with the line \"This device:\" on the new machine.\n%s\n",
 		termStyles(t).warn("Say no unless you just ran falar login on a machine in front of you."))
-	ok, err := confirmOn(ctx, t, "Start the approval?")
-	if err == nil && !ok {
-		err = errNothingChanged
-	}
-	if err != nil {
+	if err := requireYes(ctx, t, "Start the approval?"); err != nil {
 		return declineOnNo(ctx, a, v, err)
 	}
 	res, err := a.ConfirmOp(ctx, v.ID, daemon.OpConfirm{Digest: v.Digest, Step: 1})
@@ -261,11 +257,7 @@ func (c *CLI) askOp(ctx context.Context, t terminal, a adminAPI, v daemon.OpView
 	if err != nil {
 		return r, err
 	}
-	ok, err := confirmOn(ctx, t, question)
-	if err == nil && !ok {
-		err = errNothingChanged
-	}
-	return r, err
+	return r, requireYes(ctx, t, question)
 }
 
 // writeOpResult shows what the matching command shows once it is done.
