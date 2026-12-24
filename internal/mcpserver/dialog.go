@@ -328,8 +328,8 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 	if err != nil || expired && !ans.Stop {
 		return t.unanswered(ctx, o.prepared)
 	}
-	if ans.Run && t.harnessSurface().HooksFound { // since the dialog opened
-		return t.unanswered(ctx, o.prepared)
+	if ans.Run && t.harnessSurface().HooksFound {
+		return t.uncounted(ctx, o.prepared, textHookSince)
 	}
 	if ans.Run {
 		return t.run(ctx, req, st, o, ans)
@@ -358,11 +358,7 @@ func (t *tools) answered(ctx context.Context, req *mcp.CallToolRequest, tool, st
 func (t *tools) run(ctx context.Context, req *mcp.CallToolRequest, st dialogState, o dialogOp, ans answer) (*mcp.CallToolResult, opOut, error) {
 	c, invalid := confirmation(o.view, ans)
 	if invalid != "" {
-		res, out, err := t.unanswered(ctx, o.prepared)
-		if out.Status == opPending {
-			out.Text += fmt.Sprintf(" The user's answer was not a valid %s, so nothing was changed.", invalid)
-		}
-		return res, out, err
+		return t.uncounted(ctx, o.prepared, fmt.Sprintf("The user's answer was not a valid %s, so nothing was changed.", invalid))
 	}
 	a, err := t.admin()
 	if err != nil {
@@ -395,6 +391,18 @@ func (t *tools) unanswered(ctx context.Context, p daemon.OpPrepared) (*mcp.CallT
 		return t.leave(p)
 	}
 	return t.over(p)
+}
+
+// textHookSince says why a yes did not count although the dialog was shown.
+const textHookSince = "The user's yes did not count: a hook that can answer dialogs was added while this one was open."
+
+// uncounted is unanswered for an answer that did not count, and says why.
+func (t *tools) uncounted(ctx context.Context, p daemon.OpPrepared, why string) (*mcp.CallToolResult, opOut, error) {
+	res, out, err := t.unanswered(ctx, p)
+	if out.Status == opPending {
+		out.Text += " " + why
+	}
+	return res, out, err
 }
 
 // over ends the dialog of p, which had ended before the answer to it came.
