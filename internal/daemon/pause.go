@@ -79,7 +79,7 @@ func (d *daemon) beginPause() {
 	if d.paused() {
 		return
 	}
-	now := d.nowSecond()
+	now := d.now() // not cut to seconds: tickAt compares it with its ticks
 	d.setMetaTime(metaPausedSince, now)
 	d.mu.Lock()
 	d.pausedSince = now
