@@ -78,6 +78,7 @@ func TestCheckPlanPage(t *testing.T) {
 		"https://checkout.stripe.com@evil.example/x", "https://user@checkout.stripe.com/x", "https://checkout.stripe.com:444/x",
 		"https://evil.example/checkout.stripe.com", "file:///etc/passwd", "//checkout.stripe.com/x", "--help",
 		"https://checkout.stripe.com/\u202ex", "https://checkout.stripe.com/a b", "https://checkout.stripe.com/\x1b[2K",
+		"https://checkout.stripe.com/$(id)", "https://checkout.stripe.com/`id`", "https://checkout.stripe.com/'x", "https://checkout.stripe.com/\"x",
 	} {
 		err := CheckPlanPage(page)
 		if err == nil {
@@ -164,6 +165,8 @@ func TestMachineLimitText(t *testing.T) {
 	pro.Plan, pro.Limits.Machines, pro.Offers = api.PlanPro, 10, nil
 	unsold := freeRelayPlan()
 	unsold.Offers = nil
+	early := freeRelayPlan() // has as many machines as Pro
+	early.Limits.Machines = 10
 	const (
 		free  = "the account is at its limit of 2 machines: revoke a device"
 		paid  = "the account is at its limit of 10 machines: revoke a device"
@@ -178,6 +181,7 @@ func TestMachineLimitText(t *testing.T) {
 			free + ", or ask your user to raise the limit with falar plan upgrade in a terminal"},
 		"unsold":   {unsold, free, free},
 		"pro":      {pro, paid, paid},
+		"early":    {early, paid, paid},
 		"no plans": {nil, none, none},
 	} {
 		tn := newNet(t, "alpha")
@@ -210,6 +214,8 @@ func TestUploadRefusalText(t *testing.T) {
 	}
 	pro := freeRelayPlan()
 	pro.Plan, pro.Offers = api.PlanPro, nil
+	early := used(0, 1<<30-10) // may store as much as Pro
+	early.Limits.StoredBytes = 1 << 30
 	tn := newNet(t, "alpha")
 	d := tn.nodes[0].d
 	const over = "the relay refused a file: it would take the account over its limit of "
@@ -223,6 +229,7 @@ func TestUploadRefusalText(t *testing.T) {
 		"on pro":    {pro, api.CodeTooLarge, 11 << 20, "the relay refused a file: it is larger than 10 MiB, the most a file of this account may have"},
 		"month":     {used(1<<30-1000, 0), api.CodeLimitReached, 10, over + "1 GiB of uploads per calendar month (UTC)" + hint},
 		"waiting":   {used(0, 95<<20), api.CodeLimitReached, 6 << 20, over + "100 MiB of files waiting on the relay at once, which frees up as they are received" + hint},
+		"early":     {early, api.CodeLimitReached, 6 << 20, over + "1 GiB of files waiting on the relay at once, which frees up as they are received"},
 		"neither": {used(0, 0), api.CodeLimitReached, 10, "the relay refused a file: it would have taken the account over its limit of " +
 			"1 GiB of uploads per calendar month (UTC) or of 100 MiB of files waiting on the relay at once" + hint},
 		"no plans":  {nil, api.CodeLimitReached, 10, "the relay refused a file: " + api.Error{Code: api.CodeLimitReached}.Text()},

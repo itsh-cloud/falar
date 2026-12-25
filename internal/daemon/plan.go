@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"falar.dev/falar/internal/relay"
@@ -34,6 +35,10 @@ const (
 	hostPortal   = "billing.stripe.com"
 )
 
+// pageChars are the characters an address of a page may have: those of RFC
+// 3986 without "'" and "$", since opening it can pass through a shell script.
+const pageChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!&()*+,;=%"
+
 // errPlanPage never holds the address: whoever has it can use the page.
 var errPlanPage = errors.New("the relay answered with an address that is no payment or customer page")
 
@@ -41,7 +46,7 @@ var errPlanPage = errors.New("the relay answered with an address that is no paym
 func CheckPlanPage(page string) error {
 	u, err := url.Parse(page)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != hostCheckout && u.Host != hostPortal ||
-		strings.ContainsFunc(page, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
+		strings.ContainsFunc(page, func(r rune) bool { return !strings.ContainsRune(pageChars, r) }) {
 		return errPlanPage
 	}
 	return nil
@@ -110,15 +115,22 @@ func (d *daemon) limitPlan(ctx context.Context) (api.Plan, bool) {
 	return p, err == nil
 }
 
-// raisable reports whether the relay sells the account a plan with higher
-// limits than p.
-func raisable(p api.Plan) bool { return p.Plan == api.PlanFree && len(p.Offers) > 0 }
+// raisable reports whether the relay sells the account a plan in which limit
+// is higher than in p. An account can have more than its plan's own limits.
+func raisable(p api.Plan, limit func(api.PlanLimits) int64) bool {
+	return p.Plan == api.PlanFree && slices.ContainsFunc(p.Offers, func(o api.PlanOffer) bool { return limit(o.Limits) > limit(p.Limits) })
+}
 
-// upgradeHint ends the text of a refusal at a limit of p that a paid plan
+func machinesOf(l api.PlanLimits) int64 { return int64(l.Machines) }
+func fileOf(l api.PlanLimits) int64     { return l.FileBytes }
+func monthOf(l api.PlanLimits) int64    { return l.MonthBytes }
+func storedOf(l api.PlanLimits) int64   { return l.StoredBytes }
+
+// upgradeHint ends the text of a refusal at limit of p that a paid plan
 // raises. It is empty when the relay sells the account none.
-func upgradeHint(p api.Plan, agent bool) string {
+func upgradeHint(p api.Plan, limit func(api.PlanLimits) int64, agent bool) string {
 	switch {
-	case !raisable(p):
+	case !raisable(p, limit):
 		return ""
 	case agent:
 		return "; your user can raise the limit with falar plan upgrade in a terminal"
@@ -139,7 +151,7 @@ func (d *daemon) machineLimit(ctx context.Context, agent bool) error {
 	if p, ok := d.limitPlan(ctx); ok && p.Limits.Machines > 0 {
 		limit = "limit of " + plural(p.Limits.Machines, "machine", "machines")
 		switch {
-		case !raisable(p):
+		case !raisable(p, machinesOf):
 		case agent:
 			way += ", or ask your user to raise the limit with falar plan upgrade in a terminal"
 		default:
@@ -164,23 +176,24 @@ func (d *daemon) uploadRefusal(ctx context.Context, code string, size int64) str
 	if !ok {
 		return plain
 	}
-	l, hint := p.Limits, upgradeHint(p, true)
+	l := p.Limits
+	hint := func(limit func(api.PlanLimits) int64) string { return upgradeHint(p, limit, true) }
 	if code == api.CodeTooLarge {
 		if size <= l.FileBytes {
 			return plain
 		}
-		return refused + "it is larger than " + Size(l.FileBytes) + ", the most a file of this account may have" + hint
+		return refused + "it is larger than " + Size(l.FileBytes) + ", the most a file of this account may have" + hint(fileOf)
 	}
 	counted := max(size+filecrypt.Overhead, minBlobCount)
 	month := Size(l.MonthBytes) + " of uploads per calendar month (UTC)"
 	stored := Size(l.StoredBytes) + " of files waiting on the relay at once"
 	switch {
 	case p.Use.MonthBytes+counted > l.MonthBytes:
-		return refused + "it would take the account over its limit of " + month + hint
+		return refused + "it would take the account over its limit of " + month + hint(monthOf)
 	case p.Use.StoredBytes+counted > l.StoredBytes:
-		return refused + "it would take the account over its limit of " + stored + ", which frees up as they are received" + hint
+		return refused + "it would take the account over its limit of " + stored + ", which frees up as they are received" + hint(storedOf)
 	}
-	return refused + "it would have taken the account over its limit of " + month + " or of " + stored + hint
+	return refused + "it would have taken the account over its limit of " + month + " or of " + stored + hint(monthOf)
 }
 
 // Size writes n bytes in the largest binary unit that fits, with at most one
