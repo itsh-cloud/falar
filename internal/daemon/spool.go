@@ -453,7 +453,7 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 	code := relay.ErrorCode(err)
 	switch {
 	case uploadRefusals[code]:
-		return d.failFileSend(ctx, f, "the relay refused a file: "+api.Error{Code: code}.Text())
+		return d.failFileSend(ctx, f, d.uploadRefusal(ctx, code, f.Files[next].Size))
 	case errors.Is(err, errSpoolGone):
 		return d.failFileSend(ctx, f, "a file of this message is no longer in the spool")
 	}

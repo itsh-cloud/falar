@@ -446,3 +446,18 @@ func (c *Client) Account(ctx context.Context) (api.Account, error) {
 func (c *Client) Withdraw(ctx context.Context, w api.Withdraw) (api.Withdrawn, error) {
 	return call[api.Withdrawn](ctx, c, http.MethodPost, daemon.PathWithdraw, w)
 }
+
+// Plan reads the account's plan on the admin socket.
+func (c *Client) Plan(ctx context.Context) (api.Plan, error) {
+	return call[api.Plan](ctx, c, http.MethodGet, daemon.PathPlan, nil)
+}
+
+// PlanCheckout opens a payment page for an offer on the admin socket.
+func (c *Client) PlanCheckout(ctx context.Context, r api.PlanCheckout) (api.PlanPage, error) {
+	return call[api.PlanPage](ctx, c, http.MethodPost, daemon.PathPlanCheckout, r)
+}
+
+// PlanPortal opens the account's customer page on the admin socket.
+func (c *Client) PlanPortal(ctx context.Context) (api.PlanPage, error) {
+	return call[api.PlanPage](ctx, c, http.MethodPost, daemon.PathPlanPortal, struct{}{})
+}

@@ -469,7 +469,7 @@ func TestSessionProcsListsEveryMCP(t *testing.T) {
 // Each only reads what is no secret of an operation, except the shutdown,
 // which a login needs before it moves the state aside.
 var openAdminRoutes = []string{
-	"GET /account", "GET /devices", "GET /links/sessions", "GET /pairings", "POST /devices/activity",
+	"GET /account", "GET /devices", "GET /links/sessions", "GET /pairings", "GET /plan", "POST /devices/activity",
 	"POST /devices/rotations", "POST /links", "POST /shutdown", "POST /terminal/check",
 }
 

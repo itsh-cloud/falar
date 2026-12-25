@@ -100,6 +100,11 @@ type fakeRelay struct {
 	withdrawn    *api.Withdrawn // replaces the answer to a withdrawal
 	withdrawDrop bool           // a withdrawal is received, then its connection dropped
 	final        bool           // no login can cancel the account's next withdrawal
+
+	plan      *api.Plan          // the account's plan; without one the relay has no plan routes
+	planCode  string             // an error code every checkout and portal request answers
+	pageURL   string             // answers them otherwise
+	checkouts []api.PlanCheckout // checkouts received, in order
 }
 
 type uploadedKey struct {
@@ -139,6 +144,7 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 	mux.HandleFunc("DELETE "+api.PathBlobs+"/{id}", f.auth(f.blobs.del))
 	mux.HandleFunc("GET "+api.PathAccount, f.auth(f.getAccount))
 	mux.HandleFunc("POST "+api.PathWithdraw, f.auth(f.postWithdraw))
+	f.planRoutes(mux)
 	f.linkRoutes(mux)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)

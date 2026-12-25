@@ -57,10 +57,9 @@ var (
 	errJoinerKeyReserved = userErr(http.StatusConflict, "the new device's encryption key is already in the device list; run falar login on the new device again")
 	errJoinerIDReserved  = userErr(http.StatusConflict, "the new device's ID is already in the device list; run falar login on the new device again. "+
 		"It continues under a new ID and revokes the old one once it has joined")
-	errMachineLimit = userErr(http.StatusForbidden, "the account is at its machine limit; revoke a device first")
-	errNoReveal     = userErr(http.StatusGatewayTimeout, "the new device did not answer in time")
-	errNotApproved  = userErr(http.StatusNotFound, "%s; the pairing was aborted, and the new device has to run falar login again", textNotApproved)
-	errApproving    = userErr(http.StatusConflict, "an approval of this device is already under way; finish it there, or run falar login again on the new device")
+	errNoReveal    = userErr(http.StatusGatewayTimeout, "the new device did not answer in time")
+	errNotApproved = userErr(http.StatusNotFound, "%s; the pairing was aborted, and the new device has to run falar login again", textNotApproved)
+	errApproving   = userErr(http.StatusConflict, "an approval of this device is already under way; finish it there, or run falar login again on the new device")
 )
 
 // errAddLanded ends the build of an add link whose earlier upload in the
@@ -282,12 +281,13 @@ func (d *daemon) approve(ctx context.Context, id string) (Approving, error) {
 		return Approving{}, err
 	}
 	defer release()
-	return d.approveClaimed(ctx, id)
+	return d.approveClaimed(ctx, id, false)
 }
 
 // approveClaimed offers to the joiner of pairing id, waits for its reveal
-// and returns the SAS to show. The caller holds the claim on id.
-func (d *daemon) approveClaimed(ctx context.Context, id string) (Approving, error) {
+// and returns the SAS to show. The caller holds the claim on id; agent says
+// whether an agent reads the error.
+func (d *daemon) approveClaimed(ctx context.Context, id string, agent bool) (Approving, error) {
 	if !api.ValidID(id) {
 		return Approving{}, userErr(http.StatusBadRequest, "invalid pairing ID")
 	}
@@ -332,7 +332,7 @@ func (d *daemon) approveClaimed(ctx context.Context, id string) (Approving, erro
 			if aerr := d.relay.Abort(context.WithoutCancel(ctx), id); aerr != nil {
 				d.log.Warn("cannot abort a pairing", "pairing", id, "err", aerr)
 			}
-			return Approving{}, errMachineLimit
+			return Approving{}, d.machineLimit(ctx, agent)
 		}
 		return Approving{}, err
 	}
