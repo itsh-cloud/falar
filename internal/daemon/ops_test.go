@@ -428,6 +428,7 @@ func TestSweepOps(t *testing.T) {
 	if ok, err := n.d.store.AdvanceOp(pairing, 0, 1, pairing, "j"); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
+	tn.relay.setPairing(pairing, api.PairingOffered, nil)
 	n.d.sweepOps(bg)
 	if _, ok := storedOp(t, n, op.ID); !ok {
 		t.Fatal("an operation was swept before it expired")

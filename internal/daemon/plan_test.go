@@ -164,16 +164,21 @@ func TestMachineLimitText(t *testing.T) {
 	pro.Plan, pro.Limits.Machines, pro.Offers = api.PlanPro, 10, nil
 	unsold := freeRelayPlan()
 	unsold.Offers = nil
-	const free = "the account is at its limit of 2 machines; revoke a device first"
+	const (
+		free  = "the account is at its limit of 2 machines: revoke a device"
+		paid  = "the account is at its limit of 10 machines: revoke a device"
+		none  = "the account is at its machine limit: revoke a device"
+		again = ", then approve the new machine again while it waits"
+	)
 	for name, c := range map[string]struct {
 		plan        *api.Plan
 		user, agent string
 	}{
-		"free":   {freeRelayPlan(), free + "; falar plan upgrade raises the limit", free + "; your user can raise the limit with falar plan upgrade in a terminal"},
-		"unsold": {unsold, free, free},
-		"pro": {pro, "the account is at its limit of 10 machines; revoke a device first",
-			"the account is at its limit of 10 machines; revoke a device first"},
-		"no plans": {nil, "the account is at its machine limit; revoke a device first", "the account is at its machine limit; revoke a device first"},
+		"free": {freeRelayPlan(), free + ", or raise the limit with falar plan upgrade",
+			free + ", or ask your user to raise the limit with falar plan upgrade in a terminal"},
+		"unsold":   {unsold, free, free},
+		"pro":      {pro, paid, paid},
+		"no plans": {nil, none, none},
 	} {
 		tn := newNet(t, "alpha")
 		n := tn.nodes[0]
@@ -182,9 +187,9 @@ func TestMachineLimitText(t *testing.T) {
 		tn.relay.offerHook = func() *sendAnswer { return &sendAnswer{code: api.CodeLimitReached} }
 		tn.relay.mu.Unlock()
 		for _, agent := range []bool{false, true} {
-			want := c.user
+			want := c.user + again
 			if agent {
-				want = c.agent
+				want = c.agent + again
 			}
 			_, _, id := joinerFor(t, tn, "delta")
 			_, err := n.d.approveClaimed(bg, id, agent)

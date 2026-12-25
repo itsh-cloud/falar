@@ -110,11 +110,15 @@ func (d *daemon) limitPlan(ctx context.Context) (api.Plan, bool) {
 	return p, err == nil
 }
 
+// raisable reports whether the relay sells the account a plan with higher
+// limits than p.
+func raisable(p api.Plan) bool { return p.Plan == api.PlanFree && len(p.Offers) > 0 }
+
 // upgradeHint ends the text of a refusal at a limit of p that a paid plan
 // raises. It is empty when the relay sells the account none.
 func upgradeHint(p api.Plan, agent bool) string {
 	switch {
-	case p.Plan != api.PlanFree || len(p.Offers) == 0:
+	case !raisable(p):
 		return ""
 	case agent:
 		return "; your user can raise the limit with falar plan upgrade in a terminal"
@@ -131,12 +135,18 @@ func (e machineLimitError) Unwrap() error { return e.error }
 // machineLimit is the refusal at the machine limit, for an agent or for the
 // user.
 func (d *daemon) machineLimit(ctx context.Context, agent bool) error {
-	text := "the account is at its machine limit; revoke a device first"
+	limit, way := "machine limit", "revoke a device"
 	if p, ok := d.limitPlan(ctx); ok && p.Limits.Machines > 0 {
-		text = fmt.Sprintf("the account is at its limit of %s; revoke a device first%s",
-			plural(p.Limits.Machines, "machine", "machines"), upgradeHint(p, agent))
+		limit = "limit of " + plural(p.Limits.Machines, "machine", "machines")
+		switch {
+		case !raisable(p):
+		case agent:
+			way += ", or ask your user to raise the limit with falar plan upgrade in a terminal"
+		default:
+			way += ", or raise the limit with falar plan upgrade"
+		}
 	}
-	return machineLimitError{userErr(http.StatusForbidden, "%s", text)}
+	return machineLimitError{userErr(http.StatusForbidden, "the account is at its %s: %s, then approve the new machine again while it waits", limit, way)}
 }
 
 // minBlobCount is what an upload counts at least toward the quotas.

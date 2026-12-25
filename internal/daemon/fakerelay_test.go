@@ -778,7 +778,7 @@ func (f *fakeRelay) getPairing(w http.ResponseWriter, r *http.Request, _ devicek
 	writeJSON(w, st)
 }
 
-func (f *fakeRelay) pairingStep(w http.ResponseWriter, r *http.Request, _ devicekey.ID) {
+func (f *fakeRelay) pairingStep(w http.ResponseWriter, r *http.Request, self devicekey.ID) {
 	f.mu.Lock()
 	p, ok := f.pairings[r.PathValue("id")]
 	f.mu.Unlock()
@@ -828,6 +828,14 @@ func (f *fakeRelay) pairingStep(w http.ResponseWriter, r *http.Request, _ device
 		f.mu.Unlock()
 		next = api.PairingGranted
 	case api.StepAbort:
+		// Only the joiner and the approver whose offer stands may.
+		f.mu.Lock()
+		stranger := p.state.State == api.PairingCommitted && self != p.summary.JoinerDevice
+		f.mu.Unlock()
+		if stranger {
+			writeRelayError(w, api.CodeForbidden, 0)
+			return
+		}
 		next = api.PairingAborted
 	default:
 		writeRelayError(w, api.CodeNotFound, 0)

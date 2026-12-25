@@ -501,20 +501,32 @@ func TestEarlierAddAfterAddLink(t *testing.T) {
 	}
 }
 
-func TestApproveAbortsAtMachineLimit(t *testing.T) {
+// TestApproveAgainAfterMachineLimit: a refusal at the machine limit leaves
+// the new device waiting, and it joins once there is room.
+func TestApproveAgainAfterMachineLimit(t *testing.T) {
 	tn := newNet(t, "alpha", "beta")
 	a := tn.nodes[0]
-	_, _, id := joinerFor(t, tn, "delta")
+	j, jn, id := joinerFor(t, tn, "delta")
 	tn.relay.mu.Lock()
 	tn.relay.offerHook = func() *sendAnswer { return &sendAnswer{code: api.CodeLimitReached} }
 	tn.relay.mu.Unlock()
 	_, err := a.d.approve(bg, id)
 	var ue *userError
-	if !errors.As(err, &ue) || ue.text != "the account is at its machine limit; revoke a device first" {
+	if !errors.As(err, &ue) || ue.text != "the account is at its machine limit: revoke a device, then approve the new machine again while it waits" {
 		t.Fatalf("approve: %v", err)
 	}
-	if st := tn.relay.pairing(id); st.State != api.PairingAborted {
-		t.Fatalf("pairing %s, want aborted", st.State)
+	if st := tn.relay.pairing(id); st.State != api.PairingCommitted {
+		t.Fatalf("pairing %s, want it still waiting", st.State)
+	}
+	tn.relay.mu.Lock()
+	tn.relay.offerHook = nil
+	tn.relay.mu.Unlock()
+	approved(t, tn, a, jn, id)
+	if _, err := a.yes(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.d.chain.State().Device(j.id); !ok {
+		t.Fatal("the joiner was not added")
 	}
 }
 

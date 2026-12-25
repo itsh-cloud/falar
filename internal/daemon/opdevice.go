@@ -132,8 +132,11 @@ func (d *daemon) startApproval(ctx context.Context, o store.Op, agent bool) (OpR
 		d.abortStarted(ctx, o.Pairing)
 	}
 	var limit machineLimitError
-	if errors.Is(err, errNoReveal) || errors.As(err, &limit) {
+	switch {
+	case errors.Is(err, errNoReveal):
 		err = userErr(http.StatusConflict, "%s; the pairing was aborted, and the new device has to run falar login again", err)
+	case errors.As(err, &limit):
+		err = userErr(http.StatusConflict, "%s", err)
 	}
 	if err != nil {
 		return OpResult{}, errors.Join(ended(err), d.store.DeleteOp(o.ID))
