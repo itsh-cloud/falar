@@ -35,8 +35,9 @@ const (
 	withdrawFinalEffect = "  This deletion cannot be stopped by logging in again: a login to this account\n" +
 		"  already stopped a deletion less than 30 days ago (see the section on termination\n  in the terms).\n" +
 		"  After the deletion you can sign up again; the new account starts empty.\n"
-	withdrawCosts = "  You pay nothing and owe nothing.\n" +
-		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
+	withdrawFree     = "  You pay nothing and owe nothing.\n"
+	withdrawFreePaid = "  The withdrawal itself costs nothing.\n"
+	withdrawCosts    = "  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
 		"  your contract with immediate effect in the same way.\n"
 )
 
@@ -66,7 +67,7 @@ func (c *CLI) withdraw(ctx context.Context) error {
 	if err != nil {
 		return withdrawalUnsent(term, err)
 	}
-	req, ok, err := askWithdrawal(ctx, term, acct, creds)
+	req, ok, err := askWithdrawal(ctx, term, acct, creds, c.withdrawalPlan(ctx, a))
 	if err != nil {
 		return err
 	}
@@ -104,8 +105,9 @@ func withdrawalUnsent(term terminal, err error) error {
 
 // askWithdrawal shows the withdrawal of acct, asks for what it needs and
 // for its confirmation, and reports whether the user confirmed it. An
-// entry that is not valid ends it with errShown.
-func askWithdrawal(ctx context.Context, term terminal, acct api.Account, creds paths.Credentials) (api.Withdraw, bool, error) {
+// entry that is not valid ends it with errShown. plan is withdrawalPlan's
+// text.
+func askWithdrawal(ctx context.Context, term terminal, acct api.Account, creds paths.Credentials, plan string) (api.Withdraw, bool, error) {
 	st := termStyles(term)
 	contract := "falar account " + escape(acct.ID) + " at " + escape(daemon.RelayHost(creds.Relay))
 	term.Printf("%s\n\nYou are about to withdraw from your contract for falar.\n  Contract:  %s\n",
@@ -139,7 +141,7 @@ func askWithdrawal(ctx context.Context, term terminal, acct api.Account, creds p
 		name = "not given"
 	}
 	term.Printf("\nYour withdrawal statement:\n  %s\n  Name:      %s\n  Contract:  %s\n  Receipt:   by email to %s\n\n%s\n",
-		withdrawStatement, name, contract, escape(receipt), withdrawEffectsFor(acct.WithdrawalFinal))
+		withdrawStatement, name, contract, escape(receipt), withdrawEffectsFor(acct.WithdrawalFinal, plan))
 	ok, err := confirmOn(ctx, term, "Confirm withdrawal")
 	if err == nil && !ok {
 		term.Printf("%s\n", st.warn(withdrawUnchanged))
@@ -185,12 +187,23 @@ func (c *CLI) reportWithdrawal(ctx context.Context, term terminal, w api.Withdra
 }
 
 // withdrawEffectsFor is the confirmation step's effects text, for an
-// account whose withdrawal a login cannot cancel when final.
-func withdrawEffectsFor(final bool) string {
+// account whose withdrawal a login cannot cancel when final, with plan as
+// withdrawalPlan says it.
+func withdrawEffectsFor(final bool, plan string) string {
+	text := withdrawEffects
 	if final {
-		return withdrawEffects + withdrawFinalEffect + withdrawCosts
+		text += withdrawFinalEffect
+	} else {
+		text += withdrawCancelable
 	}
-	return withdrawEffects + withdrawCancelable + withdrawCosts
+	if plan == "" {
+		return text + withdrawFree + withdrawCosts
+	}
+	text += plan
+	if !final {
+		text += withdrawPlanGone
+	}
+	return text + withdrawFreePaid + withdrawCosts
 }
 
 // noAnswerReason is why a withdrawal that left this command got no answer.

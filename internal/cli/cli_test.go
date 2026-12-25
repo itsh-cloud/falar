@@ -96,6 +96,16 @@ type fakeAdmin struct {
 	withdrawErr  error
 	onWithdraw   func() // runs as each withdrawal arrives
 
+	// planReads answers Plan in turn, its last entry again and again; without
+	// one the relay has no plans. checkouts records the checkouts, which
+	// checkoutErrs refuse in turn, and pageURL answers them and the portal.
+	planReads    []planRead
+	plans        int // reads of the plan
+	checkouts    []api.PlanCheckout
+	checkoutErrs []error
+	portals      int
+	pageURL      string
+
 	// terminalErr answers TerminalCheck, which terminalChecks counts.
 	terminalErr    error
 	terminalChecks int
@@ -257,7 +267,13 @@ type harness struct {
 	build    build
 	runHere  func(ctx context.Context, name string, args ...string) error
 	output   outputFunc
-	spin     bool // standard output shows spinners, as on a styled terminal
+	// started records the programs StartDetached started, which browseErr
+	// fails; redials counts the connections to the admin socket.
+	started   [][]string
+	browseErr error
+	redials   int
+	adminErr  func(dial int) error
+	spin      bool // standard output shows spinners, as on a styled terminal
 	// now and loc are the CLI's clock and time zone.
 	now time.Time
 	loc *time.Location
@@ -411,8 +427,16 @@ func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Wri
 		Hostname:    func() (string, error) { return "host", nil },
 		StartDaemon: func() error { h.starts++; return h.startErr },
 		SpawnDaemon: func() error { h.spawns++; return nil },
-		Admin:       func() (adminAPI, error) { return h.admin, nil },
-		Daemon:      func() (daemonAPI, error) { return h.daemon, nil },
+		Admin: func() (adminAPI, error) {
+			h.redials++
+			if h.adminErr != nil {
+				if err := h.adminErr(h.redials); err != nil {
+					return nil, err
+				}
+			}
+			return h.admin, nil
+		},
+		Daemon: func() (daemonAPI, error) { return h.daemon, nil },
 		Terminal: func() (terminal, error) {
 			if h.noTerm {
 				return nil, errNoTerminal
@@ -444,6 +468,10 @@ func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Wri
 		Now:      func() time.Time { return h.now },
 		Location: h.loc,
 		Releases: h.releases, Build: h.build, RunHere: h.runHere,
+		StartDetached: func(name string, args ...string) error {
+			h.started = append(h.started, append([]string{name}, args...))
+			return h.browseErr
+		},
 	}
 	if h.hook != nil {
 		c.HookDaemon = h.hook.dial

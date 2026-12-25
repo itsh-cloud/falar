@@ -74,7 +74,7 @@ func TestStyledOutputEscapesHostileText(t *testing.T) {
 	term := &fakeTerm{}
 	term.answer("y", "n")
 	cfg := api.Config{TermsBy: "Example Operator", BetaLimits: hostile, TermsVersion: "beta-1", TermsURL: "https://falar.dev/terms/beta-1" + hostile}
-	if _, err := (&CLI{}).askTerms(context.Background(), styledTerm{terminal: term, st: styles{on: true}}, cfg); err != nil {
+	if _, err := (&CLI{}).askTerms(context.Background(), styledTerm{terminal: term, st: styles{on: true}}, cfg, limitsDeclined); err != nil {
 		t.Fatal(err)
 	}
 	checkNoRawControls(t, "terms", term.output())

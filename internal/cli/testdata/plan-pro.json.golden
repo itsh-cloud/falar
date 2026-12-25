@@ -1,0 +1,20 @@
+{
+  "plan": "pro",
+  "state": "active",
+  "interval": "month",
+  "renews_at": "2027-01-24T09:00:00Z",
+  "ends_at": null,
+  "managed": true,
+  "limits": {
+    "machines": 10,
+    "file_bytes": 26214400,
+    "month_bytes": 26843545600,
+    "stored_bytes": 1073741824
+  },
+  "use": {
+    "machines": 3,
+    "month_bytes": 2147483648,
+    "stored_bytes": 0
+  },
+  "offers": []
+}

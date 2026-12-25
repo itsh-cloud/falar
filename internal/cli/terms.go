@@ -56,6 +56,11 @@ func checkTermsConfig(cfg api.Config) error {
 	return nil
 }
 
+// termsAgreed confirms the terms the user accepted.
+func termsAgreed(cfg api.Config) string {
+	return fmt.Sprintf("You agreed to the terms, version %s: %s", escape(cfg.TermsVersion), escape(cfg.TermsURL))
+}
+
 func plainHTTPS(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && !strings.ContainsAny(s, "?#")
@@ -67,11 +72,11 @@ func validTermsBy(s string) bool {
 
 // askTerms asks on t whether the user accepts the limits of cfg and,
 // after a yes, whether they agree to its terms. The limits question is a
-// separate step with its own answer; a no to it is answered on t and ends
-// the login with errShown. Only y answers yes; the answer t prints the terms.
-// Input typed before each question is dropped, so nothing typed ahead
-// answers it.
-func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, error) {
+// separate step with its own answer; a no to it is answered on t with
+// declined and ends the command with errShown. Only y answers yes; the
+// answer t prints the terms. Input typed before each question is dropped,
+// so nothing typed ahead answers it.
+func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config, declined string) (bool, error) {
 	st := termStyles(t)
 	for _, line := range strings.Split(strings.TrimSuffix(cfg.BetaLimits, "\n"), "\n") {
 		t.Printf("%s\n", escape(strings.TrimSuffix(line, "\r")))
@@ -81,7 +86,7 @@ func (c *CLI) askTerms(ctx context.Context, t terminal, cfg api.Config) (bool, e
 		return false, err
 	}
 	if !accepted {
-		t.Printf("%s\n", st.warn(limitsDeclined))
+		t.Printf("%s\n", st.warn(declined))
 		return false, errShown
 	}
 	t.Printf("To continue you need to agree to the terms, version %s:\n  %s\n"+

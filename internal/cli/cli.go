@@ -60,6 +60,9 @@ type adminAPI interface {
 	LinkRevoke(context.Context, string) (daemon.LinkInfo, error)
 	Account(context.Context) (api.Account, error)
 	Withdraw(context.Context, api.Withdraw) (api.Withdrawn, error)
+	Plan(context.Context) (api.Plan, error)
+	PlanCheckout(context.Context, api.PlanCheckout) (api.PlanPage, error)
+	PlanPortal(context.Context) (api.PlanPage, error)
 	TerminalCheck(context.Context) error
 	EndSession(context.Context, string) (daemon.LocalSession, error)
 	Ops(context.Context) ([]daemon.OpView, error)
@@ -112,6 +115,8 @@ type CLI struct {
 	RunHere  func(ctx context.Context, name string, args ...string) error
 	Releases *release.Source
 	Build    build
+	// StartDetached starts a program that outlives the command.
+	StartDetached func(name string, args ...string) error
 	// Now and Location are the clock and time zone of human output;
 	// nil means the system's.
 	Now      func() time.Time
@@ -194,6 +199,7 @@ func Main() int {
 		RunHere:       runHere,
 		Releases:      release.GitHub(),
 		Build:         built,
+		StartDetached: startDetached,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

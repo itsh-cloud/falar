@@ -1,0 +1,7 @@
+Plan:  Business
+
+LIMIT                             USED  ALLOWED
+Machines                             3       10
+Size of a file                           25 MiB
+File uploads this month (UTC)    2 GiB   25 GiB
+Files waiting on the relay     0 bytes    1 GiB

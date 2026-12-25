@@ -193,6 +193,20 @@ func init() {
 		{path: "status", group: groupAccount, summary: "Show the connection, alarms, warnings and local sessions",
 			usage: []string{"status [--json]"}, flags: []flagSpec{jsonFlag},
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.status(ctx, p.has("--json")) }},
+		{path: "plan", group: groupAccount, summary: "Show the account's plan, its limits and how much is used",
+			usage: []string{"plan [--json]"}, flags: []flagSpec{jsonFlag},
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.plan(ctx, p.has("--json")) }},
+		{path: "plan upgrade", name: "plan upgrade [--yearly]", group: groupAccount, summary: "Buy the Pro plan",
+			details: "Open the payment page of the Pro plan, in the browser where there is one, and wait until the\n" +
+				"payment is through. The plan applies on all machines, also when this command has ended before.\n" +
+				"It needs a terminal of your own.",
+			flags: []flagSpec{{"--yearly", "", "Pay once a year instead of monthly"}},
+			run:   func(c *CLI, ctx context.Context, p parsed) error { return c.planUpgrade(ctx, p.has("--yearly")) }},
+		{path: "plan manage", group: groupAccount, summary: "Change how a paid plan is paid, see invoices or cancel it",
+			details: "Open the customer page of a paid plan, in the browser where there is one: change the payment\n" +
+				"method, see invoices, switch between monthly and yearly, or cancel. It needs a terminal of\n" +
+				"your own.",
+			run: func(c *CLI, ctx context.Context, _ parsed) error { return c.planManage(ctx) }},
 		{path: "withdraw", group: groupAccount, summary: "Withdraw from contract here",
 			run: func(c *CLI, ctx context.Context, _ parsed) error { return c.withdraw(ctx) }},
 		{path: "upgrade", name: "upgrade [--check]", group: groupAccount, summary: "Install the latest version of falar",

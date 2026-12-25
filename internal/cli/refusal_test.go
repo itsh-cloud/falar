@@ -28,6 +28,8 @@ func terminalCommands(t *testing.T) map[string]*harness {
 		"withdraw":                             withdrawing,
 		"devices approve " + waitingA.String(): devicesHarness(t),
 		"devices revoke desk":                  devicesHarness(t),
+		"plan upgrade":                         planHarness(t, freePlan()),
+		"plan manage":                          planHarness(t, proPlan()),
 	}
 }
 
@@ -36,7 +38,7 @@ func untouched(t *testing.T, cmd string, h *harness) {
 	t.Helper()
 	a := h.admin
 	if len(a.linkReqs)+len(a.withdrawals)+len(a.approved)+len(a.confirmed)+len(a.revoked)+len(a.ended)+a.accountReads+
-		a.opReads+len(a.confirms)+len(a.declines)+len(a.asking) != 0 {
+		a.opReads+a.plans+len(a.checkouts)+a.portals+len(a.confirms)+len(a.declines)+len(a.asking) != 0 {
 		t.Errorf("%s: requests reached the daemon: %+v", cmd, a)
 	}
 	if h.term.lines+h.term.secrets != 0 || h.term.output() != "" {
