@@ -280,7 +280,7 @@ func (d *daemon) checkLiveness(now time.Time, c store.Clocks, held time.Duration
 		if p.HasPending && c.Reachable-p.PendingSince >= silentAfter {
 			d.raise(warnSilentPeer, e.ID.String(), strconv.FormatUint(p.PendingSeq, 10), fmt.Sprintf(
 				"device %s has sent nothing that shows its own change at chain position %d for a day of this device's connected time: "+
-					"it may be offline, or a relay may be dropping its traffic, which can hide this device's key being used toward it. %s",
+					"it may be offline or paused, or a relay may be dropping its traffic, which can hide this device's key being used toward it. %s",
 				e.ID, p.PendingSeq, d.activityCheck(e.ID)))
 		}
 		d.checkOwed(e.ID, p, c)

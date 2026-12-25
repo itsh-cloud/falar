@@ -184,7 +184,7 @@ var warningTexts = map[string]string{
 	"rejoin_kept": "Files from before this device was paired again were kept. " +
 		"Ask the user to run falar status in a terminal, which shows where they are, and to decide whether to delete them.",
 	"silent_peer": "%s changed the device list, but nothing it sent for a day of this device's connected time shows that change: " +
-		"it may be offline, or the relay may be dropping its messages. " + askStatus,
+		"it may be offline or paused, or the relay may be dropping its messages. " + askStatus,
 	"held_link":             "A change to the device list is dated in the future and is held back until then. Ask the user to check the clocks of their devices.",
 	"refused_link_accepted": "The relay refused a change this device made to the device list and then accepted it. The change took effect.",
 }

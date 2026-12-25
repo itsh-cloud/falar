@@ -531,7 +531,7 @@ func (d *daemon) linkLabel(id string) string {
 // enough and, for files, the peer's scope must still take them. It reports
 // whether f moved.
 func (d *daemon) sealLinkFileSend(ctx context.Context, f store.FileSend) bool {
-	if len(f.Files) > 0 && d.now().Sub(f.CreatedAt) >= fileBlobLife {
+	if len(f.Files) > 0 && d.now().Sub(d.waitingSince(f.CreatedAt)) >= fileBlobLife {
 		return d.failFileSend(ctx, f, "the files expired on the relay before the message could be sent")
 	}
 	if d.chain.Stops().Any() {
