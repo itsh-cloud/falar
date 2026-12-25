@@ -232,7 +232,8 @@ func TestAccountRoutesNotSetUp(t *testing.T) {
 		method, path string
 		in           any
 	}{{http.MethodGet, PathAccount, nil}, {http.MethodPost, PathWithdraw, api.Withdraw{}}, {http.MethodGet, PathPlan, nil},
-		{http.MethodPost, PathPlanCheckout, api.PlanCheckout{}}, {http.MethodPost, PathPlanPortal, struct{}{}}} {
+		{http.MethodPost, PathPlanCheckout, api.PlanCheckout{}}, {http.MethodPost, PathPlanPortal, struct{}{}},
+		{http.MethodPost, PathPlanMachines, api.PlanMachines{}}} {
 		if code, msg := call(t, path, r.method, r.path, r.in, nil); code != http.StatusServiceUnavailable || msg != StateNotSetUp {
 			t.Errorf("%s: %d %q", r.path, code, msg)
 		}

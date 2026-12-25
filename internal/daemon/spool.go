@@ -391,9 +391,9 @@ type fileRetry struct {
 }
 
 // flushFileSends moves the oldest waiting send of each pair of sessions
-// forward until none moves. In a stop nothing moves.
+// forward until none moves. In a stop or a pause nothing moves.
 func (d *daemon) flushFileSends(ctx context.Context, retry map[string]fileRetry) {
-	for ctx.Err() == nil && !d.chain.Stops().Any() {
+	for ctx.Err() == nil && d.blocked() == nil {
 		heads, err := d.store.FileSendHeads()
 		if err != nil {
 			d.logThrottled("cannot read the queued file sends", err)
@@ -401,7 +401,7 @@ func (d *daemon) flushFileSends(ctx context.Context, retry map[string]fileRetry)
 		}
 		moved := false
 		for _, f := range heads {
-			if ctx.Err() != nil || d.chain.Stops().Any() {
+			if ctx.Err() != nil || d.blocked() != nil {
 				return
 			}
 			if d.stepFileSend(ctx, f, retry) {
@@ -422,6 +422,11 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 	if f.Link != "" && d.linkGone(f.Link) {
 		return d.failFileSend(ctx, f, textLinkEndedSend)
 	}
+	now := d.now()
+	// Only a pause makes a send wait this long.
+	if now.Sub(f.CreatedAt) >= envelope.Freshness {
+		return d.failFileSend(ctx, f, "the message waited more than 7 days because this machine was paused")
+	}
 	next := slices.IndexFunc(f.Files, func(o store.OutFile) bool { return o.BlobID == "" })
 	if next < 0 {
 		if f.Link != "" {
@@ -429,8 +434,7 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 		}
 		return d.sealFileSend(ctx, f)
 	}
-	now := d.now()
-	if now.Sub(f.CreatedAt) >= fileDeadline {
+	if now.Sub(d.waitingSince(f.CreatedAt)) >= fileDeadline {
 		return d.failFileSend(ctx, f, "the files could not be uploaded within 2 hours")
 	}
 	if r, ok := retry[f.ID]; ok && now.Before(r.next) {
@@ -444,7 +448,7 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 		}
 		return true
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || refusedPaused(err) {
 		return false
 	}
 	if f.Link != "" && d.linkGone(f.Link) {
@@ -501,7 +505,7 @@ func (d *daemon) uploadFile(ctx context.Context, link string, o store.OutFile) (
 // a text-only one; a stop or a key that changed meanwhile leaves f for the
 // next pass. It reports whether f moved.
 func (d *daemon) sealFileSend(ctx context.Context, f store.FileSend) bool {
-	if len(f.Files) > 0 && d.now().Sub(f.CreatedAt) >= fileBlobLife {
+	if len(f.Files) > 0 && d.now().Sub(d.waitingSince(f.CreatedAt)) >= fileBlobLife {
 		return d.failFileSend(ctx, f, "the files expired on the relay before the message could be sent")
 	}
 	entry, ok := d.chain.State().Device(f.ToDevice)

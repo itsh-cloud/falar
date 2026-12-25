@@ -101,6 +101,10 @@ type fakeRelay struct {
 	withdrawDrop bool           // a withdrawal is received, then its connection dropped
 	final        bool           // no login can cancel the account's next withdrawal
 
+	paused  map[devicekey.ID]bool // devices the account's plan leaves out
+	refused map[string]int        // requests a paused device was refused, by method and path
+	choices []api.PlanMachines    // choices of machines received, in order
+
 	plan      *api.Plan          // the account's plan; without one the relay has no plan routes
 	planCode  string             // an error code every checkout and portal request answers
 	pageURL   string             // answers them otherwise
@@ -124,6 +128,7 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 		queues: map[devicekey.ID][]api.Event{}, heads: map[devicekey.ID]uint64{}, sentIDs: map[string]bool{},
 		events: map[devicekey.ID][]api.Event{}, acked: map[devicekey.ID]uint64{}, pairings: map[string]*fakePairing{},
 		keys: map[devicekey.EncHash]uploadedKey{}, controls: map[devicekey.ID]int{}, blobs: newFakeBlobs(), xl: newFakeLinks(),
+		paused: map[devicekey.ID]bool{}, refused: map[string]int{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+api.PathChain, f.auth(f.getChain))
@@ -229,7 +234,9 @@ func (f *fakeRelay) auth(h func(http.ResponseWriter, *http.Request, devicekey.ID
 			writeRelayError(w, api.CodeUnauthorized, 0)
 			return
 		}
-		h(w, r, dev)
+		if !f.refusesPaused(w, r, dev) {
+			h(w, r, dev)
+		}
 	}
 }
 
@@ -655,7 +662,11 @@ func (f *fakeRelay) sse(w http.ResponseWriter, r *http.Request, dev devicekey.ID
 		pos = len(f.events[dev])
 		head := f.heads[dev]
 		delay := f.readyDelay
+		paused := f.paused[dev]
 		f.mu.Unlock()
+		if paused {
+			return
+		}
 		if !ready {
 			for _, e := range out {
 				if !write(e) {
@@ -692,7 +703,7 @@ func (f *fakeRelay) poll(w http.ResponseWriter, r *http.Request, dev devicekey.I
 	deadline := time.After(time.Second)
 	for {
 		f.mu.Lock()
-		head, ch := f.heads[dev], f.changed
+		head, ch, paused := f.heads[dev], f.changed, f.paused[dev]
 		var out []api.Event
 		for _, e := range f.queues[dev] {
 			if e.Seq > after {
@@ -701,6 +712,9 @@ func (f *fakeRelay) poll(w http.ResponseWriter, r *http.Request, dev devicekey.I
 		}
 		f.mu.Unlock()
 		switch {
+		case paused:
+			writeJSON(w, api.Poll{Events: []api.Event{}})
+			return
 		case after > head:
 			writeJSON(w, api.Poll{Events: []api.Event{{Type: api.EventReady, Seq: head}}})
 			return

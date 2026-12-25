@@ -65,8 +65,8 @@ func (d *daemon) waitingPairings(ctx context.Context) ([]api.PairingSummary, err
 // only one without arg. It checks what approve will check. The caller
 // shows none of its errors.
 func (d *daemon) pickPairing(ctx context.Context, arg string) (api.PairingSummary, error) {
-	if d.chain.Stops().Any() {
-		return api.PairingSummary{}, errStopped
+	if err := d.blocked(); err != nil {
+		return api.PairingSummary{}, err
 	}
 	if me, ok := d.chain.State().Device(d.self); !ok || me.Restricted {
 		return api.PairingSummary{}, errNoApproval
@@ -158,7 +158,7 @@ func (d *daemon) finishApproval(ctx context.Context, o store.Op, r OpConfirm) (O
 		return OpResult{}, cmp.Or(err, errNoOp)
 	}
 	done, err := d.confirm(ctx, o.Pairing, PairingConfirm{SAS: r.SAS})
-	if errors.Is(err, errStopped) {
+	if errors.Is(err, errStopped) || errors.Is(err, errPaused) {
 		d.abortStarted(ctx, o.Pairing) // confirm leaves the pairing open here
 	}
 	var ae *relay.APIError

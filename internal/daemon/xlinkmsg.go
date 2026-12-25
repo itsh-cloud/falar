@@ -115,6 +115,9 @@ func (d *daemon) sendLink(ctx context.Context, r SendReq, from store.Session) (S
 		}
 		d.setStatus(id, store.SignedRefused)
 		d.release(dup)
+		if refusedPaused(perr) {
+			return SendRes{}, errPaused
+		}
 		return SendRes{}, userErr(http.StatusConflict, "%s", linkRefusal(l, perr))
 	}
 	d.log.Info("link send queued after a failed post", "id", id, "err", perr)
@@ -211,9 +214,9 @@ func linkRefusal(l store.Link, err error) string {
 }
 
 // flushLinkOutbox posts each link lane's oldest due envelope until none is
-// due.
+// due. A paused device posts nothing.
 func (d *daemon) flushLinkOutbox(ctx context.Context) {
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && !d.paused() {
 		due, err := d.store.DueLinkOut(d.now())
 		if err != nil {
 			d.log.Error("cannot read the link outbox", "err", err)
@@ -255,8 +258,8 @@ func (d *daemon) postLinkOut(ctx context.Context, o store.LinkOutgoing) bool {
 		}
 		return true
 	}
-	if ctx.Err() != nil {
-		return false
+	if ctx.Err() != nil || refusedPaused(err) {
+		return false // the envelope waits out a pause as it is
 	}
 	code := relay.ErrorCode(err)
 	var ae *relay.APIError
@@ -287,7 +290,7 @@ func (d *daemon) postLinkOut(ctx context.Context, o store.LinkOutgoing) bool {
 // flushLinkAcks seals the queued acknowledgements of each active link, up
 // to envelope.MaxAcks, into one control envelope to the peer's current
 // key, whatever its age. A link whose control lane still holds an unsent
-// envelope gets none; nothing is sealed in a stop.
+// envelope gets none; nothing is sealed in a stop or a pause.
 func (d *daemon) flushLinkAcks(ctx context.Context) {
 	targets, err := d.store.LinkAckTargets()
 	if err != nil {
@@ -296,7 +299,7 @@ func (d *daemon) flushLinkAcks(ctx context.Context) {
 	}
 	sealed := false
 	for _, id := range targets {
-		if ctx.Err() != nil || d.chain.Stops().Any() {
+		if ctx.Err() != nil || d.blocked() != nil {
 			break
 		}
 		if pending, err := d.store.LinkControlPending(id); err != nil || pending {

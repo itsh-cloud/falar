@@ -370,8 +370,8 @@ func (d *daemon) cleanLinkKeys() {
 // reaches the relay; a refusal deletes both, and an answer that never came
 // ends the link.
 func (d *daemon) inviteLink(ctx context.Context, r LinkInviteReq) (LinkInvite, error) {
-	if d.chain.Stops().Any() {
-		return LinkInvite{}, errStopped
+	if err := d.blocked(); err != nil {
+		return LinkInvite{}, err
 	}
 	d.linkMu.Lock()
 	defer d.linkMu.Unlock()
@@ -447,8 +447,8 @@ func (d *daemon) linkInvite(ref string) (LinkInvite, error) {
 // once and stored, with its key, before the post, and a redemption of the
 // same invite still waiting for the relay is resent instead.
 func (d *daemon) redeemLink(ctx context.Context, r LinkRedeemReq) (LinkInfo, error) {
-	if d.chain.Stops().Any() {
-		return LinkInfo{}, errStopped
+	if err := d.blocked(); err != nil {
+		return LinkInfo{}, err
 	}
 	inv, err := xlink.ParseInvite(r.Invite)
 	if err != nil {
@@ -580,8 +580,8 @@ func acceptable(l store.Link) error {
 // acceptance is stored before the post and resent until the relay takes it;
 // only then is the link active.
 func (d *daemon) acceptLink(ctx context.Context, ref string, r LinkAcceptReq) (LinkInfo, error) {
-	if d.chain.Stops().Any() {
-		return LinkInfo{}, errStopped
+	if err := d.blocked(); err != nil {
+		return LinkInfo{}, err
 	}
 	d.linkMu.Lock()
 	defer d.linkMu.Unlock()
@@ -659,8 +659,8 @@ func scopable(l store.Link, files bool) error {
 // scopeLink changes this side's inbound scope. Wake alone stays local; a
 // change of files is announced, stored before the post.
 func (d *daemon) scopeLink(ctx context.Context, ref string, r LinkScope) (LinkInfo, error) {
-	if d.chain.Stops().Any() {
-		return LinkInfo{}, errStopped
+	if err := d.blocked(); err != nil {
+		return LinkInfo{}, err
 	}
 	d.linkMu.Lock()
 	defer d.linkMu.Unlock()
@@ -799,8 +799,10 @@ func (d *daemon) resendLocked(ctx context.Context, l store.Link) error {
 	if err != nil {
 		return err
 	}
-	if req.Step != api.LinkStepEnd && d.chain.Stops().Any() {
-		return errStopped
+	if req.Step != api.LinkStepEnd {
+		if err := d.blocked(); err != nil {
+			return err
+		}
 	}
 	switch req.Step {
 	case api.LinkStepRedeem:
@@ -962,7 +964,7 @@ func (d *daemon) syncLinks(ctx context.Context) error {
 		if l.Pending != nil {
 			if err := d.resendLocked(ctx, l); err != nil {
 				unsettled[l.ID] = true
-				if ctx.Err() == nil {
+				if ctx.Err() == nil && !errors.Is(err, errPaused) {
 					d.log.Warn("cannot resend a link request", "link", l.ID, "err", cutForLog(err.Error()))
 				}
 			}
@@ -1013,7 +1015,7 @@ func (d *daemon) syncLinkLocked(ctx context.Context, id string) error {
 	unsettled := false
 	if l.Pending != nil {
 		err := d.resendLocked(ctx, l)
-		if err != nil && relay.ErrorCode(err) == "" {
+		if err != nil && relay.ErrorCode(err) == "" && !errors.Is(err, errPaused) {
 			return err
 		}
 		unsettled = err != nil
@@ -1393,11 +1395,11 @@ func (d *daemon) linkKeyAge(l store.Link) time.Duration {
 }
 
 // rotateLinks replaces the key of each active link linkRotateEvery after
-// its key_since, outside a stop and while no request of the link waits:
+// its key_since, outside a stop or a pause and while no request of the link waits:
 // the new key is saved, then the announcement naming it is stored with
 // its key record, and only then posted. The caller holds rotateMu.
 func (d *daemon) rotateLinks(ctx context.Context) {
-	if d.chain.Stops().Any() {
+	if d.blocked() != nil {
 		return
 	}
 	d.linkMu.Lock()

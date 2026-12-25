@@ -46,6 +46,22 @@ func (f *fakeRelay) planRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST "+api.PathPlanCheckout, f.auth(page))
 	mux.HandleFunc("POST "+api.PathPlanPortal, f.auth(page))
+	mux.HandleFunc("POST "+api.PathPlanMachines, f.auth(func(w http.ResponseWriter, r *http.Request, _ devicekey.ID) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		var in api.PlanMachines
+		switch {
+		case f.plan == nil:
+			http.NotFound(w, r)
+		case f.planCode != "":
+			writeRelayError(w, f.planCode, 0)
+		case api.Decode(r.Body, api.MaxSmallBody, &in) != nil || in.Keep == nil:
+			writeRelayError(w, api.CodeBadRequest, 0)
+		default:
+			f.choices = append(f.choices, in)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
 }
 
 func (f *fakeRelay) setPlan(p *api.Plan, code, page string) {

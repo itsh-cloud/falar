@@ -403,8 +403,8 @@ func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
 func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time) (OpParams, error) {
 	switch kind {
 	case OpLinkInvite, OpLinkRedeem, OpLinkAccept, OpLinkScope:
-		if d.chain.Stops().Any() {
-			return OpParams{}, errStopped
+		if err := d.blocked(); err != nil {
+			return OpParams{}, err
 		}
 	}
 	switch kind {

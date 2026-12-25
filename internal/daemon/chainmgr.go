@@ -811,7 +811,7 @@ func (m *ChainMgr) settle(ctx context.Context, seq uint64, l chain.Link, ans api
 	} else if err != nil {
 		switch relay.ErrorCode(err) {
 		case api.CodeChainConflict:
-		case api.CodeBadRequest, api.CodeForbidden, api.CodeLimitReached:
+		case api.CodeBadRequest, api.CodeForbidden, api.CodeLimitReached, api.CodeDevicePaused:
 			if err := m.store.SetOwnLinkStatus(l.Hash(), store.OwnRefused); err != nil {
 				return err
 			}

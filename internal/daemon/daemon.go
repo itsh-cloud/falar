@@ -78,6 +78,7 @@ type config struct {
 	rotateEvery   time.Duration
 	ackEvery      time.Duration // acknowledgement flush interval
 	detectEvery   time.Duration // uptime tick, and the most one tick adds
+	pauseRetry    time.Duration // between the stream tries of a paused device
 	announceDelay time.Duration // from an own link's acceptance to its announcement
 
 	// tokenRefused reads the refused-token mark; nil: the store's.
@@ -138,6 +139,8 @@ type daemon struct {
 	tokenChecked bool // the mark was checked against this daemon's token
 
 	announceWake chan struct{} // asks for an announcement
+	pauseCheck   chan struct{} // asks a paused device's stream loop for a try
+	pauseMu      sync.Mutex    // one change of the pause at a time
 	files        fileState
 
 	keyMu sync.Mutex
@@ -157,7 +160,9 @@ type daemon struct {
 	state        string
 	stream       *relay.Stream
 	cancelStream context.CancelFunc
-	skipping     bool // a message was left unconsumed; the rest wait for a replay
+	pausedSince  time.Time // zero while this device is not paused
+	resumedAt    time.Time // the end of the last pause
+	skipping     bool      // a message was left unconsumed; the rest wait for a replay
 	arrived      chan struct{}
 	peerCache    []Peer
 	peersAt      time.Time
@@ -242,6 +247,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	if cfg.announceDelay == 0 {
 		cfg.announceDelay = announceDelay
 	}
+	if cfg.pauseRetry == 0 {
+		cfg.pauseRetry = pauseRetry
+	}
 	if cfg.keySaver == nil || cfg.linkKeySaver == nil {
 		return nil, errors.New("daemon: no key store")
 	}
@@ -266,13 +274,18 @@ func newDaemon(cfg config) (*daemon, error) {
 		cfg: cfg, store: cfg.store, relay: cfg.relay, chain: cm, signer: signer, keys: cfg.keys, linkKeys: cfg.linkKeys, linkSyncs: newDirtySet(),
 		account: cfg.creds.Account, self: signer.ID(), log: cfg.log, now: cfg.now,
 		revoked: make(chan struct{}), wake: make(chan struct{}, 1), chainWake: make(chan struct{}, 1), announceWake: make(chan struct{}, 1),
-		state: StateRunning, arrived: make(chan struct{}),
+		pauseCheck: make(chan struct{}, 1),
+		state:      StateRunning, arrived: make(chan struct{}),
 		recent: map[[sha256.Size]byte]time.Time{}, senderSyncs: map[devicekey.ID]time.Time{},
 		approvals: map[string]*approval{}, approving: map[string]bool{}, warnLogged: map[string]time.Time{}, raised: map[string]raisedWarning{},
 		keyRetry: map[devicekey.ID]time.Time{}, files: newFileState(),
 		pushes: newDirtySet(), wakes: newDirtySet(), mcpPIDs: map[string]map[int]int64{}, turns: map[string]*turn{},
 		wakeWaiters: map[string][]chan WakeAnswer{},
 	}
+	if err := d.loadPause(); err != nil {
+		return nil, err
+	}
+	cfg.relay.OnPaused(d.beginPause)
 	cm.beforeResend = d.reuploadKey
 	cm.onAccepted = d.requestAnnounce
 	if err := d.hashPendingFingerprints(); err != nil {
@@ -575,6 +588,9 @@ func userErr(status int, format string, args ...any) error {
 // APIs, followed only by the documented text of the relay's error code:
 // transport, decode and TLS errors can carry relay-chosen text.
 func (d *daemon) relayFailure(status int, what string, err error) error {
+	if refusedPaused(err) || errors.Is(err, errPaused) {
+		return errPaused
+	}
 	d.log.Warn(what, "err", cutForLog(err.Error()))
 	if code := relay.ErrorCode(err); code != "" {
 		return userErr(status, "%s: %s", what, api.Error{Code: code}.Text())
@@ -610,6 +626,9 @@ func (d *daemon) status() Status {
 	st := d.chain.State()
 	d.mu.Lock()
 	state, s := d.state, d.stream
+	if state == StateRunning && !d.pausedSince.IsZero() {
+		state = StatePaused
+	}
 	d.mu.Unlock()
 	out := Status{State: state, Account: d.account, DeviceID: d.self, DeviceName: d.deviceName(),
 		ChainSeq: st.Seq(), Stops: d.chain.Stops(), Warnings: []Warning{}, Version: Version, Sessions: []LocalSessionInfo{}}

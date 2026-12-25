@@ -164,10 +164,11 @@ func (d *daemon) fetchLoop(ctx context.Context) {
 	}
 }
 
-// fetchFiles fetches each due file once. Nothing is fetched in a stop or
+// fetchFiles fetches each due file once. Nothing is fetched in a stop, in a
+// pause or
 // while free disk space is below minFreeSpace.
 func (d *daemon) fetchFiles(ctx context.Context) {
-	if d.chain.Stops().Any() || !d.diskRoom() {
+	if d.blocked() != nil || !d.diskRoom() {
 		return
 	}
 	due, err := d.store.PendingFiles(d.now())
@@ -176,7 +177,7 @@ func (d *daemon) fetchFiles(ctx context.Context) {
 		return
 	}
 	for _, p := range due {
-		if ctx.Err() != nil || d.chain.Stops().Any() || !d.diskRoom() {
+		if ctx.Err() != nil || d.blocked() != nil || !d.diskRoom() {
 			return
 		}
 		d.fetchFile(ctx, p)
@@ -226,7 +227,7 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 			return
 		}
 	}
-	if now.Sub(p.ReceivedAt) >= fileDeadline {
+	if now.Sub(d.waitingSince(p.ReceivedAt)) >= fileDeadline {
 		d.failFile(ctx, p, "the file could not be downloaded within 2 hours", true)
 		return
 	}
@@ -239,7 +240,7 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 	}
 	switch {
 	case err == nil:
-	case ctx.Err() != nil:
+	case ctx.Err() != nil, refusedPaused(err):
 		return
 	case errors.Is(err, relay.ErrBlobTooLarge):
 		d.fileMismatch(ctx, p)

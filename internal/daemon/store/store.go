@@ -753,14 +753,19 @@ func (s *Store) UserEndedSessions() ([]Session, error) { return s.sessions("user
 // ListSessions returns the live sessions ordered by ID.
 func (s *Store) ListSessions() ([]Session, error) { return s.sessions("ended_at IS NULL") }
 
-func (s *Store) sessions(where string) ([]Session, error) {
+// SessionsSince returns the sessions that are live or ended at or after at.
+func (s *Store) SessionsSince(at time.Time) ([]Session, error) {
+	return s.sessions("ended_at IS NULL OR ended_at >= ?", unix(at))
+}
+
+func (s *Store) sessions(where string, args ...any) ([]Session, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (Session, error) {
 		se, err := scanSession(rows)
 		if err != nil {
 			return Session{}, fmt.Errorf("store: %w", err)
 		}
 		return se, nil
-	}, "SELECT "+sessionCols+" FROM sessions WHERE "+where+" ORDER BY id")
+	}, "SELECT "+sessionCols+" FROM sessions WHERE "+where+" ORDER BY id", args...)
 }
 
 // EndSession marks the session with id as ended at at.
@@ -1883,6 +1888,10 @@ func (s *Store) outFiles(id string) ([]OutFile, error) {
 func (s *Store) SetFileBlob(id string, idx int, blobID string) error {
 	return s.exec("UPDATE out_files SET blob_id = ? WHERE id = ? AND idx = ?", blobID, id, idx)
 }
+
+// ClearFileBlobs forgets the uploads of the sends still waiting in
+// file_sends, so their files are uploaded again.
+func (s *Store) ClearFileBlobs() error { return s.exec("UPDATE out_files SET blob_id = NULL") }
 
 // TakeFileSend removes the send id and its files, keys included, once it
 // is sealed or moved to held text.
