@@ -8,7 +8,41 @@ on:
 permissions: {}
 
 jobs:
+  # Main skips the tests when its content equals that of a merged pull request
+  # whose tests passed. This compares trees, because a rebase merge changes the
+  # commit IDs. If the comparison fails, the tests run. Runs of forks do not
+  # count: a fork controls the cache its tests run with.
+  tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      same: ${{ steps.same.outputs.same }}
+    steps:
+      - id: same
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=repos/$GITHUB_REPOSITORY
+          tree=$(gh api "$repo/commits/$GITHUB_SHA" --jq .commit.tree.sha)
+          for head in $(gh api "$repo/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at) | .head.sha'); do
+            [[ $(gh api "$repo/commits/$head" --jq .commit.tree.sha) == "$tree" ]] || continue
+            runs=$(gh api "$repo/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success" \
+              --jq '[.workflow_runs[] | select(.head_repository.full_name == .repository.full_name)] | length')
+            if ((runs > 0)); then
+              echo "same content as $head, which passed"
+              echo same=true >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+
   check:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -27,6 +61,8 @@ jobs:
       - run: shellcheck install/install.sh
 
   macos:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: macos-26
     permissions:
       contents: read
