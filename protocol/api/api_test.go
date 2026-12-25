@@ -288,8 +288,8 @@ func TestErrorTextIgnoresMessage(t *testing.T) {
 		t.Errorf("%d codes, want 17", len(Codes))
 	}
 	for code, text := range map[string]string{
-		CodeNotInvited:    "falar is in a closed beta. Ask for an invite at https://falar.dev.",
-		CodeTermsRequired: "The beta terms need to be accepted first.",
+		CodeNotInvited:    "falar takes new accounts by invitation only at the moment. Ask for an invite at https://falar.dev.",
+		CodeTermsRequired: "The relay's current terms need to be accepted first.",
 		CodeEmailRequired: "GitHub reports no verified primary email address for this account. Verify one at GitHub, or log in with an email code.",
 	} {
 		if !slices.Contains(Codes, code) {

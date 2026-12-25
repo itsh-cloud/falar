@@ -112,7 +112,7 @@ func LinkBlobPath(link, blob string) string { return LinkStepPath(link, LinkStep
 // must accept; TermsURL is its permanent page, with a plain-text twin at
 // TermsURL + ".txt", and TermsBy names the operator offering them.
 // BetaLimits, sent with every TermsVersion, is the text of the separate
-// question on the beta limits that a login asks before the terms.
+// question on the service's limits that a login asks before the terms.
 type Config struct {
 	GitHubClientID string `json:"github_client_id"`
 	EmailLogin     bool   `json:"email_login"`

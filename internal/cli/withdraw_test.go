@@ -67,12 +67,12 @@ const (
 		"  can postpone this, to 14 days after receipt at most. The receipt names both\n" +
 		"  times and the reasons.\n" +
 		"  Until the deletion you can stop it by logging in again with \"falar login\".\n" +
-		"  That is a new contract: you accept the beta limits and agree to the terms again.\n" +
+		"  That is a new contract: you accept the limits and agree to the terms again.\n" +
 		"  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
 		"  your contract with immediate effect in the same way.\n\n"
 	withdrawHead = "Withdraw from contract (Vertrag widerrufen)\n\n" +
-		"You are about to withdraw from your contract for the falar beta.\n" +
+		"You are about to withdraw from your contract for falar.\n" +
 		"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n"
 	withdrawNoChange = "Nothing was sent. Your contract and your account are unchanged.\n"
 )
@@ -88,16 +88,16 @@ func TestWithdrawFinal(t *testing.T) {
 	}
 	effects := strings.Replace(withdrawEffectsText,
 		"  Until the deletion you can stop it by logging in again with \"falar login\".\n"+
-			"  That is a new contract: you accept the beta limits and agree to the terms again.\n",
+			"  That is a new contract: you accept the limits and agree to the terms again.\n",
 		"  This deletion cannot be stopped by logging in again: a login to this account\n"+
-			"  already stopped a deletion less than 30 days ago (§ 7(2) of the terms).\n"+
+			"  already stopped a deletion less than 30 days ago (see the section on termination\n  in the terms).\n"+
 			"  After the deletion you can sign up again; the new account starts empty.\n", 1)
 	want := effects +
 		"Confirm withdrawal [y/N] " +
 		"Withdrawal received at 2026-12-20T08:30:00Z (UTC). The receipt goes to ada@example.org.\n" +
 		"falar has stopped working on all your devices.\n" +
 		"Your account and its data will be deleted after 2026-12-23T08:30:00Z (UTC), never earlier.\n" +
-		"This deletion cannot be stopped by logging in again (§ 7(2) of the terms). Until it runs, the relay accepts no login to this account.\n" +
+		"This deletion cannot be stopped by logging in again (see the section on termination in the terms). Until it runs, the relay accepts no login to this account.\n" +
 		"The relay can postpone the deletion, to 14 days after receipt at most; the receipt names the reasons.\n" +
 		"After the deletion you can sign up again with \"falar login\"; the new account starts without this one's data.\n" +
 		"After that time you can remove falar from this machine: \"falar setup --remove\", then delete the data directory:\n" +
@@ -119,7 +119,7 @@ func TestWithdraw(t *testing.T) {
 			"  Receipt:   by email to ada@example.org\n\n" +
 			"Your name, as it should appear on the receipt (optional): \n" +
 			"Your withdrawal statement:\n" +
-			"  I withdraw from my contract for the falar beta.\n" +
+			"  I withdraw from my contract for falar.\n" +
 			"  Name:      Ada Lovelace\n" +
 			"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n" +
 			"  Receipt:   by email to ada@example.org\n\n" +
@@ -129,7 +129,7 @@ func TestWithdraw(t *testing.T) {
 			"falar has stopped working on all your devices.\n" +
 			"Your account and its data will be deleted after 2026-12-23T08:30:00Z (UTC), never earlier.\n" +
 			"To stop the deletion, log in again before then: falar login\n" +
-			"  (a new contract: you accept the beta limits and agree to the terms again)\n" +
+			"  (a new contract: you accept the limits and agree to the terms again)\n" +
 			"The relay can postpone the deletion, to 14 days after receipt at most; the receipt names the reasons.\n" +
 			"Until then, keep falar's data directory if you might log in again; it holds this device's keys:\n" +
 			"  " + h.dirs.Data + "\n" +
@@ -152,7 +152,7 @@ func TestWithdraw(t *testing.T) {
 			"Email address for the receipt: \n" +
 			"Your name, as it should appear on the receipt (optional): \n" +
 			"Your withdrawal statement:\n" +
-			"  I withdraw from my contract for the falar beta.\n" +
+			"  I withdraw from my contract for falar.\n" +
 			"  Name:      not given\n" +
 			"  Contract:  falar account " + withdrawAccount + " at relay.falar.dev\n" +
 			"  Receipt:   by email to me@example.org\n\n" +

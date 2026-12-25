@@ -21,7 +21,7 @@ import (
 const (
 	withdrawNotLoggedIn = `This device is not logged in. If you have already withdrawn, your withdrawal stands: the receipt mail names the deletion time. Otherwise run "falar withdraw" on a logged-in device, or withdraw by email to hello@falar.dev.`
 	withdrawUnchanged   = "Nothing was sent. Your contract and your account are unchanged."
-	withdrawStatement   = "I withdraw from my contract for the falar beta."
+	withdrawStatement   = "I withdraw from my contract for falar."
 	withdrawEffects     = "When you confirm:\n" +
 		"  The relay records your statement and mails you a receipt with its date and time.\n" +
 		"  Your contract ends when the relay receives your statement, and falar stops\n" +
@@ -31,9 +31,9 @@ const (
 		"  can postpone this, to 14 days after receipt at most. The receipt names both\n" +
 		"  times and the reasons.\n"
 	withdrawCancelable = "  Until the deletion you can stop it by logging in again with \"falar login\".\n" +
-		"  That is a new contract: you accept the beta limits and agree to the terms again.\n"
+		"  That is a new contract: you accept the limits and agree to the terms again.\n"
 	withdrawFinalEffect = "  This deletion cannot be stopped by logging in again: a login to this account\n" +
-		"  already stopped a deletion less than 30 days ago (§ 7(2) of the terms).\n" +
+		"  already stopped a deletion less than 30 days ago (see the section on termination\n  in the terms).\n" +
 		"  After the deletion you can sign up again; the new account starts empty.\n"
 	withdrawCosts = "  You pay nothing and owe nothing.\n" +
 		"  If the 14-day withdrawal period is over, or you are not a consumer, this ends\n" +
@@ -108,7 +108,7 @@ func withdrawalUnsent(term terminal, err error) error {
 func askWithdrawal(ctx context.Context, term terminal, acct api.Account, creds paths.Credentials) (api.Withdraw, bool, error) {
 	st := termStyles(term)
 	contract := "falar account " + escape(acct.ID) + " at " + escape(daemon.RelayHost(creds.Relay))
-	term.Printf("%s\n\nYou are about to withdraw from your contract for the falar beta.\n  Contract:  %s\n",
+	term.Printf("%s\n\nYou are about to withdraw from your contract for falar.\n  Contract:  %s\n",
 		st.head("Withdraw from contract (Vertrag widerrufen)"), contract)
 	req := api.Withdraw{}
 	var err error
@@ -165,7 +165,7 @@ func (c *CLI) reportWithdrawal(ctx context.Context, term terminal, w api.Withdra
 	if w.Final {
 		term.Printf("falar has stopped working on all your devices.\n"+
 			"Your account and its data will be deleted after %s (UTC), never earlier.\n"+
-			"This deletion cannot be stopped by logging in again (§ 7(2) of the terms). Until it runs, the relay accepts no login to this account.\n"+
+			"This deletion cannot be stopped by logging in again (see the section on termination in the terms). Until it runs, the relay accepts no login to this account.\n"+
 			"The relay can postpone the deletion, to 14 days after receipt at most; the receipt names the reasons.\n"+
 			"After the deletion you can sign up again with \"falar login\"; the new account starts without this one's data.\n"+
 			"After that time you can remove falar from this machine: \"falar setup --remove\", then delete the data directory:\n"+
@@ -175,7 +175,7 @@ func (c *CLI) reportWithdrawal(ctx context.Context, term terminal, w api.Withdra
 	term.Printf("falar has stopped working on all your devices.\n"+
 		"Your account and its data will be deleted after %s (UTC), never earlier.\n"+
 		"To stop the deletion, log in again before then: falar login\n"+
-		"  (a new contract: you accept the beta limits and agree to the terms again)\n"+
+		"  (a new contract: you accept the limits and agree to the terms again)\n"+
 		"The relay can postpone the deletion, to 14 days after receipt at most; the receipt names the reasons.\n"+
 		"Until then, keep falar's data directory if you might log in again; it holds this device's keys:\n"+
 		"  %s\n"+

@@ -554,9 +554,9 @@ func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, askFirst 
 	if err != nil {
 		return api.LoginResult{}, err
 	}
-	l.c.printf("%s\n", l.c.outStyles().ok(fmt.Sprintf("You agreed to the beta terms, version %s: %s", escape(cfg.TermsVersion), escape(cfg.TermsURL))))
+	l.c.printf("%s\n", l.c.outStyles().ok(fmt.Sprintf("You agreed to the terms, version %s: %s", escape(cfg.TermsVersion), escape(cfg.TermsURL))))
 	l.deletionCancelled(res)
-	l.c.printf("You can withdraw from this contract within 14 days: run \"falar withdraw\". Details: § 11 of the terms.\n")
+	l.c.printf("You can withdraw from this contract within 14 days: run \"falar withdraw\". Details: the section on the right of withdrawal in the terms.\n")
 	return res, nil
 }
 
@@ -569,7 +569,7 @@ func (l *loginRun) deletionCancelled(res api.LoginResult) {
 	}
 	l.c.printf("%s\n%s\n", l.c.outStyles().ok("The deletion that was scheduled after your withdrawal is cancelled. Your account and its data stay. "+
 		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract. "+
-		"If you withdraw again within the next 30 days, a login can no longer stop the deletion (§ 7(2) of the terms)."),
+		"If you withdraw again within the next 30 days, a login can no longer stop the deletion (see the section on termination in the terms)."),
 		`Run "falar login" on each of your other machines as well.`)
 }
 
@@ -659,7 +659,7 @@ func (l *loginRun) emailLogin(ctx context.Context, rc *relay.Client, cfg api.Con
 		return api.LoginResult{}, err
 	}
 	if cfg.ClosedBeta {
-		l.c.printf("If this address is invited, a code is on its way. falar is in a closed beta: https://falar.dev\n")
+		l.c.printf("If this address is invited, a code is on its way. falar takes new accounts by invitation only at the moment: https://falar.dev\n")
 	} else {
 		l.c.printf("A login code was sent to %s.\n", escape(l.email))
 	}
