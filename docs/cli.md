@@ -70,7 +70,7 @@ When an account has more machines than its plan allows, as after Pro has ended, 
 - `falar devices keep MACHINE...` chooses the machines that keep working, also in advance and from a paused machine. It shows what works and what is paused with your choice, and asks before it saves it. Machines you do not name fill the free places, those that joined first before the others. `falar devices keep --reset` removes the choice. The choice can be changed 5 times in 24 hours.
 - `falar devices revoke DEVICE` removes a machine, and `falar plan upgrade` raises the limit.
 
-A paused machine says so in `falar status` and to its agents, and refuses a new message at once. It works again by itself within about a minute after the pause has ended, and then sends the messages that already waited when it began, unless they are more than 7 days old. You can still end a link, revoke a device, buy a plan or withdraw from it.
+A paused machine says so in `falar status` and to its agents, and refuses a new message at once. It works again by itself within about a minute after the pause has ended, and then sends the messages that already waited when it began, unless they are more than 7 days old. You can still end a link, revoke a device, buy a plan or withdraw from your contract.
 
 A relay without plans answers `this relay has no plans`.
 
