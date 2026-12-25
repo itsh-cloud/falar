@@ -32,7 +32,7 @@
     {
       "plan": "pro",
       "interval": "year",
-      "amount": 7050,
+      "amount": 7000,
       "currency": "eur",
       "limits": {
         "machines": 10,

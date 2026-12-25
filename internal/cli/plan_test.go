@@ -68,7 +68,7 @@ func freePlan() api.Plan {
 		Use:    api.PlanUse{Machines: 2, MonthBytes: 120<<20 + 1<<19, StoredBytes: 3 << 20},
 		Offers: []api.PlanOffer{
 			{Plan: api.PlanPro, Interval: api.IntervalMonth, Amount: 700, Currency: "eur", Limits: proLimits},
-			{Plan: api.PlanPro, Interval: api.IntervalYear, Amount: 7050, Currency: "eur", Limits: proLimits},
+			{Plan: api.PlanPro, Interval: api.IntervalYear, Amount: 7000, Currency: "eur", Limits: proLimits},
 		}}
 }
 
@@ -167,7 +167,7 @@ func TestPlanUpgrade(t *testing.T) {
 	}
 	h = planHarness(t, freePlan(), proPlan())
 	if code, _ := h.run(nil, "plan", "upgrade", "--yearly"); code != 0 || h.admin.checkouts[0].Interval != api.IntervalYear ||
-		!strings.HasPrefix(h.term.output(), "falar Pro for 70.50 EUR a year, VAT included") {
+		!strings.HasPrefix(h.term.output(), "falar Pro for 70 EUR a year, VAT included") {
 		t.Errorf("yearly: exit %d, %+v:\n%s", code, h.admin.checkouts, h.term.output())
 	}
 }
@@ -391,5 +391,13 @@ func TestWithdrawPaidPlan(t *testing.T) {
 	h.term.answer("", "y")
 	if code, out := h.run(nil, "withdraw"); code != 0 || len(h.admin.withdrawals) != 1 {
 		t.Errorf("a plan that cannot be read stops the withdrawal: exit %d:\n%s", code, out)
+	}
+}
+
+func TestPriceCents(t *testing.T) {
+	for amount, want := range map[int64]string{700: "7 EUR a month", 7050: "70.50 EUR a month", 1005: "10.05 EUR a month"} {
+		if got := price(api.PlanOffer{Interval: api.IntervalMonth, Amount: amount, Currency: "eur"}); got != want {
+			t.Errorf("%d: %q", amount, got)
+		}
 	}
 }
