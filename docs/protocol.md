@@ -1213,7 +1213,7 @@ Whoever has the address of such a page can use it. A client takes only an `https
 
 A withdrawal (section 14.15) ends a paid plan with the account, and what was paid is refunded in full when the plan was bought 14 days ago or less. For a yearly plan that has renewed, the rest of the year is refunded. A login that cancels the deletion does not bring the plan back. The reference client says so before it asks for the confirmation, with the time the plan is paid until; when it cannot read the plan it says that too, and the withdrawal goes on.
 
-At a limit the relay answers `limit_reached` or `too_large` as before. The reference client then reads the plan and names the limit, and `falar plan upgrade` while the relay sells the account a higher one.
+At a limit the relay answers `limit_reached` or `too_large` as before. The reference client then reads the plan and names the limit, and `falar plan upgrade` while the relay sells the account a higher one. At the machine limit it leaves the pairing open, so that the device that waits can be approved again once there is room.
 
 ## 15. Local API and harness integration
 

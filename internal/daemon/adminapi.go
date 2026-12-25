@@ -329,9 +329,8 @@ func (d *daemon) approveClaimed(ctx context.Context, id string, agent bool) (App
 	}
 	if err := d.relay.Offer(ctx, id, offer); err != nil {
 		if relay.ErrorCode(err) == api.CodeLimitReached {
-			if aerr := d.relay.Abort(context.WithoutCancel(ctx), id); aerr != nil {
-				d.log.Warn("cannot abort a pairing", "pairing", id, "err", aerr)
-			}
+			// The pairing stays open: once there is room, the device that
+			// still waits can be approved again.
 			return Approving{}, d.machineLimit(ctx, agent)
 		}
 		return Approving{}, err

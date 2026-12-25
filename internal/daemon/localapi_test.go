@@ -359,6 +359,7 @@ func TestApproverCapsFailures(t *testing.T) {
 	a := tn.nodes[0]
 	for i := range maxFailedApprovals {
 		_, _, id := joinerFor(t, tn, fmt.Sprintf("j%d", i))
+		tn.relay.setPairing(id, api.PairingOffered, nil)
 		if err := a.d.abortPairing(bg, id); err != nil {
 			t.Fatal(err)
 		}

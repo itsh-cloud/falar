@@ -592,13 +592,13 @@ func TestDeviceApproveOwnMCPSteps(t *testing.T) {
 	}
 }
 
-// TestDeviceApproveStartAborts: an approval that ends in its first step says
-// that the pairing is over and what the new device has to do.
-func TestDeviceApproveStartAborts(t *testing.T) {
-	const over = "; the pairing was aborted, and the new device has to run falar login again"
+// TestDeviceApproveStartEnds: an approval that ends in its first step says
+// what became of the pairing and what to do. At the machine limit the new
+// device keeps waiting.
+func TestDeviceApproveStartEnds(t *testing.T) {
 	for text, limit := range map[string]bool{
-		"the new device did not answer in time":                      false,
-		"the account is at its machine limit; revoke a device first": true, // the relay has no plans
+		"the new device did not answer in time; the pairing was aborted, and the new device has to run falar login again": false,
+		"the account is at its machine limit: revoke a device, then approve the new machine again while it waits":         true, // the relay has no plans
 	} {
 		tn, n, _ := newOpNet(t, "alpha")
 		_, _, id := joinerFor(t, tn, "delta")
@@ -612,8 +612,12 @@ func TestDeviceApproveStartAborts(t *testing.T) {
 		ctx, cancel := context.WithTimeout(bg, 2*time.Second) // nobody reveals
 		_, err := n.d.confirmOp(ctx, strayPeer, op.ID, OpConfirm{Digest: digest, Step: 1})
 		cancel()
-		refusedWith(t, text, err, http.StatusConflict, text+over)
-		if st := tn.relay.pairing(id).State; st != api.PairingAborted {
+		refusedWith(t, text, err, http.StatusConflict, text)
+		want := api.PairingAborted
+		if limit {
+			want = api.PairingCommitted
+		}
+		if st := tn.relay.pairing(id).State; st != want {
 			t.Errorf("%s: pairing %s", text, st)
 		}
 	}
