@@ -1,0 +1,77 @@
+{
+  "devices": [
+    {
+      "id": "le5by7rccacqaaaaaaaaaaaaaa",
+      "kind": "device",
+      "name": "laptop",
+      "this_device": true,
+      "can_approve": true,
+      "added_at": "2026-12-05T20:47:32Z",
+      "added_seq": 0,
+      "key_since_at": "2026-12-19T23:26:50Z",
+      "rotations": 2,
+      "last_heard_at": null,
+      "last_heard_seq": null,
+      "last_ack_at": null,
+      "missing_revokes": [],
+      "paused": true
+    },
+    {
+      "id": "cjc36curgmeaaaaaaaaaaaaaaa",
+      "kind": "device",
+      "name": "desk",
+      "this_device": false,
+      "can_approve": true,
+      "added_at": "2026-12-06T12:58:47Z",
+      "added_seq": 2,
+      "key_since_at": "2026-12-13T13:02:36Z",
+      "rotations": 1,
+      "last_heard_at": "2026-12-13T13:02:39Z",
+      "last_heard_seq": 3,
+      "last_ack_at": "2026-12-12T23:20:06Z",
+      "missing_revokes": [],
+      "paused": false
+    },
+    {
+      "id": "o4yqyaaaaaaaaaaaaaaaaaaaaa",
+      "kind": "device",
+      "name": "old desk",
+      "this_device": false,
+      "can_approve": true,
+      "added_at": "2026-11-23T10:00:00Z",
+      "added_seq": 4,
+      "key_since_at": "2026-11-23T10:00:00Z",
+      "rotations": 0,
+      "last_heard_at": "2026-11-23T11:00:00Z",
+      "last_heard_seq": 7,
+      "last_ack_at": null,
+      "missing_revokes": [
+        9
+      ],
+      "paused": true
+    },
+    {
+      "id": "aibaaaaaaaaaaaaaaaaaaaaaaa",
+      "kind": "device",
+      "name": "phone",
+      "this_device": false,
+      "can_approve": false,
+      "added_at": "2026-12-20T19:40:00Z",
+      "added_seq": 8,
+      "key_since_at": "2026-12-20T19:40:00Z",
+      "rotations": 0,
+      "last_heard_at": null,
+      "last_heard_seq": null,
+      "last_ack_at": null,
+      "missing_revokes": [],
+      "paused": true
+    }
+  ],
+  "recovery_key": {
+    "id": "46oeialnaaaaaaaaaaaaaaaaaa",
+    "kind": "recovery",
+    "added_at": "2026-12-05T20:47:32Z",
+    "added_seq": 1
+  },
+  "waiting": []
+}

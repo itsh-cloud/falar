@@ -41,5 +41,9 @@
         "stored_bytes": 1073741824
       }
     }
-  ]
+  ],
+  "paused": [],
+  "pauses": [],
+  "keep": [],
+  "keep_max": null
 }

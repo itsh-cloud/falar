@@ -6,6 +6,6 @@ Size of a file                             10 MiB
 File uploads this month (UTC)  120.5 MiB    1 GiB
 Files waiting on the relay         3 MiB  100 MiB
 
-All machines stay connected. A new one can join once the account is below its limit.
+The account has more machines than its plan allows, so no new one can join.
 
 falar plan manage opens the customer page: payment method, invoices, monthly or yearly, cancel.

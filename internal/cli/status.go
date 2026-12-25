@@ -97,6 +97,8 @@ func stateText(state string) (text string, r role, key string) {
 	switch state {
 	case daemon.StateRunning:
 		return "running", roleOK, "running"
+	case daemon.StatePaused:
+		return "paused: the account has more machines than its plan allows; falar plan shows which ones are paused and what to do", roleWarn, "paused"
 	case daemon.StateNotSetUp:
 		return "not set up: run falar login", roleWarn, "not_set_up"
 	case daemon.StateTokenRevoked:

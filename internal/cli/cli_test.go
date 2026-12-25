@@ -64,6 +64,8 @@ type fakeAdmin struct {
 	codes     []string // the codes Confirm was given
 	aborted   []string
 	devices   []daemon.DeviceInfo
+	choices   [][]devicekey.ID // choices of machines received
+	choiceErr error
 	abortErr  error
 	revoked   []devicekey.ID
 	// pairingsErr fails the pairing list.

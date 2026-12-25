@@ -12,6 +12,7 @@ import (
 	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/paths"
 	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/devicekey"
 )
 
 // How falar plan upgrade waits for the payment. Tests replace the times.
@@ -35,7 +36,7 @@ const (
 	// a mail says so, so the mail is where the answer is.
 	planNotActive = "The plan is not active yet. Check your mail, or run falar plan later."
 
-	planMachinesOver = "All machines stay connected. A new one can join once the account is below its limit."
+	planMachinesOver = "The account has more machines than its plan allows, so no new one can join."
 
 	planUpgradeDeclined = `Nothing was bought. You can run "falar plan upgrade" again at any time.`
 )
@@ -51,6 +52,10 @@ type planJSON struct {
 	Limits   api.PlanLimits  `json:"limits"`
 	Use      api.PlanUse     `json:"use"`
 	Offers   []api.PlanOffer `json:"offers"`
+	Paused   []devicekey.ID  `json:"paused"`
+	Pauses   []devicekey.ID  `json:"pauses"`
+	Keep     []devicekey.ID  `json:"keep"`
+	KeepMax  *int            `json:"keep_max"`
 }
 
 // plan runs falar plan.
@@ -64,18 +69,31 @@ func (c *CLI) plan(ctx context.Context, asJSON bool) error {
 		return err
 	}
 	if asJSON {
-		return c.writeJSON(planJSON{Plan: p.Plan, State: p.State, Interval: orNull(p.Interval), RenewsAt: (*jsonTime)(p.RenewsAt),
-			EndsAt: (*jsonTime)(p.EndsAt), Managed: p.Managed, Limits: p.Limits, Use: p.Use, Offers: append([]api.PlanOffer{}, p.Offers...)})
+		ids := func(l []devicekey.ID) []devicekey.ID { return append([]devicekey.ID{}, l...) }
+		out := planJSON{Plan: p.Plan, State: p.State, Interval: orNull(p.Interval), RenewsAt: (*jsonTime)(p.RenewsAt),
+			EndsAt: (*jsonTime)(p.EndsAt), Managed: p.Managed, Limits: p.Limits, Use: p.Use, Offers: append([]api.PlanOffer{}, p.Offers...),
+			Paused: ids(p.Paused), Pauses: ids(p.Pauses), Keep: ids(p.Keep)}
+		if p.KeepMax > 0 {
+			out.KeepMax = &p.KeepMax
+		}
+		return c.writeJSON(out)
 	}
-	c.printf("%s", c.planText(p))
+	var devs []daemon.DeviceInfo
+	if len(p.Paused)+len(p.Pauses) > 0 {
+		if devs, err = a.Devices(ctx); err != nil {
+			return err
+		}
+	}
+	c.printf("%s", c.planText(p, devs))
 	return nil
 }
 
-// planText is the human output of falar plan.
-func (c *CLI) planText(p api.Plan) string {
+// planText is the human output of falar plan; devs names the paused machines.
+func (c *CLI) planText(p api.Plan, devs []daemon.DeviceInfo) string {
 	st := c.outStyles()
 	s := c.planBlock(p).render(st) + "\n" + limitsTable(p).render(st)
-	if p.Use.Machines > p.Limits.Machines {
+	s += pausedText(p, devs, st)
+	if p.Use.Machines > p.Limits.Machines && len(p.Paused) == 0 {
 		s += "\n" + st.warn(planMachinesOver) + "\n"
 	}
 	if month, ok := offer(p, api.IntervalMonth); ok {
