@@ -605,6 +605,33 @@ func TestPausedLinkSend(t *testing.T) {
 	eventually(t, "the message", func() bool { return p.nb.unread(p.sb.ID) == 1 })
 }
 
+// A relay that takes the stream and answers other requests with
+// device_paused does not set the pace: the second time the daemon waits, and
+// a short pause uploads nothing again.
+func TestPauseFlaps(t *testing.T) {
+	tn := newNet(t, "alpha", "beta") // with the real pauseRetry
+	a, b := tn.nodes[0], tn.nodes[1]
+	sa, sb := a.register("/w"), b.register("/w")
+	eventually(t, "the connection", func() bool { return a.d.status().Connected })
+	n := 0
+	tn.relay.blobs.setHooks(func() *sendAnswer { // takes the first file only
+		if n++; n > 1 {
+			return &sendAnswer{code: api.CodeDevicePaused}
+		}
+		return nil
+	}, nil)
+	dir := t.TempDir()
+	sendFiles(t, a, sa.ID, sb.ID, "two", writeFile(t, dir, "1.txt", []byte("one")), writeFile(t, dir, "2.txt", []byte("two")))
+	eventually(t, "the second pause", func() bool { return strings.Count(a.log.String(), StatePaused) >= 2 })
+	time.Sleep(time.Second)
+	if n := strings.Count(a.log.String(), StatePaused); n != 2 {
+		t.Errorf("%d pauses", n)
+	}
+	if n := tn.relay.blobs.startedCount(); n != 1 {
+		t.Errorf("%d uploads were taken, want the first file once", n)
+	}
+}
+
 // A restart in a pause starts paused, without a second line about it, and
 // ends the pause by itself.
 func TestPauseOverRestart(t *testing.T) {
