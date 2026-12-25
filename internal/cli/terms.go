@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
 )
 
@@ -38,6 +39,20 @@ const (
 	maxTermsText = 256 << 10
 	maxTermsBy   = 200
 )
+
+// relayConfig reads and checks the settings of the relay at relayURL, over a
+// client without a login, which it returns too.
+func (c *CLI) relayConfig(ctx context.Context, relayURL string) (*relay.Client, api.Config, error) {
+	anon, err := relay.New(relayURL, "", c.HTTP)
+	if err != nil {
+		return nil, api.Config{}, err
+	}
+	cfg, err := anon.Config(ctx)
+	if err != nil {
+		return nil, api.Config{}, err
+	}
+	return anon, cfg, checkTermsConfig(cfg)
+}
 
 // checkTermsConfig refuses terms and privacy settings that would put
 // something other than a plain https link or a short operator name on the

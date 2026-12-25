@@ -475,15 +475,8 @@ func (l *loginRun) logIn(ctx context.Context) error {
 // authenticate logs this device in and keeps the new credentials in memory
 // only. It reports whether the account has a chain.
 func (l *loginRun) authenticate(ctx context.Context) (bool, error) {
-	anon, err := relay.New(l.relayURL, "", l.c.HTTP)
+	anon, cfg, err := l.c.relayConfig(ctx, l.relayURL)
 	if err != nil {
-		return false, err
-	}
-	cfg, err := anon.Config(ctx)
-	if err != nil {
-		return false, err
-	}
-	if err := checkTermsConfig(cfg); err != nil {
 		return false, err
 	}
 	if cfg.PrivacyURL != "" {
