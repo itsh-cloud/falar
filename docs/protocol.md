@@ -1191,7 +1191,7 @@ This section is not part of the wire protocol. It describes how the reference cl
 
 ### 15.1 Local API
 
-The daemon serves HTTP on two unix sockets in the runtime directory, both mode 0600: `daemon.sock` for sessions and `admin.sock` for device management. Each accepts a connection only when its peer runs as the daemon's own user, and the client accepts a socket only when the daemon on the other end runs as its own user. A request body is at most 8 KiB, except `POST /send` with 512 KiB. Bodies are JSON, decoded with unknown fields refused.
+The daemon serves HTTP on two unix sockets in the runtime directory, both mode 0600: `daemon.sock` for sessions and `admin.sock` for device management. Each accepts a connection only when its peer runs as the daemon's own user, and the client accepts a socket only when the daemon on the other end runs as its own user. A request body is at most 8 KiB, except `POST /send` with 512 KiB. Bodies are JSON, decoded with unknown fields refused. The sockets open before the daemon has loaded its state: a request that comes in between waits for the load, and gets 503 when that takes longer than 5 seconds.
 
 The routes of `daemon.sock` for harnesses:
 

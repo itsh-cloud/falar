@@ -647,7 +647,13 @@ func (sv *server) serve(ctx context.Context, ln net.Listener, admin bool) error 
 	return err
 }
 
-var errNotSetUp = userErr(http.StatusServiceUnavailable, "%s", StateNotSetUp)
+// TextLoading answers a request that came during a load that takes too long.
+const TextLoading = "the falar daemon is still starting; try again in a moment"
+
+var (
+	errNotSetUp = userErr(http.StatusServiceUnavailable, "%s", StateNotSetUp)
+	errLoading  = userErr(http.StatusServiceUnavailable, "%s", TextLoading)
+)
 
 // adminRoute is a route of admin.sock. It is refused to a caller an agent
 // may be running, as terminalCheck decides, unless open says why not.
@@ -749,9 +755,9 @@ type ownMCPKey struct{}
 // nothing runs.
 func (sv *server) userOnly(h http.HandlerFunc, ownOp bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		d := sv.core.Load()
-		if d == nil {
-			sv.fail(w, errNotSetUp)
+		d, err := sv.ready(r.Context())
+		if err != nil {
+			sv.fail(w, err)
 			return
 		}
 		if err := sv.terminalCheck(r.Context(), d); err != nil {
@@ -795,7 +801,12 @@ func (sv *server) handler(admin bool) http.Handler {
 	}
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		st := Status{State: StateNotSetUp, Version: Version, Sessions: []LocalSessionInfo{}}
-		if d := sv.core.Load(); d != nil {
+		d, ok := sv.loadedCore(r.Context())
+		if !ok {
+			sv.fail(w, errLoading)
+			return
+		}
+		if d != nil {
 			st = d.status()
 		}
 		q := r.URL.Query()
@@ -841,9 +852,9 @@ func (sv *server) handler(admin bool) http.Handler {
 // writes its answer.
 func route[Req, Res any](sv *server, fn func(*daemon, context.Context, Req) (Res, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		d := sv.core.Load()
-		if d == nil {
-			sv.fail(w, errNotSetUp)
+		d, err := sv.ready(r.Context())
+		if err != nil {
+			sv.fail(w, err)
 			return
 		}
 		var req Req
@@ -876,9 +887,9 @@ func routePeer[Req, Res any](sv *server, fn func(*daemon, context.Context, Cred,
 
 func routeID[Res any](sv *server, fn func(*daemon, context.Context, string) (Res, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		d := sv.core.Load()
-		if d == nil {
-			sv.fail(w, errNotSetUp)
+		d, err := sv.ready(r.Context())
+		if err != nil {
+			sv.fail(w, err)
 			return
 		}
 		res, err := fn(d, r.Context(), r.PathValue("id"))
@@ -902,9 +913,9 @@ func routePeerID[Req, Res any](sv *server, fn func(*daemon, context.Context, Cre
 // names.
 func routeLink[Req, Res any](sv *server, fn func(*daemon, context.Context, string, Req) (Res, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		d := sv.core.Load()
-		if d == nil {
-			sv.fail(w, errNotSetUp)
+		d, err := sv.ready(r.Context())
+		if err != nil {
+			sv.fail(w, err)
 			return
 		}
 		var req Req
