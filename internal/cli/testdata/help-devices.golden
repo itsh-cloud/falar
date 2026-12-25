@@ -3,6 +3,7 @@ Devices
   devices show DEVICE              Show one device: key, rotations, last contact
   devices approve [ID]             Approve a joining device by its 6-digit code
   devices revoke DEVICE            Remove a device from the account
+  devices keep MACHINE...          Choose the machines that stay active if the plan allows fewer
   devices rotations DEVICE         List a device's key rotations, to compare across devices
   devices activity DEVICE          Count the envelopes exchanged with a device, per day
   devices activity compare DEVICE  Compare a block DEVICE printed (on stdin) with this device
@@ -12,6 +13,10 @@ Usage: falar devices [list] [--json]
 
 Usage: falar devices show DEVICE [--json]
   --json  Print JSON instead of text
+
+Usage: falar devices keep MACHINE...
+       falar devices keep --reset
+  --reset  Remove your choice: the machines that joined first stay active
 
 Usage: falar devices rotations DEVICE [--json]
   --json  Print JSON instead of text

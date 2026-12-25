@@ -63,6 +63,7 @@ type adminAPI interface {
 	Plan(context.Context) (api.Plan, error)
 	PlanCheckout(context.Context, api.PlanCheckout) (api.PlanPage, error)
 	PlanPortal(context.Context) (api.PlanPage, error)
+	PlanMachines(context.Context, []devicekey.ID) error
 	TerminalCheck(context.Context) error
 	EndSession(context.Context, string) (daemon.LocalSession, error)
 	Ops(context.Context) ([]daemon.OpView, error)

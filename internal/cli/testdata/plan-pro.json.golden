@@ -16,5 +16,9 @@
     "month_bytes": 2147483648,
     "stored_bytes": 0
   },
-  "offers": []
+  "offers": [],
+  "paused": [],
+  "pauses": [],
+  "keep": [],
+  "keep_max": null
 }

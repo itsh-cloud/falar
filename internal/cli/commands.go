@@ -142,6 +142,18 @@ func init() {
 		{path: "devices revoke", name: "devices revoke DEVICE", group: groupDevices, summary: "Remove a device from the account",
 			minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.revoke(ctx, p.pos[0]) }},
+		{path: "devices keep", name: "devices keep MACHINE...", group: groupDevices,
+			summary: "Choose the machines that stay active if the plan allows fewer",
+			usage:   []string{"devices keep MACHINE...", "devices keep --reset"},
+			details: "Choose the machines that keep working when the account has more than its plan allows; the\n" +
+				"others are paused. On a paid plan this counts from the day it ends. Machines you do not name\n" +
+				"fill the free places, those that joined first before the others. MACHINE is a name, an ID or\n" +
+				"an ID prefix, as DEVICE is.",
+			flags:   []flagSpec{{"--reset", "", "Remove your choice: the machines that joined first stay active"}},
+			maxArgs: maxMachines,
+			run: func(c *CLI, ctx context.Context, p parsed) error {
+				return c.keepMachines(ctx, p.pos, p.has("--reset"))
+			}},
 		{path: "devices rotations", name: "devices rotations DEVICE", group: groupDevices,
 			summary: "List a device's key rotations, to compare across devices",
 			usage:   []string{"devices rotations DEVICE [--json]"}, flags: []flagSpec{jsonFlag},

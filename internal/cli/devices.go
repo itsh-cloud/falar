@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
+	"falar.dev/falar/protocol/devicekey"
 )
 
 func (c *CLI) admin() (adminAPI, error) {
@@ -131,19 +133,32 @@ func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 	if perr != nil {
 		_, _ = fmt.Fprintln(c.Err, c.errStyles().warn("falar: the devices waiting for approval could not be listed: "+escape(perr.Error())))
 	}
+	var paused []devicekey.ID
+	known := false // which devices are paused
+	if perr == nil {
+		paused, known = pausedMachines(ctx, a)
+	}
+	type listedJSON struct {
+		deviceJSON
+		Paused *bool `json:"paused"`
+	}
 	if asJSON {
 		out := struct {
-			Devices     []deviceJSON  `json:"devices"`
+			Devices     []listedJSON  `json:"devices"`
 			RecoveryKey *recoveryJSON `json:"recovery_key"`
 			Waiting     []waitingJSON `json:"waiting"`
-		}{Devices: []deviceJSON{}}
+		}{Devices: []listedJSON{}}
 		for _, d := range devs {
 			if isRecovery(d) {
 				rk := recoveryToJSON(d)
 				out.RecoveryKey = &rk
 				continue
 			}
-			out.Devices = append(out.Devices, deviceToJSON(d))
+			l := listedJSON{deviceJSON: deviceToJSON(d)}
+			if known {
+				l.Paused = new(slices.Contains(paused, d.ID))
+			}
+			out.Devices = append(out.Devices, l)
 		}
 		if perr == nil {
 			out.Waiting = []waitingJSON{}
@@ -171,8 +186,18 @@ func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 		default:
 			heard = txt(c.when(d.SeenAt))
 		}
+		isPaused := slices.Contains(paused, d.ID)
+		if isPaused {
+			note = styledTxt(roleWarn, "paused")
+			if d.Self {
+				note = styledTxt(roleWarn, "this device, paused")
+			}
+		}
 		if len(d.MissingRevokes) > 0 {
 			note = styledTxt(roleBad, "missed a removal")
+			if isPaused {
+				note = styledTxt(roleBad, "paused, missed a removal")
+			}
 			missed = append(missed, fmt.Sprintf("%s has not shown a device removal made over an hour ago: it may be offline, "+
 				"or the relay may be holding the removal back. falar devices show %s has the details.", quote(d.Name), escape(deviceArg(d, devs, n))))
 		}
@@ -191,6 +216,9 @@ func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 	}
 	for _, m := range missed {
 		c.printf("%s\n", st.style(roleBad, m))
+	}
+	if len(paused) > 0 {
+		c.printf("\n%s\n", st.warn("The account has more machines than its plan allows, so some are paused. falar plan shows what to do."))
 	}
 	if len(pend) > 0 {
 		c.printf("\n")
@@ -281,7 +309,7 @@ func (c *CLI) chainSeq(ctx context.Context) (uint64, bool) {
 		return 0, false
 	}
 	st, err := d.Status(ctx)
-	if err != nil || st.State != daemon.StateRunning {
+	if err != nil || (st.State != daemon.StateRunning && st.State != daemon.StatePaused) {
 		return 0, false
 	}
 	return st.ChainSeq, true

@@ -1,0 +1,18 @@
+Plan:  Free
+
+LIMIT                               USED  ALLOWED
+Machines                               4        2
+Size of a file                             10 MiB
+File uploads this month (UTC)  120.5 MiB    1 GiB
+Files waiting on the relay         3 MiB  100 MiB
+
+These machines are paused, because the account has more than its plan allows:
+  "old desk" (o4yqyaaa)
+  "phone" (aibaaaaa)
+A paused machine neither sends nor receives. Nothing on it is deleted. What you can do:
+  falar devices keep    choose the machines that keep working
+  falar devices revoke  remove a machine you no longer need
+  falar plan upgrade    raise the limit to 10 machines
+
+Pro costs 7 EUR a month or 70 EUR a year, VAT included: 10 machines, files of up to 25 MiB, 25 GiB of uploads a month, 1 GiB of files waiting.
+falar plan upgrade buys it.

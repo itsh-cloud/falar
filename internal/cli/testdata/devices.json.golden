@@ -13,7 +13,8 @@
       "last_heard_at": null,
       "last_heard_seq": null,
       "last_ack_at": null,
-      "missing_revokes": []
+      "missing_revokes": [],
+      "paused": null
     },
     {
       "id": "cjc36curgmeaaaaaaaaaaaaaaa",
@@ -28,7 +29,8 @@
       "last_heard_at": "2026-12-13T13:02:39Z",
       "last_heard_seq": 3,
       "last_ack_at": "2026-12-12T23:20:06Z",
-      "missing_revokes": []
+      "missing_revokes": [],
+      "paused": null
     },
     {
       "id": "o4yqyaaaaaaaaaaaaaaaaaaaaa",
@@ -45,7 +47,8 @@
       "last_ack_at": null,
       "missing_revokes": [
         9
-      ]
+      ],
+      "paused": null
     },
     {
       "id": "aibaaaaaaaaaaaaaaaaaaaaaaa",
@@ -60,7 +63,8 @@
       "last_heard_at": null,
       "last_heard_seq": null,
       "last_ack_at": null,
-      "missing_revokes": []
+      "missing_revokes": [],
+      "paused": null
     }
   ],
   "recovery_key": {

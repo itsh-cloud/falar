@@ -43,6 +43,13 @@ func (f *fakeAdmin) PlanCheckout(_ context.Context, r api.PlanCheckout) (api.Pla
 	return api.PlanPage{URL: f.pageURL}, nil
 }
 
+func (f *fakeAdmin) PlanMachines(_ context.Context, keep []devicekey.ID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.choices = append(f.choices, keep)
+	return f.choiceErr
+}
+
 func (f *fakeAdmin) PlanPortal(context.Context) (api.PlanPage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -85,6 +92,22 @@ func endingPlan() api.Plan {
 	return p
 }
 
+// overPlan is a Free plan of an account with four machines.
+func overPlan() api.Plan {
+	p := freePlan()
+	p.Use.Machines, p.KeepMax = 4, 2
+	p.Paused, p.Keep = []devicekey.ID{oldID, phoneID}, []devicekey.ID{deskID}
+	return p
+}
+
+// pausingPlan is a Pro plan of that account.
+func pausingPlan() api.Plan {
+	p := proPlan()
+	p.Use.Machines, p.KeepMax = 4, 2
+	p.Pauses = []devicekey.ID{oldID, phoneID}
+	return p
+}
+
 func pastDuePlan() api.Plan {
 	p := proPlan()
 	p.State, p.RenewsAt = api.PlanPastDue, nil
@@ -118,7 +141,9 @@ func TestPlanOutput(t *testing.T) {
 	over.Use.Machines, over.Offers, over.Managed = 5, nil, true
 	check := func(name string, p api.Plan, args ...string) {
 		t.Run(name, func(t *testing.T) {
-			code, out, errOut := planHarness(t, p).runSplit(nil, args...)
+			h := planHarness(t, p)
+			h.admin.devices = fixtureDevices()
+			code, out, errOut := h.runSplit(nil, args...)
 			if code != 0 || errOut != "" {
 				t.Fatalf("exit %d: %s", code, errOut)
 			}
@@ -126,9 +151,11 @@ func TestPlanOutput(t *testing.T) {
 		})
 	}
 	for name, p := range map[string]api.Plan{"plan-free": freePlan(), "plan-pro": proPlan(), "plan-ending": endingPlan(),
-		"plan-past-due": pastDuePlan(), "plan-over": over, "plan-given": givenPlan()} {
+		"plan-past-due": pastDuePlan(), "plan-over": over, "plan-given": givenPlan(),
+		"plan-paused": overPlan(), "plan-pauses": pausingPlan()} {
 		check(name, p, "plan")
 	}
+	check("plan-paused.json", overPlan(), "plan", "--json")
 	check("plan-free.json", freePlan(), "plan", "--json")
 	check("plan-pro.json", proPlan(), "plan", "--json")
 }
