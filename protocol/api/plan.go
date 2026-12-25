@@ -72,10 +72,12 @@ type PlanOffer struct {
 }
 
 // PlanCheckout is POST /v1/plan/checkout: it opens a payment page for an
-// offer.
+// offer. TermsVersion is the terms version the user accepted just now, sent
+// only after the relay answered CodeTermsRequired.
 type PlanCheckout struct {
-	Plan     string `json:"plan"`
-	Interval string `json:"interval"`
+	Plan         string `json:"plan"`
+	Interval     string `json:"interval"`
+	TermsVersion string `json:"terms_version,omitempty"`
 }
 
 // PlanPage answers PathPlanCheckout and PathPlanPortal. Whoever has URL can
