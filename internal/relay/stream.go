@@ -82,11 +82,12 @@ const resetWindow = time.Minute
 
 // Stream delivers the device's events from the relay over the best
 // transport that works. It ends when its context is cancelled or the relay
-// answers unauthorized; Events is then closed and Err says why.
+// answers unauthorized or device_paused; Events is then closed and Err says why.
 type Stream struct {
-	c       *Client
-	events  chan api.Event
-	ackWake chan struct{}
+	c         *Client
+	events    chan api.Event
+	ackWake   chan struct{}
+	connected chan struct{} // closed once a transport has connected
 
 	mu        sync.Mutex
 	acked     uint64
@@ -113,11 +114,12 @@ type Stream struct {
 // every other event, ready included, appears on Events.
 func (c *Client) Stream(ctx context.Context, after uint64, order []Transport) *Stream {
 	s := &Stream{
-		c:       c,
-		events:  make(chan api.Event),
-		ackWake: make(chan struct{}, 1),
-		acked:   after,
-		sentAck: after,
+		c:         c,
+		events:    make(chan api.Event),
+		ackWake:   make(chan struct{}, 1),
+		connected: make(chan struct{}),
+		acked:     after,
+		sentAck:   after,
 	}
 	ord, err := transportOrder(order)
 	if err != nil {
@@ -152,7 +154,7 @@ func transportOrder(order []Transport) ([]Transport, error) {
 func (s *Stream) Events() <-chan api.Event { return s.events }
 
 // Err returns why the stream ended: the context's error, an *APIError with
-// code unauthorized, or an invalid TransportEnv. It is nil while the
+// code unauthorized or device_paused, or an invalid TransportEnv. It is nil while the
 // stream runs.
 func (s *Stream) Err() error {
 	s.mu.Lock()
@@ -177,6 +179,16 @@ func (s *Stream) wakeAcker() {
 	}
 }
 
+// Connected returns a channel that is closed once the relay has taken the
+// stream on some transport.
+func (s *Stream) Connected() <-chan struct{} { return s.connected }
+
+// ends reports whether err ends the stream: a retry would get it again.
+func ends(err error) bool {
+	code := ErrorCode(err)
+	return code == api.CodeUnauthorized || code == api.CodeDevicePaused
+}
+
 // Transport returns the transport that is connected, or "" while none is.
 func (s *Stream) Transport() Transport {
 	s.mu.Lock()
@@ -188,6 +200,14 @@ func (s *Stream) setTransport(t Transport) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.transport = t
+	if t == "" {
+		return
+	}
+	select {
+	case <-s.connected:
+	default:
+		close(s.connected)
+	}
 }
 
 func (s *Stream) resumeAfter() uint64 {
@@ -226,7 +246,7 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 			s.stop(ctx.Err())
 			return
 		}
-		if ErrorCode(err) == api.CodeUnauthorized {
+		if ends(err) {
 			s.stop(err)
 			return
 		}
@@ -355,7 +375,7 @@ func (s *Stream) show(ev api.Event) (reset bool) {
 }
 
 // startAcker sends acknowledgements with send until ctx ends. An
-// unauthorized answer cancels ctx with that error. The returned function
+// answer that ends the stream cancels ctx with that error. The returned function
 // waits for the acker to finish after ctx is cancelled.
 func (s *Stream) startAcker(ctx context.Context, cancel context.CancelCauseFunc, send func(context.Context, uint64) error) (wait func()) {
 	done := make(chan struct{})
@@ -389,7 +409,7 @@ func (s *Stream) acker(ctx context.Context, send func(context.Context, uint64) e
 				continue
 			case ctx.Err() != nil:
 				return nil
-			case ErrorCode(err) == api.CodeUnauthorized:
+			case ends(err):
 				return err
 			}
 			// An acknowledgement waits out a rate limit or overload like the
