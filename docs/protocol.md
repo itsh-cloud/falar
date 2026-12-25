@@ -749,12 +749,12 @@ A message carries text, files or both: at most 5 files, each at most the account
 | Landed file name | `name-2.ext` to `name-99.ext` on a clash, then the file fails | client rule |
 | Uploaded keys not yet named by a rotate link | 2 per device; deleted 24 hours after upload | relay |
 | Blob retention | 24 hours after upload, and 3 downloads | relay |
-| File size | 10 MiB by default, at most 25 MiB | relay setting per account |
-| File quotas | uploaded ciphertext 1 GiB per UTC calendar month, and unexpired blobs 1 GiB, by default; each upload counts at least 64 KiB toward both, and an upload whose body ends early counts the bytes it moved, at least 64 KiB, toward the month | relay setting per account |
+| File size | 10 MiB by default, at most 25 MiB | relay setting per account, set by its plan |
+| File quotas | uploaded ciphertext 1 GiB per UTC calendar month, and unexpired blobs 1 GiB, by default; each upload counts at least 64 KiB toward both, and an upload whose body ends early counts the bytes it moved, at least 64 KiB, toward the month | relay setting per account, set by its plan |
 | Blob transfers | per device 2 at once, per account 4 at once; uploads per device a burst of 10, then 120 per hour by default; 10 minutes per transfer, cut off below 16 KiB in a 30-second window | relay setting |
 | Minimum rotate interval | 6 days after the later of the signer's `KeySince` and one week before the account's creation, by default; 1 second to 6.5 days | relay setting |
 | Control envelopes | per device a burst of 20, then 60 per minute; 50,000 per account per day by default | relay setting |
-| Machines (active `device` entries) | 10 by default, at most 100 | relay setting per account |
+| Machines (active `device` entries) | 10 by default, at most 100 | relay setting per account, set by its plan |
 | Full chain loads | 20 per hour per account by default | relay setting |
 | Login code mails | 2,900 per UTC day relay-wide, of which the last 1,000 only to accounts at least 30 days old with a chain, 3 a day per mailbox; a code to an address without an account takes 2 of a daily share of 1,500, at most 10 a day per mailbox; codes to an account's own address at most 10 a day per mailbox and client, 50 per client and 200 per IPv6 /48 or IPv4 /24, and once half the day's budget is used 100 per registrable recipient domain except for accounts at least 30 days old with a chain; by default | relay setting |
 | Sign-ups | 600 accounts per UTC day, email and GitHub together; 20 email sign-ups per registrable recipient domain a day, 2 once more than half the day's accounts were created, large mail providers exempt; by default | relay setting |
@@ -766,7 +766,14 @@ A message carries text, files or both: at most 5 files, each at most the account
 | Withdrawals | 3 requests per hour per device, those refused as `bad_request` included | relay |
 | Cancellations of a deletion | 1 per account per rolling 30 days from its last cancellation | relay |
 
-A relay copies the per-account settings into an account when it creates it. relay.falar.dev creates accounts with 2 machines, files of up to 10 MiB, 1 GiB of uploaded files per UTC calendar month and 100 MiB of unexpired blobs.
+A relay copies the per-account settings into an account when it creates it, and a plan (section 14.16) replaces them. On relay.falar.dev:
+
+| Plan | Machines | File size | Uploads per UTC calendar month | Unexpired blobs |
+|---|---|---|---|---|
+| Free, every new account | 2 | 10 MiB | 1 GiB | 100 MiB |
+| Pro | 10 | 25 MiB | 25 GiB | 1 GiB |
+
+An account that is over a limit, as after the end of a paid plan, keeps its machines and its waiting files; only a new machine or upload is refused.
 
 ## 12. Domain strings
 
@@ -879,9 +886,9 @@ proof = Ed25519 signature over D("falar-relay-login-v1", SHA-256(credential))
 
 The relay checks the hello before it calls GitHub or sends any mail: the signing key passes the key check (section 4.1), the name is valid (section 3.3), and the proof verifies over the credential of this request. A proof is therefore useless for another token, another email login or another code.
 
-GitHub login: the relay checks with GitHub that the token belongs to its OAuth app, reads the user ID and the primary verified email address, and revokes the token right after. It finds the account by GitHub user ID, else by that email address when the account found has no GitHub user ID (an account linked to another GitHub user answers `conflict`), else creates one. A relay in closed beta answers `not_invited` to a GitHub login that would create an account for an identity not on its allowlist; an `email:` entry admits a login whose verified primary GitHub email matches. A GitHub login that would create an account answers `email_required` when GitHub reports no verified primary email address; logins of existing accounts are unaffected.
+GitHub login: the relay checks with GitHub that the token belongs to its OAuth app, reads the user ID and the primary verified email address, and revokes the token right after. It finds the account by GitHub user ID, else by that email address when the account found has no GitHub user ID (an account linked to another GitHub user answers `conflict`), else creates one. A relay that takes new accounts by invitation only (`closed_beta` in `/v1/config`) answers `not_invited` to a GitHub login that would create an account for an identity not on its allowlist; an `email:` entry admits a login whose verified primary GitHub email matches. A GitHub login that would create an account answers `email_required` when GitHub reports no verified primary email address; logins of existing accounts are unaffected.
 
-Email login: `start` answers the same way, and in the same time, whether or not an account has the address. A relay in closed beta sends no code to an address that is not on its allowlist and has no account, and `start` still answers the same way. `finish` with a correct code answers `not_invited` for such an address. The code is 8 decimal digits, valid for 10 minutes and for 5 attempts across all `finish` requests of that login ID. A wrong or used code, or an exhausted or expired login, is `invalid_code`. An address that is not valid is `bad_request`, whether or not an account has it. That includes a domain with no dot, an IP address with or without brackets, a last label without a letter, and a trailing dot.
+Email login: `start` answers the same way, and in the same time, whether or not an account has the address. An invitation-only relay sends no code to an address that is not on its allowlist and has no account, and `start` still answers the same way. `finish` with a correct code answers `not_invited` for such an address. The code is 8 decimal digits, valid for 10 minutes and for 5 attempts across all `finish` requests of that login ID. A wrong or used code, or an exhausted or expired login, is `invalid_code`. An address that is not valid is `bad_request`, whether or not an account has it. That includes a domain with no dot, an IP address with or without brackets, a last label without a letter, and a trailing dot.
 
 Mail limits: the relay counts the mails it hands to its mail server per UTC day, in budgets kept across restarts. A login code past any of the following limits is dropped, and `start` answers the same way, and in the same time, whether a code went out or not:
 
@@ -899,7 +906,7 @@ New contracts paused: the contract confirmation must go out before the service s
 
 Terms: when the relay names a terms version in `/v1/config` and the login would create an account, or the account has not accepted that version, the request must carry that version in `terms`. Otherwise the relay answers `terms_required` and changes nothing. A correct code answered with `terms_required` or `not_invited` stays usable for one more `finish` within its expiry; after `terms_required` a GitHub login needs a new token, because the relay revoked the old one. The relay records every accepted version with its time. It ignores `terms` when the account has accepted the current version, so a client may ask before the first request and send the version with it; a login that cancels a pending deletion is the exception and needs the version again (section 14.15). Clients ask on the controlling terminal and offer no way to answer for the user.
 
-With every `terms_version` the relay sends `beta_limits`, the text of that version's beta limits, fixed per version. Before the terms, clients show this text as sent and ask, as a separate question with its own answer, whether the user accepts it; only a yes leads to the terms question, and a no ends the login before any request carries the version. A client refuses a `Config` that names a terms version without `beta_limits`, like any other invalid terms setting. After every accepted version the relay mails the account's address a contract confirmation holding that version's full text and its beta limits.
+With every `terms_version` the relay sends `beta_limits`, the text of the service's limits under that version, fixed per version. Before the terms, clients show this text as sent and ask, as a separate question with its own answer, whether the user accepts it; only a yes leads to the terms question, and a no ends the login before any request carries the version. A client refuses a `Config` that names a terms version without `beta_limits`, like any other invalid terms setting. After every accepted version the relay mails the account's address a contract confirmation holding that version's full text and its limits.
 
 Accounts never set up: the relay deletes an account with no chain link 7 days (a relay setting) after the later of its creation and its acceptance of the relay's current terms version, if it accepted that version and has no pending withdrawal. Accounts that accepted only older versions are kept.
 
@@ -937,6 +944,9 @@ Both answer `LoginResult`: the account ID, the device ID (derived from the hello
 | `/v1/xlinks` and below | active; section 16.6 | section 16.6 | section 16.6 |
 | GET `/v1/account` | active | | `Account` |
 | POST `/v1/account/withdraw` | active | `Withdraw` | `Withdrawn` |
+| GET `/v1/plan` | active | | `Plan` |
+| POST `/v1/plan/checkout` | active | `PlanCheckout` | `PlanPage` |
+| POST `/v1/plan/portal` | active | `{}` | `PlanPage` |
 
 Every request is scoped to the caller's account: IDs of another account's sessions, pairings or blobs are `not_found`. The link routes are the one cross-account path: each checks that the caller's device is the right endpoint of the link (section 16.6). A registered device calling an endpoint for active devices gets `device_not_active`.
 
@@ -946,7 +956,7 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 
 | Body | Fields |
 |---|---|
-| `Config` | `github_client_id` (string, empty when GitHub login is off), `email_login` (boolean), then, each omitted when empty: `closed_beta` (boolean), `terms_version` (string, the terms version a login must accept), `terms_url` (string, the permanent URL of that version, ending in `/<version>`, with a plain-text twin at that URL plus `.txt`), `terms_by` (string, the operator offering the terms), `privacy_url` (string), `beta_limits` (string, the beta limits of the terms version; section 14.3) |
+| `Config` | `github_client_id` (string, empty when GitHub login is off), `email_login` (boolean), then, each omitted when empty: `closed_beta` (boolean), `terms_version` (string, the terms version a login must accept), `terms_url` (string, the permanent URL of that version, ending in `/<version>`, with a plain-text twin at that URL plus `.txt`), `terms_by` (string, the operator offering the terms), `privacy_url` (string), `beta_limits` (string, the service's limits under the terms version; section 14.3) |
 | `DeviceHello` | `sign` (byte string), `name` (string), `proof` (byte string) |
 | `GitHubLogin` | `github_token` (string), `device` (`DeviceHello`), `terms` (string, the accepted terms version, omitted when empty; section 14.3) |
 | `EmailStart` | `email` (string) |
@@ -978,6 +988,12 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 | `Account` | `id` (ID), `email` (string, the account's stored address, omitted when it has none), `withdrawal_final` (boolean, omitted when false: the account cancelled a deletion within the last 30 days, so no login can cancel the deletion of a withdrawal now; section 14.15) |
 | `Withdraw` | `name` (string, omitted when empty), `email` (string, the receipt address, omitted when empty; section 14.15) |
 | `Withdrawn` | `account` (ID), `received_at` (time, when the relay received the withdrawal), `receipt_to` (string, the address the receipt goes to), `delete_at` (time, when the relay deletes the account unless a login cancels the deletion first, which `final` rules out), `final` (boolean, omitted when false: no login can cancel this deletion) |
+| `Plan` | `plan` (string: `free`, `pro` or `business`), `state` (string: `active`, `past_due` or `ending`), then, each omitted when empty: `interval` (string: `month` or `year`), `renews_at` (time), `ends_at` (time), `managed` (boolean); then `limits` (`PlanLimits`), `use` (`PlanUse`) and `offers` (list of `PlanOffer`, omitted when empty); section 14.16 |
+| `PlanLimits` | `machines`, `file_bytes`, `month_bytes`, `stored_bytes` (integers) |
+| `PlanUse` | `machines`, `month_bytes`, `stored_bytes` (integers) |
+| `PlanOffer` | `plan`, `interval` (strings), `amount` (integer, in the currency's smallest unit, VAT included), `currency` (string), `limits` (`PlanLimits`) |
+| `PlanCheckout` | `plan`, `interval` (strings, those of an offer), `terms_version` (string, the terms version the user accepted for this request, omitted when empty) |
+| `PlanPage` | `url` (string) |
 | link bodies | section 16.6 |
 | error body | `error`: an object of `code` (string), `message` (string, omitted when empty), `retry_after` (integer seconds, omitted when zero), `limit` (string, omitted when empty; section 14.12) |
 
@@ -1006,7 +1022,7 @@ A receiver refuses a body larger than its cap before decoding it; the relay answ
 | Error body | `MaxErrorBody` | 4,096 |
 | `PairingGrant` | `MaxGrantBody(chain_bytes, links)` | 38,452,486 at the chain caps |
 | `PairingState` | `MaxPairingState(chain_bytes, links)` = `MaxGrantBody(chain_bytes, links)` + 16 KiB | 38,468,870 at the chain caps |
-| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated`, `BlobCreated`, `Account`, `Withdrawn` | `MaxSmallBody` | 8,192 |
+| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated`, `BlobCreated`, `Account`, `Withdrawn`, `Plan`, `PlanPage` | `MaxSmallBody` | 8,192 |
 | Blob upload and download (raw bytes) | `MaxBlobBody` = 25 MiB + 29 | 26,214,429 |
 | `LinkCreate`, `LinkOffer`, `LinkRedeem`, `LinkAccept`, `LinkAnnounce`, `LinkEnd` | `MaxLinkBody` | 8,192 |
 | `LinkSend` | `MaxSendBody` | 615,765 |
@@ -1117,8 +1133,8 @@ A failure answers an HTTP status and an error body (section 14.5).
 | `expired` | 410 | the named item has expired |
 | `invalid_code` | 400 | a wrong, used or expired email login code |
 | `device_not_active` | 403 | the caller is registered but not active |
-| `not_invited` | 403 | a login a relay in closed beta does not admit (section 14.3) |
-| `terms_required` | 403 | a login that must carry the relay's current terms version (section 14.3) |
+| `not_invited` | 403 | a login an invitation-only relay does not admit (section 14.3) |
+| `terms_required` | 403 | a login or a checkout that must carry the relay's current terms version (sections 14.3 and 14.16) |
 | `email_required` | 403 | a GitHub login that would create an account for an identity without a verified primary email address (section 14.3) |
 | `unavailable` | 503 | the relay cannot take the request now; `retry_after` gives the wait |
 | `internal` | 500 | the relay failed |
@@ -1185,6 +1201,20 @@ Cancellation: a login before the deletion is due, with a code mailed to the acco
 
 Clients send a withdrawal only after the user confirmed it on the controlling terminal, and offer no flag or environment variable that answers for the user. The reference client sends it only from `falar withdraw`, or from `falar confirm` for a withdrawal an agent prepared (section 15.9), with the same texts and questions and through the admin socket (section 15.1), and after the answer leaves the device as after a refused token. It shows `delete_at` and that a login before then cancels the deletion, or, when `withdrawal_final` or `final` is set, that no login can cancel it. A login that cancels it carries the current terms version like a new contract, so the client asks the limits and terms questions again. When `withdrawal_cancelled` is set it says that the deletion, not the withdrawal, is cancelled and that the user has concluded a new contract, and asks for `falar login` on every other machine, since the withdrawal ended every token of the account.
 
+### 14.16 Plans
+
+`GET /v1/plan` answers the account's plan, its limits, how much of them is used, and what the relay sells the account now. `interval` is empty for a plan nobody pays for. `renews_at` is set while an active plan is paid for. A `past_due` plan stays in effect while its last payment is tried again. An `ending` plan was cancelled and is in effect until `ends_at`. `managed` says that the account has a customer page. A relay that sells nothing answers without `offers`, and one without plans does not have the routes of this section: a client reads any 404 there as that.
+
+`POST /v1/plan/checkout` opens a payment page for one of the offers and answers its address. It is `conflict` while the account has a plan other than `free`, `not_found` when the relay sells no plans and `unavailable` when no page can be opened now. While the account has not accepted the relay's current terms version, the answer is `terms_required` and nothing is changed: the client shows `beta_limits` and asks for the terms as at a login (section 14.3), then repeats the request with `terms_version`. The plan and its limits apply to the whole account once the relay learns of the payment, whether or not a client waits for it. A payment from a country the relay does not sell to is refunded, gives no plan, and is explained in a mail.
+
+`POST /v1/plan/portal` answers the address of the account's customer page, where the payment method, the interval and a cancellation are changed.
+
+Whoever has the address of such a page can use it. A client takes only an `https` address without user information and port, on the host `checkout.stripe.com` or `billing.stripe.com`, shows it only to its user, and keeps it out of logs and of anything an agent reads. The reference client asks for a page only on a controlling terminal, behind the check of section 15.1.
+
+A withdrawal (section 14.15) ends a paid plan with the account, and what was paid is refunded in full when the plan was bought 14 days ago or less. A login that cancels the deletion does not bring the plan back. The reference client says so before it asks for the confirmation, with the time the plan is paid until; when it cannot read the plan it says that too, and the withdrawal goes on.
+
+At a limit the relay answers `limit_reached` or `too_large` as before. The reference client then reads the plan and names the limit, and `falar plan upgrade` while the relay sells the account a higher one.
+
 ## 15. Local API and harness integration
 
 This section is not part of the wire protocol. It describes how the reference client connects agent harnesses to its daemon, so that a session learns that messages wait for it and is woken when it is idle.
@@ -1223,7 +1253,7 @@ The routes of `admin.sock` for prepared operations are in section 15.9.
 
 `POST /sessions/{id}/end` on `admin.sock` ends a live session while its harness runs and answers its `id` and `name`. Only `falar sessions end` calls it, after a confirmation on the controlling terminal. Such an end lasts: every later request of the session on `daemon.sock` is refused, its hooks change nothing, and a register gets no new session, for Codex as long as it names the same thread, for any other harness as long as the same process runs. A Claude Code session resumed in a new process is revived as after any other end (section 15.2).
 
-`admin.sock` also serves `POST /terminal/check`, without a body and also on a device that is not set up. A command calls it before it asks for a confirmation only the user may give: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar withdraw`, `falar devices approve` and `revoke`, `falar sessions end` and `allow-asking`, and `falar confirm`; `falar link show` calls it before it shows an invite or a fingerprint. The routes these commands then call to act (the link steps, the fingerprint of a redeemed link, the invite of an open one, the routes of section 15.9, a pairing's approve, confirm and abort, a device's revoke, the end of a session and the withdrawal) run the same check on the process of their own connection first, so a request sent straight to the socket is refused like the command. Section 15.9 names the one other way in, for a prepared operation. The process that opened a connection is recorded with its start time when the connection is accepted, and a request over it is refused once the process with that ID has another start time or when either could not be read. The daemon walks from the calling process, taken from the connection, up to the process whose parent is 0 or 1, and answers 403 with `only your user confirms this, in a terminal of their own; do not try another way` when
+`admin.sock` also serves `POST /terminal/check`, without a body and also on a device that is not set up. A command calls it before it asks for a confirmation only the user may give: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar withdraw`, `falar devices approve` and `revoke`, `falar sessions end` and `allow-asking`, `falar plan upgrade` and `manage`, and `falar confirm`; `falar link show` calls it before it shows an invite or a fingerprint. The routes these commands then call to act (the link steps, the fingerprint of a redeemed link, the invite of an open one, the routes of section 15.9, a pairing's approve, confirm and abort, a device's revoke, the end of a session, the withdrawal, the checkout and the customer page) run the same check on the process of their own connection first, so a request sent straight to the socket is refused like the command. Section 15.9 names the one other way in, for a prepared operation. The process that opened a connection is recorded with its start time when the connection is accepted, and a request over it is refused once the process with that ID has another start time or when either could not be read. The daemon walks from the calling process, taken from the connection, up to the process whose parent is 0 or 1, and answers 403 with `only your user confirms this, in a terminal of their own; do not try another way` when
 
 - the caller has no controlling terminal, one of these processes cannot be read, or there are more than 256;
 - one of them carries the name of a known harness (`claude` or `codex`), or runs an executable whose path ends in `<name>/versions/<file>` with such a name, as a native install of Claude Code has it; an executable that cannot be read changes nothing;
@@ -1233,6 +1263,8 @@ The routes of `admin.sock` for prepared operations are in section 15.9.
 The last two ignore PID 1 and the user's service manager, a process named `systemd` whose parent is PID 1, which an orphaned `falar mcp` can record as its harness. While the daemon loads its state, at its start or for a new token, it does not know the live sessions: the answer waits for the load, and is the refusal when that takes more than 5 seconds. The commands refuse on any other answer too, a daemon without the route included. `falar login` calls the route as well, before it asks for the terms, before it shows the recovery string of a new account or a new one for an interrupted recovery, and before `--rejoin` without `--recover` changes anything, and stops only when it is refused, since a login also has to work without a daemon.
 
 The account routes of `admin.sock` relay the routes of section 14.15 with the same bodies: `GET /account` answers `Account`, and `POST /account/withdraw` takes `Withdraw` and answers `Withdrawn`. A token the relay refuses answers 401, and a device that is not set up 503. A withdrawal the relay refused with an error code other than `internal` answers 502; any other failure once the request was sent answers 504, since the relay may have received it, and `falar withdraw` then says so instead of reporting that nothing changed. Only `falar withdraw` calls them, after confirming on the controlling terminal, and `falar confirm` to read the account; a withdrawal an agent prepared (section 15.9) reaches the same handler through its own route. After a withdrawal the daemon records its token as refused and stops its relay connection, as when the relay refuses the token.
+
+The plan routes of `admin.sock` relay those of section 14.16 with the same bodies: `GET /plan` answers `Plan`, which an agent may read too, and `POST /plan/checkout` (`PlanCheckout`) and `POST /plan/portal` (`{}`) answer `PlanPage`. The daemon refuses an address that fails the check of section 14.16 with 502. A 404 of the relay stays 404, `conflict` answers 409 and `terms_required` 428; other failures answer as for the account. `falar plan upgrade` then reads `GET /plan` every 5 seconds for up to 15 minutes, over a new connection after a failed read.
 
 ### 15.2 Correlation
 
