@@ -352,7 +352,7 @@ func (c *CLI) planManage(ctx context.Context) error {
 // it was bought, so the refund is stated as a rule.
 const (
 	withdrawPlanRefund = "  If you bought it 14 days ago or less, all you paid for it is refunded.\n" +
-		"  Otherwise nothing is refunded.\n"
+		"  Otherwise nothing is refunded, unless it is a yearly plan that has renewed.\n"
 	withdrawPlanUnknown = "  falar could not read whether you have a paid plan. A paid plan ends at once,\n" +
 		"  together with your account.\n" + withdrawPlanRefund
 	withdrawPlanGone = "  Logging in again to stop the deletion does not bring a paid plan back.\n"

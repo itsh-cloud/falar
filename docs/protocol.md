@@ -1207,11 +1207,11 @@ Clients send a withdrawal only after the user confirmed it on the controlling te
 
 `POST /v1/plan/checkout` opens a payment page for one of the offers and answers its address. It is `conflict` while the account has a plan other than `free`, `not_found` when the relay sells no plans and `unavailable` when no page can be opened now. While the account has not accepted the relay's current terms version, the answer is `terms_required` and nothing is changed: the client shows `beta_limits` and asks for the terms as at a login (section 14.3), then repeats the request with `terms_version`. The plan and its limits apply to the whole account once the relay learns of the payment, whether or not a client waits for it. A payment from a country the relay does not sell to is refunded, gives no plan, and is explained in a mail.
 
-`POST /v1/plan/portal` answers the address of the account's customer page, where the payment method, the interval and a cancellation are changed.
+`POST /v1/plan/portal` answers the address of the account's customer page, where the payment method, the interval and a cancellation are changed. It is `conflict` while the account has no such page, `not_found` when the relay sells no plans and `unavailable` when none can be opened now.
 
 Whoever has the address of such a page can use it. A client takes only an `https` address without user information and port, on the host `checkout.stripe.com` or `billing.stripe.com`, shows it only to its user, and keeps it out of logs and of anything an agent reads. The reference client asks for a page only on a controlling terminal, behind the check of section 15.1.
 
-A withdrawal (section 14.15) ends a paid plan with the account, and what was paid is refunded in full when the plan was bought 14 days ago or less. A login that cancels the deletion does not bring the plan back. The reference client says so before it asks for the confirmation, with the time the plan is paid until; when it cannot read the plan it says that too, and the withdrawal goes on.
+A withdrawal (section 14.15) ends a paid plan with the account, and what was paid is refunded in full when the plan was bought 14 days ago or less. For a yearly plan that has renewed, the rest of the year is refunded. A login that cancels the deletion does not bring the plan back. The reference client says so before it asks for the confirmation, with the time the plan is paid until; when it cannot read the plan it says that too, and the withdrawal goes on.
 
 At a limit the relay answers `limit_reached` or `too_large` as before. The reference client then reads the plan and names the limit, and `falar plan upgrade` while the relay sells the account a higher one.
 

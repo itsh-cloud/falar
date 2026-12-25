@@ -131,7 +131,7 @@ func TestPlanRouteFailures(t *testing.T) {
 	}{
 		"no routes":      {nil, "", "", 404, 404, "this relay sells no plans"},
 		"sells nothing":  {freeRelayPlan(), api.CodeNotFound, "", 404, 404, "this relay sells no plans"},
-		"has a plan":     {freeRelayPlan(), api.CodeConflict, "", 409, 502, "the account is on a plan already; falar plan shows it"},
+		"has a plan":     {freeRelayPlan(), api.CodeConflict, "", 409, 404, "the account is on a plan already; falar plan shows it"},
 		"terms required": {freeRelayPlan(), api.CodeTermsRequired, "", StatusTermsRequired, 502, api.Error{Code: api.CodeTermsRequired}.Text()},
 		"unavailable":    {freeRelayPlan(), api.CodeUnavailable, "", 502, 502, api.Error{Code: api.CodeUnavailable}.Text()},
 		"another host":   {freeRelayPlan(), "", evil, 502, 502, errPlanPage.Error()},

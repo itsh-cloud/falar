@@ -83,7 +83,7 @@ func (d *daemon) planCheckout(ctx context.Context, in api.PlanCheckout) (api.Pla
 // planPortal opens the account's customer page.
 func (d *daemon) planPortal(ctx context.Context) (api.PlanPage, error) {
 	page, err := d.relay.PlanPortal(ctx)
-	if relayMissing(err) {
+	if relayMissing(err) || relay.ErrorCode(err) == api.CodeConflict {
 		return api.PlanPage{}, userErr(http.StatusNotFound, "the account has no customer page")
 	}
 	return d.planPage(page, "cannot open the customer page", err)
