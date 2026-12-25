@@ -531,7 +531,7 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 		}
 		return res, err
 	case o.Kind == OpDeviceApprove:
-		return d.startApproval(ctx, o)
+		return d.startApproval(ctx, o, r.Dialog)
 	}
 	if o.Kind == OpLinkScope && (r.Files != *f.params.Files || r.Wake != *f.params.Wake) {
 		return OpResult{}, errOpNotShown // the user was shown the proposal

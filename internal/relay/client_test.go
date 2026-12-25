@@ -179,6 +179,19 @@ func TestRequestShape(t *testing.T) {
 				t.Errorf("withdraw body %+v %v", in, err)
 			}
 			writeJSON(w, 200, api.Withdrawn{Account: "acct", ReceiptTo: "a@example.org"})
+		case api.PathPlan:
+			writeJSON(w, 200, api.Plan{Plan: api.PlanFree})
+		case api.PathPlanCheckout:
+			var in api.PlanCheckout
+			if err := api.Decode(r.Body, api.MaxSmallBody, &in); err != nil || in.Interval != api.IntervalYear || in.TermsVersion != "1" {
+				t.Errorf("checkout body %+v %v", in, err)
+			}
+			writeJSON(w, 200, api.PlanPage{URL: "checkout"})
+		case api.PathPlanPortal:
+			if err := api.Decode(r.Body, api.MaxSmallBody, &struct{}{}); err != nil {
+				t.Errorf("portal body: %v", err)
+			}
+			writeJSON(w, 200, api.PlanPage{URL: "portal"})
 		}
 	}))
 	ctx := context.Background()
@@ -197,12 +210,24 @@ func TestRequestShape(t *testing.T) {
 	if w, err := c.Withdraw(ctx, api.Withdraw{Name: "Ada"}); err != nil || w.Account != "acct" {
 		t.Fatalf("Withdraw: %+v %v", w, err)
 	}
+	if p, err := c.Plan(ctx); err != nil || p.Plan != api.PlanFree {
+		t.Fatalf("Plan: %+v %v", p, err)
+	}
+	if p, err := c.PlanCheckout(ctx, api.PlanCheckout{Plan: api.PlanPro, Interval: api.IntervalYear, TermsVersion: "1"}); err != nil || p.URL != "checkout" {
+		t.Fatalf("PlanCheckout: %+v %v", p, err)
+	}
+	if p, err := c.PlanPortal(ctx); err != nil || p.URL != "portal" {
+		t.Fatalf("PlanPortal: %+v %v", p, err)
+	}
 	want := []string{
 		"GET /v1/config auth= ct=",
 		"POST /v1/ack auth=Bear ct=application/json",
 		"GET /v1/chain?from=2 auth=Bear ct=",
 		"GET /v1/account auth=Bear ct=",
 		"POST /v1/account/withdraw auth=Bear ct=application/json",
+		"GET /v1/plan auth=Bear ct=",
+		"POST /v1/plan/checkout auth=Bear ct=application/json",
+		"POST /v1/plan/portal auth=Bear ct=application/json",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

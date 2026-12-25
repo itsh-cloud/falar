@@ -721,6 +721,13 @@ func (sv *server) adminRoutes() []adminRoute {
 			return d.accountInfo(ctx)
 		})},
 		{"POST " + PathWithdraw, "", route(sv, (*daemon).withdraw)},
+		{"GET " + PathPlan, "reads the plan", route(sv, func(d *daemon, ctx context.Context, _ struct{}) (api.Plan, error) {
+			return d.plan(ctx)
+		})},
+		{"POST " + PathPlanCheckout, "", route(sv, (*daemon).planCheckout)},
+		{"POST " + PathPlanPortal, "", route(sv, func(d *daemon, ctx context.Context, _ struct{}) (api.PlanPage, error) {
+			return d.planPortal(ctx)
+		})},
 		// Served set up or not: every command asks before it confirms.
 		{"POST " + PathTerminalCheck, "is the check itself", func(w http.ResponseWriter, r *http.Request) {
 			d, ok := sv.loadedCore(r.Context())

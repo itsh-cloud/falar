@@ -598,7 +598,7 @@ func TestDeviceApproveStartAborts(t *testing.T) {
 	const over = "; the pairing was aborted, and the new device has to run falar login again"
 	for text, limit := range map[string]bool{
 		"the new device did not answer in time":                      false,
-		"the account is at its machine limit; revoke a device first": true,
+		"the account is at its machine limit; revoke a device first": true, // the relay has no plans
 	} {
 		tn, n, _ := newOpNet(t, "alpha")
 		_, _, id := joinerFor(t, tn, "delta")

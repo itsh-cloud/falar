@@ -298,6 +298,27 @@ func (c *Client) Withdraw(ctx context.Context, in api.Withdraw) (api.Withdrawn, 
 	return out, err
 }
 
+// Plan reads the account's plan, its limits and what the relay sells it.
+func (c *Client) Plan(ctx context.Context) (api.Plan, error) {
+	var out api.Plan
+	err := c.get(ctx, api.PathPlan, nil, api.MaxSmallBody, &out)
+	return out, err
+}
+
+// PlanCheckout opens a payment page for an offer.
+func (c *Client) PlanCheckout(ctx context.Context, in api.PlanCheckout) (api.PlanPage, error) {
+	var out api.PlanPage
+	err := c.post(ctx, api.PathPlanCheckout, in, api.MaxSmallBody, &out)
+	return out, err
+}
+
+// PlanPortal opens the account's customer page.
+func (c *Client) PlanPortal(ctx context.Context) (api.PlanPage, error) {
+	var out api.PlanPage
+	err := c.post(ctx, api.PathPlanPortal, struct{}{}, api.MaxSmallBody, &out)
+	return out, err
+}
+
 func (c *Client) Chain(ctx context.Context, from uint64) (api.ChainPage, error) {
 	var out api.ChainPage
 	err := c.get(ctx, api.PathChain, url.Values{api.QueryFrom: {strconv.FormatUint(from, 10)}}, api.MaxChainPage, &out)
