@@ -75,7 +75,7 @@ func (c *Client) getBlob(ctx context.Context, path string, max int64) ([]byte, e
 	c.noteAnswer()
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, readAPIError(resp)
+		return nil, c.refusal(resp)
 	}
 	if resp.ContentLength > max {
 		return nil, fmt.Errorf("%w: declared %d bytes", ErrBlobTooLarge, resp.ContentLength)

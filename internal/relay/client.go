@@ -64,6 +64,7 @@ type Client struct {
 	dropped atomic.Int64
 	// answered is when the relay last answered, in unix nanoseconds.
 	answered atomic.Int64
+	onPaused func()
 }
 
 // New returns a client for the relay at base, authenticating with token
@@ -91,6 +92,11 @@ func New(base, token string, hc *http.Client) (*Client, error) {
 	u.RawPath = ""
 	return &Client{base: *u, token: token, hc: &short, long: &long, timing: defaultTiming}, nil
 }
+
+// OnPaused has f called on each answer to a request that says this device is
+// paused. The stream reports its own in Err. It is set before the first
+// request.
+func (c *Client) OnPaused(f func()) { c.onPaused = f }
 
 // LastAnswer returns when the relay last answered anything: an HTTP answer
 // of any status, or a stream frame. It is zero before the first answer.
@@ -144,6 +150,15 @@ func ErrorCode(err error) string {
 		return ae.Code
 	}
 	return ""
+}
+
+// refusal is readAPIError for the answer to a request.
+func (c *Client) refusal(resp *http.Response) *APIError {
+	e := readAPIError(resp)
+	if e.Code == api.CodeDevicePaused && c.onPaused != nil {
+		c.onPaused()
+	}
+	return e
 }
 
 func readAPIError(resp *http.Response) *APIError {
@@ -240,7 +255,7 @@ func (c *Client) do(hc *http.Client, req *http.Request, path string, limit int64
 	c.noteAnswer()
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return readAPIError(resp)
+		return c.refusal(resp)
 	}
 	if out == nil {
 		return nil
@@ -317,6 +332,15 @@ func (c *Client) PlanPortal(ctx context.Context) (api.PlanPage, error) {
 	var out api.PlanPage
 	err := c.post(ctx, api.PathPlanPortal, struct{}{}, api.MaxSmallBody, &out)
 	return out, err
+}
+
+// PlanMachines replaces the user's choice of the machines that stay active
+// when the plan allows fewer than the account has. An empty choice removes it.
+func (c *Client) PlanMachines(ctx context.Context, keep []devicekey.ID) error {
+	if keep == nil {
+		keep = []devicekey.ID{} // the relay takes a list, not null
+	}
+	return c.post(ctx, api.PathPlanMachines, api.PlanMachines{Keep: keep}, 0, nil)
 }
 
 func (c *Client) Chain(ctx context.Context, from uint64) (api.ChainPage, error) {

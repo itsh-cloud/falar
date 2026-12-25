@@ -39,6 +39,7 @@ const (
 	modeRefuse       = "refuse"       // a middlebox that breaks the transport
 	modeStall        = "stall"        // connects, then sends nothing
 	modeUnauthorized = "unauthorized" // 401
+	modePaused       = "paused"       // 403 device_paused
 	modeRateLimited  = "ratelimited"  // one 429, then ok
 	modeRefuseOnce   = "refuseonce"   // one refusal, then ok
 )
@@ -200,6 +201,9 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch mode {
 	case modeUnauthorized:
 		writeError(w, api.Error{Code: api.CodeUnauthorized})
+		return
+	case modePaused:
+		writeError(w, api.Error{Code: api.CodeDevicePaused})
 		return
 	case modeRateLimited:
 		writeError(w, api.Error{Code: api.CodeRateLimited, RetryAfter: 1})
@@ -720,23 +724,34 @@ func TestResumeAfterDisconnect(t *testing.T) {
 	}
 }
 
-func TestUnauthorizedStops(t *testing.T) {
+func TestUnauthorizedStops(t *testing.T) { testStops(t, modeUnauthorized, api.CodeUnauthorized) }
+
+func TestPausedStops(t *testing.T) { testStops(t, modePaused, api.CodeDevicePaused) }
+
+// testStops checks that a stream refused in mode ends with code and is not
+// tried again.
+func testStops(t *testing.T, mode, code string) {
 	for _, tr := range []Transport{TransportWS, TransportSSE, TransportPoll} {
 		t.Run(string(tr), func(t *testing.T) {
 			f := newFakeRelay()
-			f.setMode(tr, modeUnauthorized)
+			f.setMode(tr, mode)
 			s := startStream(t, f, 0, tr, TransportPoll)
 			select {
 			case _, ok := <-s.Events():
 				if ok {
-					t.Fatal("event from an unauthorized stream")
+					t.Fatal("event from a refused stream")
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("stream did not stop")
 			}
 			var ae *APIError
-			if !errors.As(s.Err(), &ae) || ae.Code != api.CodeUnauthorized {
-				t.Fatalf("Err() = %v, want unauthorized", s.Err())
+			if !errors.As(s.Err(), &ae) || ae.Code != code {
+				t.Fatalf("Err() = %v, want %s", s.Err(), code)
+			}
+			select {
+			case <-s.Connected():
+				t.Error("the stream says it connected")
+			default:
 			}
 			if got := f.connLog(); len(got) != 1 {
 				t.Errorf("connections %v, want no retry", got)
