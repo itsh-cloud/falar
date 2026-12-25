@@ -82,7 +82,8 @@ const resetWindow = time.Minute
 
 // Stream delivers the device's events from the relay over the best
 // transport that works. It ends when its context is cancelled or the relay
-// answers unauthorized or device_paused; Events is then closed and Err says why.
+// answers unauthorized or device_paused; Events is then closed and Err says
+// why.
 type Stream struct {
 	c         *Client
 	events    chan api.Event
@@ -154,8 +155,8 @@ func transportOrder(order []Transport) ([]Transport, error) {
 func (s *Stream) Events() <-chan api.Event { return s.events }
 
 // Err returns why the stream ended: the context's error, an *APIError with
-// code unauthorized or device_paused, or an invalid TransportEnv. It is nil while the
-// stream runs.
+// code unauthorized or device_paused, or an invalid TransportEnv. It is nil
+// while the stream runs.
 func (s *Stream) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

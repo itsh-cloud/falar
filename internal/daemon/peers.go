@@ -224,12 +224,15 @@ func (d *daemon) detectTick() {
 
 // tickAt advances process_uptime by the time since the previous tick, at
 // most cfg.detectEvery, and reachable_uptime by as much while the relay
-// answered within reachableWithin and does not pause this device, then checks liveness. answered records
-// a relay answer since the previous tick.
+// answered within reachableWithin, then checks liveness. answered records
+// a relay answer since the previous tick. A pause holds reachable_uptime
+// only when it covered the whole step: the relay says when it begins and
+// ends, so a short one at each tick must not stop the clock.
 func (d *daemon) tickAt(now time.Time, answered bool) {
 	d.mu.Lock()
 	prev := d.lastTick
 	d.lastTick = now
+	paused := !d.pausedSince.IsZero() && !d.pausedSince.After(prev)
 	d.mu.Unlock()
 	var step time.Duration
 	if !prev.IsZero() {
@@ -246,26 +249,30 @@ func (d *daemon) tickAt(now time.Time, answered bool) {
 		c.RelayAnsweredAt = sec
 	}
 	c.Process += step
-	if !c.RelayAnsweredAt.IsZero() && sec.Sub(c.RelayAnsweredAt) <= reachableWithin && !d.paused() {
+	if !c.RelayAnsweredAt.IsZero() && sec.Sub(c.RelayAnsweredAt) <= reachableWithin && !paused {
 		c.Reachable += step
+	}
+	var held time.Duration
+	if paused {
+		held = step
 	}
 	if err := d.store.SetClocks(c); err != nil {
 		d.log.Error("cannot store the uptime clocks", "err", err)
 		return
 	}
-	d.checkLiveness(now, c)
+	d.checkLiveness(now, c, held)
 }
 
 // checkLiveness raises and clears silent_peer, ack_missing and isolated
-// from the clocks c as stored.
-func (d *daemon) checkLiveness(now time.Time, c store.Clocks) {
+// from the clocks c as stored. held is the last step when a pause covered it.
+func (d *daemon) checkLiveness(now time.Time, c store.Clocks, held time.Duration) {
 	st := d.chain.State()
 	others := d.otherDevices(st)
 	byID, err := d.peersByID()
 	if err != nil {
 		d.logThrottled("cannot read peer positions", err)
 		// Without positions no own link counts as confirmed.
-		d.checkIsolation(now, st, others, nil, false, c)
+		d.checkIsolation(now, st, others, nil, false, c, held)
 		return
 	}
 	for _, e := range others {
@@ -278,7 +285,7 @@ func (d *daemon) checkLiveness(now time.Time, c store.Clocks) {
 		}
 		d.checkOwed(e.ID, p, c)
 	}
-	d.checkIsolation(now, st, others, byID, true, c)
+	d.checkIsolation(now, st, others, byID, true, c, held)
 }
 
 // checkOwed runs the missing-acknowledgement clock for peer.
@@ -311,11 +318,12 @@ func (d *daemon) checkOwed(peer devicekey.ID, p store.Peer, c store.Clocks) {
 // an unreadable input leaves out only the conditions it feeds and never
 // clears the alarm, and an unreadable clock raises it at once while a
 // condition holds. peersRead is false when the peer positions could not be
-// read.
-func (d *daemon) checkIsolation(now time.Time, st *chain.State, others []chain.Entry, peers map[devicekey.ID]store.Peer, peersRead bool, c store.Clocks) {
-	reasons, complete := []string(nil), true
+// read. A pause keeps confirmations away, so while nothing but one is
+// missing the clock does not count held; it is never cleared for a pause.
+func (d *daemon) checkIsolation(now time.Time, st *chain.State, others []chain.Entry, peers map[devicekey.ID]store.Peer, peersRead bool, c store.Clocks, held time.Duration) {
+	reasons, unconfirmed, complete := []string(nil), false, true
 	if len(others) > 0 {
-		reasons, complete = d.isolationReasons(now, st, others, peers)
+		reasons, unconfirmed, complete = d.isolationReasons(now, st, others, peers)
 		complete = complete && peersRead
 	}
 	since, running, err := d.metaUint(store.MetaIsolationSince)
@@ -339,7 +347,14 @@ func (d *daemon) checkIsolation(now time.Time, st *chain.State, others []chain.E
 			d.log.Error("cannot start the isolation clock", "err", err)
 		}
 		return
-	case c.Process-time.Duration(since)*time.Second < isolatedAfter:
+	}
+	if err == nil && held > 0 && unconfirmed && complete && len(reasons) == 1 {
+		since += uint64(held / time.Second)
+		if err := d.store.SetMeta(store.MetaIsolationSince, strconv.FormatUint(since, 10)); err != nil {
+			d.log.Error("cannot hold the isolation clock", "err", err)
+		}
+	}
+	if err == nil && c.Process-time.Duration(since)*time.Second < isolatedAfter {
 		return
 	}
 	summary := strings.Join(reasons, "; ")
@@ -364,16 +379,16 @@ func (d *daemon) checkIsolation(now time.Time, st *chain.State, others []chain.E
 	d.raise(warnIsolated, d.self.String(), summary, b.String())
 }
 
-// isolationReasons lists the isolation conditions that hold, and whether
-// every input was read. An input it cannot read is logged and leaves out
-// only the conditions it feeds; an unreadable confirmation start counts
-// every accepted own link.
-func (d *daemon) isolationReasons(now time.Time, st *chain.State, others []chain.Entry, peers map[devicekey.ID]store.Peer) ([]string, bool) {
+// isolationReasons lists the isolation conditions that hold, whether an
+// unconfirmed own link is among them, and whether every input was read. An
+// input it cannot read is logged and leaves out only the conditions it
+// feeds; an unreadable confirmation start counts every accepted own link.
+func (d *daemon) isolationReasons(now time.Time, st *chain.State, others []chain.Entry, peers map[devicekey.ID]store.Peer) (reasons []string, unconfirmed, complete bool) {
 	self, ok := st.Device(d.self)
 	if !ok {
-		return nil, true
+		return nil, false, true
 	}
-	complete := true
+	complete = true
 	own, err := d.store.OwnLinks()
 	if err != nil {
 		d.logThrottled("cannot read this device's own links for the isolation check", err)
@@ -391,20 +406,19 @@ func (d *daemon) isolationReasons(now time.Time, st *chain.State, others []chain
 			confirmed, heard = p.Seq, true
 		}
 	}
-	var reasons []string
-	unconfirmed, hasUnconfirmed := uint64(0), false
+	var last uint64 // the last unconfirmed own link
 	for _, o := range own {
 		switch {
 		case o.Status == store.OwnAccepted && o.Seq > from && (!heard || o.Seq > confirmed):
-			unconfirmed, hasUnconfirmed = o.Seq, true
+			last, unconfirmed = o.Seq, true
 		case o.Status == store.OwnPending:
 			reasons = append(reasons, fmt.Sprintf("the relay has not confirmed this device's change at chain position %d", o.Seq))
 		case o.Status == store.OwnRefused:
 			reasons = append(reasons, fmt.Sprintf("the relay refused this device's change at chain position %d", o.Seq))
 		}
 	}
-	if hasUnconfirmed && !d.paused() { // no confirmation reaches a paused device
-		reasons = append(reasons, fmt.Sprintf("no other device has confirmed this device's change at chain position %d", unconfirmed))
+	if unconfirmed {
+		reasons = append(reasons, fmt.Sprintf("no other device has confirmed this device's change at chain position %d", last))
 	}
 	if due := self.KeySince.Add(d.cfg.rotateEvery); !now.Before(due) {
 		reasons = append(reasons, "this device's key rotation has been due since "+due.UTC().Format(time.RFC3339))
@@ -422,7 +436,7 @@ func (d *daemon) isolationReasons(now time.Time, st *chain.State, others []chain
 		reasons = append(reasons, "the relay refused this device's token"+at+
 			" although the device list shows the device as active (run falar login to replace the token)")
 	}
-	return reasons, complete
+	return reasons, unconfirmed, complete
 }
 
 type raisedWarning struct {

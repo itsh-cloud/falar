@@ -99,7 +99,7 @@ func isolationReasons(t *testing.T, n *node) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, complete := n.d.isolationReasons(n.d.now(), st, n.d.otherDevices(st), byID)
+	r, _, complete := n.d.isolationReasons(n.d.now(), st, n.d.otherDevices(st), byID)
 	if !complete {
 		t.Fatal("an isolation input could not be read")
 	}

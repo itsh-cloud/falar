@@ -81,6 +81,7 @@ func (n *node) pause() {
 func (n *node) resume() {
 	n.t.Helper()
 	n.net.relay.pause(n.id, false)
+	n.d.checkPause()
 	eventually(n.t, "the end of the pause", func() bool { st := n.d.status(); return st.State == StateRunning && st.Connected })
 }
 
@@ -342,6 +343,10 @@ func TestPausedBackground(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the message", func() bool { return a.unread(sa.ID) == 1 })
+	eventually(t, "its acknowledgement", func() bool {
+		pending, err := a.d.store.ControlPending(b.id)
+		return err == nil && !pending && tn.relay.controlCount(a.id) > 0
+	})
 	a.pause()
 	time.Sleep(100 * time.Millisecond) // requests under way when it began
 	refused, log := tn.relay.refusals(), a.log.String()
@@ -380,15 +385,9 @@ func TestPausedBackground(t *testing.T) {
 		t.Errorf("the log grew by:\n%s", more)
 	}
 
-	// Its own rotation, which no other device can confirm now, is no sign of
-	// isolation.
-	st := a.d.chain.State()
-	peers, err := a.d.peersByID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rs, _ := a.d.isolationReasons(time.Now(), st, a.d.otherDevices(st), peers); len(rs) != 0 {
-		t.Errorf("isolation reasons %v", rs)
+	// Acknowledgements wait unsealed: a sealed one would grow stale.
+	if pending, err := a.d.store.ControlPending(b.id); err != nil || pending {
+		t.Errorf("a control envelope waits: %v %v", pending, err)
 	}
 
 	a.resume()
@@ -430,6 +429,111 @@ func TestPauseStopsReachableClock(t *testing.T) {
 	a.resume()
 	if c := reach(); c == was {
 		t.Error("the clock does not run after the pause")
+	}
+}
+
+// unconfirmedNet is a net whose alpha has an own link that beta never
+// confirms, with uptime ticks an hour apart. confirm ends that.
+func unconfirmedNet(t *testing.T) (a *node, clk *testClock, confirm func()) {
+	t.Helper()
+	clk = &testClock{}
+	tn := detectNet(t, clk, time.Hour, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	sa, sb := a.register("/w"), b.register("/w")
+	eventually(t, "the connection", func() bool { return a.d.status().Connected })
+	return a, clk, func() {
+		send(t, b, sb.ID, sa.ID, "here")
+		eventually(t, "the message", func() bool { return a.unread(sa.ID) == 1 })
+	}
+}
+
+func isolated(n *node) bool { return len(n.warnings(warnIsolated)) == 1 }
+
+// shortPause runs one tick inside a pause that begins right before it and
+// ends right after it.
+func shortPause(a *node, clk *testClock) {
+	a.t.Helper()
+	clk.add(a.d.cfg.detectEvery)
+	a.pause()
+	a.d.tickAt(clk.now(), true)
+	a.resume()
+}
+
+// A relay that pauses a device for a moment every few hours cannot keep
+// the isolation warning away.
+func TestShortPausesKeepIsolationClock(t *testing.T) {
+	a, clk, _ := unconfirmedNet(t)
+	a.d.tickAt(clk.now(), true)
+	for h := time.Duration(0); h < 24; h += 4 {
+		if isolated(a) {
+			t.Fatalf("warned after %d hours", h)
+		}
+		tick(a, clk, 3*time.Hour)
+		shortPause(a, clk)
+	}
+	tick(a, clk, time.Hour)
+	if !isolated(a) {
+		t.Fatal("no warning after 24 hours of running time")
+	}
+}
+
+// A pause that begins right before a tick and ends right after it stops
+// neither clock.
+func TestShortPauseCountsInFull(t *testing.T) {
+	a, clk, _ := unconfirmedNet(t)
+	tick(a, clk, time.Hour)
+	was, since := clocks(t, a), metaOf(t, a, store.MetaIsolationSince)
+	if since == "" {
+		t.Fatal("the isolation clock does not run")
+	}
+	shortPause(a, clk)
+	if c := clocks(t, a); c.Reachable-was.Reachable != time.Hour || c.Process-was.Process != time.Hour {
+		t.Errorf("clocks %+v, were %+v", c, was)
+	}
+	if v := metaOf(t, a, store.MetaIsolationSince); v != since {
+		t.Errorf("the isolation clock was moved from %s to %q", since, v)
+	}
+}
+
+// A warning that is up stays through a pause; only a confirmation clears it.
+func TestPauseKeepsIsolationWarning(t *testing.T) {
+	a, clk, confirm := unconfirmedNet(t)
+	tick(a, clk, 25*time.Hour)
+	if !isolated(a) {
+		t.Fatal("no warning")
+	}
+	a.pause()
+	tick(a, clk, 5*time.Hour)
+	if !isolated(a) {
+		t.Fatal("the pause cleared the warning")
+	}
+	a.resume()
+	tick(a, clk, time.Hour)
+	if !isolated(a) {
+		t.Fatal("the end of the pause cleared the warning")
+	}
+	confirm()
+	tick(a, clk, 0)
+	if isolated(a) || metaOf(t, a, store.MetaIsolationSince) != "" {
+		t.Fatal("the confirmation did not clear the warning")
+	}
+}
+
+// The isolation clock stands still in a long pause: what ran before it
+// counts afterwards, and the pause does not.
+func TestLongPauseHoldsIsolationClock(t *testing.T) {
+	a, clk, _ := unconfirmedNet(t)
+	tick(a, clk, 5*time.Hour)
+	a.pause()
+	tick(a, clk, 48*time.Hour) // the first of these steps began before the pause
+	a.resume()
+	tick(a, clk, 17*time.Hour)
+	if isolated(a) {
+		t.Fatal("warned after 23 hours of running time")
+	}
+	tick(a, clk, 2*time.Hour)
+	if !isolated(a) {
+		t.Fatal("the time before the pause does not count")
 	}
 }
 
