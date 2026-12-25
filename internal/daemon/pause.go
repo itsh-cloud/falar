@@ -19,6 +19,9 @@ const (
 	// pauseRetry is how often a paused device asks the relay for its stream
 	// again.
 	pauseRetry = time.Minute
+	// pauseKeepsBlobs is how long a pause leaves the uploads of incomplete
+	// sends on the relay for sure, which keeps them for a day.
+	pauseKeepsBlobs = time.Hour
 )
 
 // errPaused refuses what the relay does not serve a paused device.
@@ -102,12 +105,14 @@ func (d *daemon) endPause() {
 	if since.IsZero() {
 		return
 	}
-	// The relay may have deleted the blobs of sends still incomplete, so
-	// their files are uploaded again, from the spool.
-	if err := d.store.ClearFileBlobs(); err != nil {
-		d.log.Error("cannot reset the uploads", "err", err)
-	}
 	now := d.nowSecond()
+	// After a long pause the relay may have deleted the blobs of sends still
+	// incomplete, so their files are uploaded again, from the spool.
+	if now.Sub(since) >= pauseKeepsBlobs {
+		if err := d.store.ClearFileBlobs(); err != nil {
+			d.log.Error("cannot reset the uploads", "err", err)
+		}
+	}
 	d.setMetaTime(metaResumedAt, now)
 	if err := d.store.DeleteMeta(metaPausedSince); err != nil {
 		d.log.Error("cannot store the end of the pause", "err", err)
@@ -146,6 +151,16 @@ func (d *daemon) endPauseOn(ctx context.Context, s *relay.Stream) {
 		d.endPause()
 	case <-ctx.Done():
 	}
+}
+
+// pausedAgain reports whether this device is paused and the pause began
+// within pauseRetry of the end of the last one. The first answer that says
+// so has the stream asked at once, but a relay that takes the stream and
+// refuses the rest must not set the pace.
+func (d *daemon) pausedAgain() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return !d.pausedSince.IsZero() && d.pausedSince.Sub(d.resumedAt) < d.cfg.pauseRetry
 }
 
 // checkPause has a paused device ask for its stream now.

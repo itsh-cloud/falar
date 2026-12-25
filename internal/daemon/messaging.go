@@ -395,6 +395,8 @@ func (d *daemon) streamLoop(ctx context.Context) {
 		case err != nil && !errors.Is(err, context.Canceled):
 			d.log.Error("delivery stream ended", "err", err)
 			return
+		case d.pausedAgain():
+			d.waitPause(ctx)
 		}
 	}
 }
