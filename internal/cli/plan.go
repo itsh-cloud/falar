@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,16 +11,20 @@ import (
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/paths"
-	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
 )
 
 // How falar plan upgrade waits for the payment. Tests replace the times.
 var (
-	planWait     = 15 * time.Minute
-	planPollGap  = 5 * time.Second
-	planPollTime = 20 * time.Second // the longest one read may take
+	planWait    = 15 * time.Minute
+	planPollGap = 5 * time.Second
 )
+
+// planReadTime is the longest a read of the plan may keep the user waiting.
+const planReadTime = 20 * time.Second
+
+// errPlanWait ends the wait for a payment.
+var errPlanWait = errors.New("the payment did not come through in time")
 
 const (
 	planCountries = "https://falar.dev/countries"
@@ -69,7 +74,26 @@ func (c *CLI) plan(ctx context.Context, asJSON bool) error {
 // planText is the human output of falar plan.
 func (c *CLI) planText(p api.Plan) string {
 	st := c.outStyles()
-	var b block
+	s := c.planBlock(p).render(st) + "\n" + limitsTable(p).render(st)
+	if p.Use.Machines > p.Limits.Machines {
+		s += "\n" + st.warn(planMachinesOver) + "\n"
+	}
+	if month, ok := offer(p, api.IntervalMonth); ok {
+		s += "\n" + planName(month.Plan) + " costs " + price(month)
+		if year, ok := offer(p, api.IntervalYear); ok {
+			s += " or " + price(year)
+		}
+		s += ", VAT included: " + planLimits(month.Limits) + ".\n" + st.dim("falar plan upgrade buys it.") + "\n"
+	}
+	if p.Managed {
+		s += "\n" + st.dim("falar plan manage opens the customer page: payment method, invoices, monthly or yearly, cancel.") + "\n"
+	}
+	return s
+}
+
+// planBlock names p, how it is paid and what becomes of it.
+func (c *CLI) planBlock(p api.Plan) *block {
+	b := &block{}
 	name := planName(p.Plan)
 	if by := paidBy(p.Interval); by != "" {
 		name += ", " + by
@@ -85,26 +109,16 @@ func (c *CLI) planText(p api.Plan) string {
 	case p.RenewsAt != nil:
 		b.add("Renews:", txt(c.stamp(*p.RenewsAt)))
 	}
+	return b
+}
+
+func limitsTable(p api.Plan) *table {
 	t := newTable(column{head: "LIMIT"}, column{head: "USED", right: true}, column{head: "ALLOWED", right: true})
 	t.add(txt("Machines"), txt(fmt.Sprint(p.Use.Machines)), txt(fmt.Sprint(p.Limits.Machines)))
 	t.add(txt("Size of a file"), txt(""), txt(daemon.Size(p.Limits.FileBytes)))
 	t.add(txt("File uploads this month (UTC)"), txt(daemon.Size(p.Use.MonthBytes)), txt(daemon.Size(p.Limits.MonthBytes)))
 	t.add(txt("Files waiting on the relay"), txt(daemon.Size(p.Use.StoredBytes)), txt(daemon.Size(p.Limits.StoredBytes)))
-	s := b.render(st) + "\n" + t.render(st)
-	if p.Use.Machines > p.Limits.Machines {
-		s += "\n" + st.warn(planMachinesOver) + "\n"
-	}
-	if month, ok := offer(p, api.IntervalMonth); ok {
-		s += "\n" + planName(month.Plan) + " costs " + price(month)
-		if year, ok := offer(p, api.IntervalYear); ok {
-			s += " or " + price(year)
-		}
-		s += ", VAT included: " + planLimits(month.Limits) + ".\n" + st.dim("falar plan upgrade buys it.") + "\n"
-	}
-	if p.Managed {
-		s += "\n" + st.dim("falar plan manage opens the customer page: payment method, invoices, monthly or yearly, cancel.") + "\n"
-	}
-	return s
+	return t
 }
 
 // planName is a plan as texts name it; an unknown one keeps its own name.
@@ -225,7 +239,11 @@ func (c *CLI) checkout(ctx context.Context, term terminal, a adminAPI, r api.Pla
 	if !errors.As(err, &de) || de.Status != daemon.StatusTermsRequired {
 		return page, err
 	}
-	cfg, err := c.relayConfig(ctx)
+	creds, err := paths.LoadCredentials(c.Dirs)
+	if err != nil {
+		return page, err
+	}
+	_, cfg, err := c.relayConfig(ctx, creds.Relay)
 	if err != nil {
 		return page, err
 	}
@@ -247,23 +265,6 @@ func (c *CLI) checkout(ctx context.Context, term terminal, a adminAPI, r api.Pla
 	return page, nil
 }
 
-// relayConfig reads the settings of the relay this device is logged in to.
-func (c *CLI) relayConfig(ctx context.Context) (api.Config, error) {
-	creds, err := paths.LoadCredentials(c.Dirs)
-	if err != nil {
-		return api.Config{}, err
-	}
-	anon, err := relay.New(creds.Relay, "", c.HTTP)
-	if err != nil {
-		return api.Config{}, err
-	}
-	cfg, err := anon.Config(ctx)
-	if err != nil {
-		return api.Config{}, err
-	}
-	return cfg, checkTermsConfig(cfg)
-}
-
 // showPage prints page on t, after what to do there, and opens it in the
 // browser where there is one.
 func (c *CLI) showPage(t terminal, todo string, page api.PlanPage) error {
@@ -278,57 +279,60 @@ func (c *CLI) showPage(t terminal, todo string, page api.PlanPage) error {
 	return nil
 }
 
-// awaitPlan waits until the account has left the Free plan. A read that
-// fails is tried again over a new connection, which starts the daemon when
-// it is gone: neither its restart nor a lost connection ends the wait.
+// awaitPlan waits until the account has left the Free plan and says how the
+// wait ended.
 func (c *CLI) awaitPlan(ctx context.Context, term terminal, a adminAPI) error {
-	st := termStyles(term)
 	wait := c.waiting("Waiting for the payment")
-	for deadline := time.Now().Add(planWait); time.Now().Before(deadline); {
-		if !sleepFor(ctx, planPollGap) {
-			wait.end("")
-			term.Printf("\n%s\n", planAnyway)
-			return ctx.Err()
-		}
-		if a == nil {
-			var err error
-			if a, err = c.admin(); err != nil {
-				a = nil
-				continue
-			}
-		}
-		read, cancel := context.WithTimeout(ctx, planPollTime)
-		p, err := a.Plan(read)
-		cancel()
-		switch {
-		case notLoggedIn(err):
-			wait.end("")
-			term.Printf("%s\n", planAnyway)
-			return err
-		case err != nil:
-			a = nil
-		case p.Plan != api.PlanFree:
-			wait.end("")
-			term.Printf("%s\n", st.ok("The account is on "+escape(planName(p.Plan))+" now: "+planLimits(p.Limits)+"."))
-			term.Printf("This holds on all your machines. falar plan shows it, falar plan manage changes or cancels it.\n")
-			return nil
-		}
-	}
+	p, err := c.pollPlan(ctx, a)
 	wait.end("")
-	term.Printf("%s\n", st.warn(planNotActive))
-	return errShown
+	st := termStyles(term)
+	switch {
+	case errors.Is(err, errPlanWait):
+		term.Printf("%s\n", st.warn(planNotActive))
+		return errShown
+	case notLoggedIn(err):
+		term.Printf("%s\n", planAnyway)
+		return err
+	case err != nil: // an interrupt, whose ^C stands on the line
+		term.Printf("\n%s\n", planAnyway)
+		return err
+	}
+	term.Printf("%s\n", st.ok("The account is on "+escape(planName(p.Plan))+" now: "+planLimits(p.Limits)+"."))
+	term.Printf("This holds on all your machines. falar plan shows it, falar plan manage changes or cancels it.\n")
+	return nil
 }
 
-// sleepFor waits for d and reports whether ctx did not end first.
-func sleepFor(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
+// pollPlan reads the plan until the account has left the Free plan. A read
+// that fails is tried again over a new connection, which starts the daemon
+// when it is gone: neither its restart nor a lost connection ends the wait.
+func (c *CLI) pollPlan(ctx context.Context, a adminAPI) (api.Plan, error) {
+	for deadline := time.Now().Add(planWait); time.Now().Before(deadline); {
+		if err := sleepCtx(ctx, planPollGap); err != nil {
+			return api.Plan{}, err
+		}
+		if a == nil {
+			again, err := c.admin()
+			if err != nil {
+				continue // a stays nil; a failed dial returns a typed nil
+			}
+			a = again
+		}
+		p, err := readPlan(ctx, a)
+		switch {
+		case notLoggedIn(err), err == nil && p.Plan != api.PlanFree:
+			return p, err
+		case err != nil:
+			a = nil
+		}
 	}
+	return api.Plan{}, errPlanWait
+}
+
+// readPlan reads the plan within planReadTime.
+func readPlan(ctx context.Context, a adminAPI) (api.Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, planReadTime)
+	defer cancel()
+	return a.Plan(ctx)
 }
 
 // planManage runs falar plan manage: it opens the customer page.
@@ -361,9 +365,7 @@ const (
 // withdrawalPlan says what a withdrawal does to a paid plan, or "" without
 // one. A plan that cannot be read never keeps the user from withdrawing.
 func (c *CLI) withdrawalPlan(ctx context.Context, a adminAPI) string {
-	ctx, cancel := context.WithTimeout(ctx, planPollTime)
-	defer cancel()
-	p, err := a.Plan(ctx)
+	p, err := readPlan(ctx, a)
 	switch {
 	case notFound(err): // the relay has no plans
 		return ""
@@ -373,13 +375,12 @@ func (c *CLI) withdrawalPlan(ctx context.Context, a adminAPI) string {
 		return ""
 	}
 	text := "  Your " + escape(planName(p.Plan)) + " plan ends at once, together with your account.\n"
+	until := cmp.Or(p.EndsAt, p.RenewsAt)
 	switch {
 	case p.State == api.PlanPastDue:
 		text += "  Its last payment failed and is not tried again.\n"
-	case p.EndsAt != nil:
-		text += "  It is paid until " + c.stamp(*p.EndsAt) + ".\n"
-	case p.RenewsAt != nil:
-		text += "  It is paid until " + c.stamp(*p.RenewsAt) + ".\n"
+	case until != nil:
+		text += "  It is paid until " + c.stamp(*until) + ".\n"
 	}
 	return text + withdrawPlanRefund
 }

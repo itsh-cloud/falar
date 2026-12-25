@@ -162,7 +162,8 @@ func (d *daemon) uploadRefusal(ctx context.Context, code string, size int64) str
 		return refused + "it is larger than " + Size(l.FileBytes) + ", the most a file of this account may have" + hint
 	}
 	counted := max(size+filecrypt.Overhead, minBlobCount)
-	month, stored := Size(l.MonthBytes)+" of uploads per calendar month (UTC)", Size(l.StoredBytes)+" of files waiting on the relay at once"
+	month := Size(l.MonthBytes) + " of uploads per calendar month (UTC)"
+	stored := Size(l.StoredBytes) + " of files waiting on the relay at once"
 	switch {
 	case p.Use.MonthBytes+counted > l.MonthBytes:
 		return refused + "it would take the account over its limit of " + month + hint

@@ -33,7 +33,8 @@ const (
 	withdrawCancelable = "  Until the deletion you can stop it by logging in again with \"falar login\".\n" +
 		"  That is a new contract: you accept the limits and agree to the terms again.\n"
 	withdrawFinalEffect = "  This deletion cannot be stopped by logging in again: a login to this account\n" +
-		"  already stopped a deletion less than 30 days ago (see the section on termination\n  in the terms).\n" +
+		"  already stopped a deletion less than 30 days ago (see the section on termination\n" +
+		"  in the terms).\n" +
 		"  After the deletion you can sign up again; the new account starts empty.\n"
 	withdrawFree     = "  You pay nothing and owe nothing.\n"
 	withdrawFreePaid = "  The withdrawal itself costs nothing.\n"
