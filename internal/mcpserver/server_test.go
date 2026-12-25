@@ -40,6 +40,7 @@ type fakeDaemon struct {
 	peers    []daemon.Peer  // answers falar_sessions instead of the fixed list
 	status   *daemon.Status // answers falar_status instead of the fixed one
 	peersErr error
+	readErr  error
 	linksErr error
 	prepares []daemon.OpPrepare
 	// prepareErr refuses a prepare.
@@ -92,6 +93,9 @@ func (f *fakeDaemon) Read(_ context.Context, r daemon.ReadReq) (daemon.ReadRes, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastRead = r
+	if f.readErr != nil {
+		return daemon.ReadRes{}, f.readErr
+	}
 	ms := f.inbox
 	f.inbox, f.unread = nil, 0
 	return daemon.ReadRes{Messages: ms}, nil

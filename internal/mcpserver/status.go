@@ -66,6 +66,9 @@ func stateDetail(state string) (token, detail string) {
 	switch state {
 	case daemon.StateRunning:
 		return "running", "falar is running and connected to the relay."
+	case daemon.StatePaused:
+		return "paused", "This machine is paused, because the account has more machines than its plan allows: no messages can be sent or received on it. " +
+			"Messages sent to it wait on the relay for up to 7 days. Ask your user to run falar plan in a terminal, which shows the paused machines and what to do."
 	case daemon.StateNotSetUp:
 		return "not_set_up", "This device is not logged in to falar, so no messages can be sent or received. Ask the user to run falar login in a terminal."
 	case daemon.StateTokenRevoked:

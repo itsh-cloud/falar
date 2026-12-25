@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/protocol/devicekey"
 )
 
@@ -30,6 +31,47 @@ func TestStopTextsNameRejoin(t *testing.T) {
 		if strings.Contains(s, "falar ") || !strings.Contains(s, "Ask the user") {
 			t.Fatalf("alarm %q names a command or does not ask the user", s)
 		}
+	}
+}
+
+// TestPausedMachine: every tool answers at once with what the user can do.
+func TestPausedMachine(t *testing.T) {
+	const want = "This machine is paused, because the account has more machines than its plan allows: no messages can be sent or received on it. " +
+		"Messages sent to it wait on the relay for up to 7 days. Ask your user to run falar plan in a terminal, which shows the paused machines and what to do."
+	st := daemon.Status{State: daemon.StatePaused}
+	refused := &daemonclient.Error{Status: 409, Text: daemon.StatePaused}
+	f := &fakeDaemon{status: &st, sendErr: refused, peersErr: refused, readErr: refused, prepareErr: refused}
+	cs := connect(t, f)
+	for name, args := range map[string]map[string]any{
+		"falar_send":      {"to": "x", "text": "y"},
+		"falar_send_file": {"to": "x", "paths": []string{"/srv/a.txt"}},
+		"falar_sessions":  nil,
+		"falar_read":      nil,
+		"falar_wait":      nil,
+		toolLinkChange:    {"action": "invite", "label": "x"},
+		toolDeviceChange:  {"action": "approve"},
+	} {
+		if res := callTool(t, cs, name, args, nil); !res.IsError || toolText(res) != want {
+			t.Errorf("%s: %q", name, toolText(res))
+		}
+	}
+	for name, args := range map[string]map[string]any{"falar_links": nil, "falar_sent": nil, "falar_rename": {"name": "x"}} {
+		var out struct {
+			Notice string `json:"notice"`
+		}
+		if callTool(t, cs, name, args, &out); out.Notice != want {
+			t.Errorf("%s: notice %q", name, out.Notice)
+		}
+	}
+	var out statusOut
+	if callTool(t, cs, "falar_status", nil, &out); out.State != "paused" || out.Detail != want {
+		t.Errorf("status %q, %q", out.State, out.Detail)
+	}
+	// What is on this machine already is still handed out.
+	f.readErr, f.inbox = nil, []daemon.InMessage{{ID: "m1", Text: "earlier"}}
+	var read readOut
+	if callTool(t, cs, "falar_read", nil, &read); len(read.Messages) != 1 {
+		t.Errorf("read %+v", read)
 	}
 }
 
