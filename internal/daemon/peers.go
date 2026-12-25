@@ -108,10 +108,10 @@ func (d *daemon) metaUint(key string) (uint64, bool, error) {
 // that device in the same transaction. A device added at or after that link
 // has it in its chain already. A device whose current key cannot be had is
 // left for the next try, so one withheld key holds up no other device. In
-// a stop it announces only a revoke.
+// a stop it announces only a revoke, and in a pause nothing.
 func (d *daemon) announce(ctx context.Context) error {
 	want, ok, err := d.metaUint(store.MetaAnnounceSeq)
-	if err != nil || !ok {
+	if err != nil || !ok || d.paused() {
 		return err
 	}
 	st := d.chain.State()
@@ -224,7 +224,7 @@ func (d *daemon) detectTick() {
 
 // tickAt advances process_uptime by the time since the previous tick, at
 // most cfg.detectEvery, and reachable_uptime by as much while the relay
-// answered within reachableWithin, then checks liveness. answered records
+// answered within reachableWithin and does not pause this device, then checks liveness. answered records
 // a relay answer since the previous tick.
 func (d *daemon) tickAt(now time.Time, answered bool) {
 	d.mu.Lock()
@@ -246,7 +246,7 @@ func (d *daemon) tickAt(now time.Time, answered bool) {
 		c.RelayAnsweredAt = sec
 	}
 	c.Process += step
-	if !c.RelayAnsweredAt.IsZero() && sec.Sub(c.RelayAnsweredAt) <= reachableWithin {
+	if !c.RelayAnsweredAt.IsZero() && sec.Sub(c.RelayAnsweredAt) <= reachableWithin && !d.paused() {
 		c.Reachable += step
 	}
 	if err := d.store.SetClocks(c); err != nil {
@@ -403,7 +403,7 @@ func (d *daemon) isolationReasons(now time.Time, st *chain.State, others []chain
 			reasons = append(reasons, fmt.Sprintf("the relay refused this device's change at chain position %d", o.Seq))
 		}
 	}
-	if hasUnconfirmed {
+	if hasUnconfirmed && !d.paused() { // no confirmation reaches a paused device
 		reasons = append(reasons, fmt.Sprintf("no other device has confirmed this device's change at chain position %d", unconfirmed))
 	}
 	if due := self.KeySince.Add(d.cfg.rotateEvery); !now.Before(due) {

@@ -457,6 +457,13 @@ func (c *Client) PlanCheckout(ctx context.Context, r api.PlanCheckout) (api.Plan
 	return call[api.PlanPage](ctx, c, http.MethodPost, daemon.PathPlanCheckout, r)
 }
 
+// PlanMachines replaces the choice of the machines that stay active, on the
+// admin socket.
+func (c *Client) PlanMachines(ctx context.Context, keep []devicekey.ID) error {
+	_, err := call[struct{}](ctx, c, http.MethodPost, daemon.PathPlanMachines, api.PlanMachines{Keep: keep})
+	return err
+}
+
 // PlanPortal opens the account's customer page on the admin socket.
 func (c *Client) PlanPortal(ctx context.Context) (api.PlanPage, error) {
 	return call[api.PlanPage](ctx, c, http.MethodPost, daemon.PathPlanPortal, struct{}{})

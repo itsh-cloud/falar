@@ -291,8 +291,8 @@ func (d *daemon) approveClaimed(ctx context.Context, id string, agent bool) (App
 	if !api.ValidID(id) {
 		return Approving{}, userErr(http.StatusBadRequest, "invalid pairing ID")
 	}
-	if d.chain.Stops().Any() {
-		return Approving{}, errStopped
+	if err := d.blocked(); err != nil {
+		return Approving{}, err
 	}
 	d.approveMu.Lock()
 	defer d.approveMu.Unlock()
@@ -398,8 +398,8 @@ func (d *daemon) confirm(ctx context.Context, id string, r PairingConfirm) (Appr
 		d.failApproval(ctx, id)
 		return Approved{}, errNotApproved
 	}
-	if d.chain.Stops().Any() {
-		return Approved{}, errStopped
+	if err := d.blocked(); err != nil {
+		return Approved{}, err
 	}
 	if a.expires.Sub(d.now()) < minConfirmLeft {
 		d.failApproval(ctx, id)
@@ -620,6 +620,7 @@ func (d *daemon) revoke(ctx context.Context, dev devicekey.ID) (Revoked, error) 
 	if err != nil {
 		return Revoked{}, err
 	}
+	d.checkPause()
 	return Revoked{Seq: st.Seq()}, nil
 }
 

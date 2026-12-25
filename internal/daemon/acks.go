@@ -59,7 +59,7 @@ func (d *daemon) ackLoop(ctx context.Context) {
 // flushAcks seals the queued acknowledgements, up to envelope.MaxAcks per
 // recipient, into one control envelope each. A recipient whose control
 // lane still holds an unsent envelope gets none, so its acknowledgements
-// coalesce in the queue. Nothing is sealed in a stop.
+// coalesce in the queue. Nothing is sealed in a stop or a pause.
 func (d *daemon) flushAcks(ctx context.Context) {
 	targets, err := d.store.AckTargets()
 	if err != nil {
@@ -68,7 +68,7 @@ func (d *daemon) flushAcks(ctx context.Context) {
 	}
 	sealed := false
 	for _, to := range targets {
-		if ctx.Err() != nil || d.chain.Stops().Any() {
+		if ctx.Err() != nil || d.blocked() != nil {
 			break
 		}
 		pending, err := d.store.ControlPending(to)

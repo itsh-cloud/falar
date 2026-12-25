@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"falar.dev/falar/internal/daemon/store"
@@ -40,6 +41,7 @@ const (
 var inlineRefusals = map[string]bool{
 	api.CodeBadRequest: true, api.CodeNotFound: true, api.CodeDeviceNotActive: true, api.CodeTooLarge: true,
 	api.CodeForbidden: true, api.CodeLimitReached: true, api.CodeRateLimited: true,
+	api.CodeDevicePaused: true,
 }
 
 // queuedRefusals drop a queued message with a warning. The sender loop
@@ -55,8 +57,8 @@ var queuedRefusals = map[string]bool{
 // send with files, or one behind a send with files that still waits, is
 // queued for the upload loop (sendFiles, queueFileSend).
 func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
-	if d.chain.Stops().Any() {
-		return SendRes{}, errStopped
+	if err := d.blocked(); err != nil {
+		return SendRes{}, err
 	}
 	from, err := d.liveSession(r.FromSession)
 	if err != nil {
@@ -183,6 +185,9 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 		}
 		d.setStatus(id, store.SignedRefused)
 		d.release(dup)
+		if refusedPaused(perr) {
+			return SendRes{}, errPaused
+		}
 		return SendRes{}, userErr(http.StatusConflict, "%s", perr.Error())
 	}
 	d.log.Info("send queued after a failed post", "id", id, "err", perr)
@@ -270,9 +275,9 @@ func (d *daemon) senderLoop(ctx context.Context) {
 }
 
 // flushOutbox posts each recipient device's oldest due envelope until none
-// is due.
+// is due. A paused device posts nothing.
 func (d *daemon) flushOutbox(ctx context.Context) {
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && !d.paused() {
 		due, err := d.store.DueOut(d.now())
 		if err != nil {
 			d.log.Error("cannot read the outbox", "err", err)
@@ -310,8 +315,8 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 		}
 		return true
 	}
-	if ctx.Err() != nil {
-		return false
+	if ctx.Err() != nil || refusedPaused(err) {
+		return false // the envelope waits out a pause as it is
 	}
 	if control {
 		d.controlFailed(o, err)
@@ -369,10 +374,13 @@ func (d *daemon) streamLoop(ctx context.Context) {
 		d.mu.Lock()
 		d.stream, d.cancelStream, d.skipping = s, cancel, false
 		d.mu.Unlock()
+		var watch sync.WaitGroup
+		watch.Go(func() { d.endPauseOn(sctx, s) })
 		for ev := range s.Events() {
 			d.handleEvent(ctx, s, ev)
 		}
 		cancel()
+		watch.Wait()
 		err := s.Err()
 		switch {
 		case ctx.Err() != nil:
@@ -381,6 +389,9 @@ func (d *daemon) streamLoop(ctx context.Context) {
 			d.log.Error("the relay revoked this device's token")
 			d.markRevoked()
 			return
+		case refusedPaused(err):
+			d.beginPause()
+			d.waitPause(ctx)
 		case err != nil && !errors.Is(err, context.Canceled):
 			d.log.Error("delivery stream ended", "err", err)
 			return
@@ -646,7 +657,7 @@ func (d *daemon) arrival() <-chan struct{} {
 }
 
 // read hands out up to r.Limit unread messages of a session and deletes
-// their text.
+// their text. On a paused device it fails once there are none.
 func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 	s, err := d.session(r.Session)
 	if err != nil {
@@ -671,6 +682,9 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 	ms, err := d.store.Unread(s.ID, limit)
 	if err != nil {
 		return ReadRes{}, err
+	}
+	if len(ms) == 0 && d.paused() {
+		return ReadRes{}, errPaused
 	}
 	res := ReadRes{Messages: make([]InMessage, 0, len(ms))}
 	if len(ms) > 0 {
@@ -767,7 +781,7 @@ const stopPoll = time.Second
 
 // wait returns the unread messages of a session as soon as there are any,
 // or after r.Seconds (at most 50). In a stop, where nothing is readable, it
-// ends without any.
+// ends without any, and on a paused device as read does.
 func (d *daemon) wait(ctx context.Context, r WaitReq) (ReadRes, error) {
 	if _, err := d.session(r.Session); err != nil {
 		return ReadRes{}, err
@@ -786,7 +800,7 @@ waiting:
 		if err != nil {
 			return ReadRes{}, err
 		}
-		if n > 0 || d.chain.Stops().Any() {
+		if n > 0 || d.blocked() != nil {
 			break
 		}
 		select {

@@ -671,10 +671,13 @@ func (d *daemon) forgetTurn(id string) {
 }
 
 // push reports a session to the relay. A failure is retried by the next
-// maintenance run.
+// maintenance run. A paused device reports none until the pause ends.
 func (d *daemon) push(ctx context.Context, s store.Session) {
+	if d.paused() {
+		return
+	}
 	_, err := d.relay.PutSession(ctx, s.ID, api.SessionUpdate{Name: s.Name, Harness: s.Harness, Workdir: s.Workdir, Status: s.Status})
-	if err != nil {
+	if err != nil && !refusedPaused(err) {
 		d.log.Warn("cannot report a session to the relay", "session", s.ID, "err", err)
 	}
 }
@@ -859,6 +862,9 @@ func (d *daemon) dropPeers() {
 // each machine name taken from the verified chain. Sessions of devices that
 // are not active have no Machine.
 func (d *daemon) peers(ctx context.Context) ([]Peer, error) {
+	if d.paused() {
+		return nil, errPaused
+	}
 	d.mu.Lock()
 	if d.peerCache != nil && d.now().Sub(d.peersAt) < peersMaxAge {
 		out := append([]Peer(nil), d.peerCache...)

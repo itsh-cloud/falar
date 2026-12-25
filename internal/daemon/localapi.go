@@ -38,6 +38,7 @@ const (
 	StateRunning      = "running"
 	StateNotSetUp     = "not set up, run falar login"
 	StateTokenRevoked = "the relay no longer accepts this device's token; run falar login in a terminal"
+	StatePaused       = "this machine is paused: the account has more machines than its plan allows; falar plan shows which ones are paused and what to do"
 )
 
 // TextStopped refuses a send, an approval or a link change in a stop.
@@ -727,6 +728,9 @@ func (sv *server) adminRoutes() []adminRoute {
 		{"POST " + PathPlanCheckout, "", route(sv, (*daemon).planCheckout)},
 		{"POST " + PathPlanPortal, "", route(sv, func(d *daemon, ctx context.Context, _ struct{}) (api.PlanPage, error) {
 			return d.planPortal(ctx)
+		})},
+		{"POST " + PathPlanMachines, "", route(sv, func(d *daemon, ctx context.Context, r api.PlanMachines) (struct{}, error) {
+			return struct{}{}, d.planMachines(ctx, r)
 		})},
 		// Served set up or not: every command asks before it confirms.
 		{"POST " + PathTerminalCheck, "is the check itself", func(w http.ResponseWriter, r *http.Request) {

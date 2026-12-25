@@ -20,6 +20,7 @@ const (
 	PathPlan         = "/plan"
 	PathPlanCheckout = "/plan/checkout"
 	PathPlanPortal   = "/plan/portal"
+	PathPlanMachines = "/plan/machines"
 )
 
 // StatusTermsRequired answers a checkout that has to carry the relay's
@@ -28,6 +29,9 @@ const StatusTermsRequired = http.StatusPreconditionRequired
 
 // TextNoPlans answers a plan request at a relay without the plan routes.
 const TextNoPlans = "this relay has no plans"
+
+// TextNoChoice answers a choice of machines at a relay that pauses none.
+const TextNoChoice = "this relay does not pause machines, so there is nothing to choose"
 
 // Hosts of the payment page and the customer page.
 const (
@@ -68,6 +72,7 @@ func (d *daemon) plan(ctx context.Context) (api.Plan, error) {
 	case err != nil:
 		return api.Plan{}, d.accountFailure("cannot read the plan", err)
 	}
+	d.notePlan(p)
 	return p, nil
 }
 
