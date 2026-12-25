@@ -72,10 +72,30 @@ func freePlan() api.Plan {
 		}}
 }
 
+// proPlan is paid until 2027-01-24 09:00, and so is endingPlan.
 func proPlan() api.Plan {
 	renews := time.Date(2027, 1, 24, 9, 0, 0, 0, time.UTC)
 	return api.Plan{Plan: api.PlanPro, State: api.PlanActive, Interval: api.IntervalMonth, RenewsAt: &renews, Managed: true,
 		Limits: proLimits, Use: api.PlanUse{Machines: 3, MonthBytes: 2 << 30}}
+}
+
+func endingPlan() api.Plan {
+	p := proPlan()
+	p.State, p.RenewsAt, p.EndsAt = api.PlanEnding, nil, p.RenewsAt
+	return p
+}
+
+func pastDuePlan() api.Plan {
+	p := proPlan()
+	p.State, p.RenewsAt = api.PlanPastDue, nil
+	return p
+}
+
+// givenPlan is a plan nobody pays for.
+func givenPlan() api.Plan {
+	p := proPlan()
+	p.Plan, p.Interval, p.RenewsAt, p.Managed = api.PlanBusiness, "", nil, false
+	return p
 }
 
 // planHarness is a logged-in device whose reads of the plan answer plans in
@@ -94,31 +114,23 @@ func planHarness(t *testing.T, plans ...api.Plan) *harness {
 }
 
 func TestPlanOutput(t *testing.T) {
-	ends := time.Date(2027, 1, 24, 9, 0, 0, 0, time.UTC)
-	ending, pastDue, over, given := proPlan(), proPlan(), freePlan(), proPlan()
-	ending.State, ending.RenewsAt, ending.EndsAt = api.PlanEnding, nil, &ends
-	pastDue.State, pastDue.RenewsAt = api.PlanPastDue, nil
+	over := freePlan()
 	over.Use.Machines, over.Offers, over.Managed = 5, nil, true
-	given.Plan, given.Interval, given.RenewsAt, given.Managed = api.PlanBusiness, "", nil, false
-	for name, p := range map[string]api.Plan{"plan-free": freePlan(), "plan-pro": proPlan(), "plan-ending": ending, "plan-past-due": pastDue,
-		"plan-over": over, "plan-given": given} {
+	check := func(name string, p api.Plan, args ...string) {
 		t.Run(name, func(t *testing.T) {
-			code, out, errOut := planHarness(t, p).runSplit(nil, "plan")
+			code, out, errOut := planHarness(t, p).runSplit(nil, args...)
 			if code != 0 || errOut != "" {
 				t.Fatalf("exit %d: %s", code, errOut)
 			}
 			checkGolden(t, name, out)
 		})
 	}
-	for name, p := range map[string]api.Plan{"plan-free.json": freePlan(), "plan-pro.json": proPlan()} {
-		t.Run(name, func(t *testing.T) {
-			code, out, errOut := planHarness(t, p).runSplit(nil, "plan", "--json")
-			if code != 0 || errOut != "" {
-				t.Fatalf("exit %d: %s", code, errOut)
-			}
-			checkGolden(t, name, out)
-		})
+	for name, p := range map[string]api.Plan{"plan-free": freePlan(), "plan-pro": proPlan(), "plan-ending": endingPlan(),
+		"plan-past-due": pastDuePlan(), "plan-over": over, "plan-given": givenPlan()} {
+		check(name, p, "plan")
 	}
+	check("plan-free.json", freePlan(), "plan", "--json")
+	check("plan-pro.json", proPlan(), "plan", "--json")
 }
 
 func TestPlanUnavailable(t *testing.T) {
@@ -166,16 +178,16 @@ func TestPlanUpgradeOutlastsFailures(t *testing.T) {
 	h.admin.planReads = []planRead{{p: freePlan()}, {err: errors.New("connection refused")},
 		{err: &daemonclient.Error{Status: http.StatusBadGateway, Text: "the relay could not be reached"}},
 		{err: &daemonclient.Error{Status: http.StatusServiceUnavailable, Text: daemon.TextLoading}}, {p: proPlan()}}
-	first := 0
-	h.adminErr = func(dial int) error {
-		if h.admin.plans == 2 && first < 3 {
-			first++
+	failed := 0
+	h.adminErr = func() error {
+		if h.admin.plans == 2 && failed < 3 {
+			failed++
 			return daemonclient.ErrNoDaemon
 		}
 		return nil
 	}
-	if code, out := h.run(nil, "plan", "upgrade"); code != 0 || first != 3 || !strings.HasSuffix(h.term.output(), activeText) {
-		t.Fatalf("exit %d after %d failed dials:\n%s\nterminal:\n%s", code, first, out, h.term.output())
+	if code, out := h.run(nil, "plan", "upgrade"); code != 0 || failed != 3 || !strings.HasSuffix(h.term.output(), activeText) {
+		t.Fatalf("exit %d after %d failed dials:\n%s\nterminal:\n%s", code, failed, out, h.term.output())
 	}
 }
 
@@ -210,14 +222,12 @@ func TestPlanUpgradeEndsWithout(t *testing.T) {
 }
 
 func TestPlanUpgradeRefused(t *testing.T) {
-	ending, given, unsold := proPlan(), proPlan(), freePlan()
-	ending.State = api.PlanEnding
-	given.Plan, given.Managed = api.PlanBusiness, false
+	unsold := freePlan()
 	unsold.Offers = nil
 	for want, p := range map[string]api.Plan{
 		"the account is on Pro already; falar plan manage changes how it is paid":  proPlan(),
-		"the account is on Pro already, until it ends; falar plan manage keeps it": ending,
-		"the account is on Business already":                                       given,
+		"the account is on Pro already, until it ends; falar plan manage keeps it": endingPlan(),
+		"the account is on Business already":                                       givenPlan(),
 		"this relay does not sell this plan at the moment":                         unsold,
 	} {
 		h := planHarness(t, p)
@@ -248,24 +258,20 @@ func TestPlanManage(t *testing.T) {
 
 func TestPlanOpensBrowser(t *testing.T) {
 	for name, c := range map[string]struct {
-		env    map[string]string
-		bins   []string
-		err    error
-		opened bool
+		ssh       string
+		installed bool
+		err       error
+		opened    bool
 	}{
-		"display":        {env: map[string]string{"DISPLAY": ":0"}, bins: []string{"xdg-open", "open"}, opened: true},
-		"not installed":  {env: map[string]string{"DISPLAY": ":0"}},
-		"does not start": {env: map[string]string{"DISPLAY": ":0"}, bins: []string{"xdg-open", "open"}, err: errors.New("no")},
-		"over SSH":       {env: map[string]string{"DISPLAY": ":0", "SSH_CONNECTION": "x"}, bins: []string{"xdg-open", "open"}},
+		"display":        {installed: true, opened: true},
+		"not installed":  {},
+		"does not start": {installed: true, err: errors.New("no")},
+		"over SSH":       {ssh: "x", installed: true},
 	} {
 		h := planHarness(t, proPlan())
-		h.admin.pageURL, h.browseErr, h.bins = manageURL, c.err, map[string]bool{}
-		for _, b := range c.bins {
-			h.bins[b] = true
-		}
-		for k, v := range c.env {
-			h.env[k] = v
-		}
+		h.admin.pageURL, h.browseErr = manageURL, c.err
+		h.bins = map[string]bool{"xdg-open": c.installed, "open": c.installed}
+		h.env["DISPLAY"], h.env["SSH_CONNECTION"] = ":0", c.ssh
 		code, out := h.run(nil, "plan", "manage")
 		if code != 0 || !strings.Contains(h.term.output(), "\n  "+manageURL+"\n") || strings.Contains(h.term.output(), "opens in your browser") != c.opened {
 			t.Errorf("%s: exit %d:\n%s\nterminal:\n%s", name, code, out, h.term.output())
@@ -274,20 +280,12 @@ func TestPlanOpensBrowser(t *testing.T) {
 			t.Errorf("%s: started %q", name, h.started)
 		}
 	}
-	for want, c := range map[string]struct {
-		goos string
-		env  map[string]string
-	}{
-		"open":     {"darwin", nil},
-		"xdg-open": {"linux", map[string]string{"WAYLAND_DISPLAY": "wayland-0"}},
-		"":         {"linux", nil},
+	for _, c := range []struct{ goos, set, want string }{
+		{"darwin", "", "open"}, {"darwin", "SSH_TTY", ""}, {"linux", "WAYLAND_DISPLAY", "xdg-open"}, {"linux", "", ""},
 	} {
-		if got := browserOpener(c.goos, func(k string) string { return c.env[k] }); got != want {
-			t.Errorf("%s: %q, want %q", c.goos, got, want)
+		if got := browserOpener(c.goos, func(k string) string { return map[string]string{c.set: "x"}[k] }); got != c.want {
+			t.Errorf("%s with %q: %q, want %q", c.goos, c.set, got, c.want)
 		}
-	}
-	if got := browserOpener("darwin", func(k string) string { return map[string]string{"SSH_TTY": "/dev/ttys1"}[k] }); got != "" {
-		t.Errorf("macOS over SSH: %q", got)
 	}
 }
 
@@ -322,14 +320,17 @@ func TestPlanUpgradeTerms(t *testing.T) {
 		t.Errorf("checkouts %+v", h.admin.checkouts)
 	}
 
-	for name, answers := range map[string][]string{"limits": {"n"}, "terms": {"y", "n"}} {
+	for name, c := range map[string]struct {
+		answers []string
+		says    string
+	}{"limits": {[]string{"n"}, planUpgradeDeclined}, "terms": {[]string{"y", "n"}, declined}} {
 		h, _ := termsPlanHarness(t)
-		h.term.answer(answers...)
+		h.term.answer(c.answers...)
 		code, out := h.run(nil, "plan", "upgrade")
 		if code != 1 || len(h.admin.checkouts) != 1 || strings.Contains(h.term.output(), payURL) {
 			t.Errorf("no to the %s: exit %d, %+v", name, code, h.admin.checkouts)
 		}
-		if !strings.Contains(out+h.term.output(), map[string]string{"limits": planUpgradeDeclined, "terms": declined}[name]) {
+		if !strings.Contains(out+h.term.output(), c.says) {
 			t.Errorf("no to the %s:\n%s\nterminal:\n%s", name, out, h.term.output())
 		}
 	}
@@ -344,11 +345,6 @@ func TestPlanUpgradeTerms(t *testing.T) {
 }
 
 func TestWithdrawPaidPlan(t *testing.T) {
-	ends := time.Date(2027, 1, 24, 9, 0, 0, 0, time.UTC)
-	ending, pastDue, given := proPlan(), proPlan(), proPlan()
-	ending.State, ending.RenewsAt, ending.EndsAt = api.PlanEnding, nil, &ends
-	pastDue.State, pastDue.RenewsAt = api.PlanPastDue, nil
-	given.Plan, given.Interval, given.RenewsAt = api.PlanBusiness, "", nil
 	const (
 		head   = "  Your Pro plan ends at once, together with your account.\n"
 		until  = "  It is paid until 2027-01-24 09:00.\n"
@@ -361,10 +357,10 @@ func TestWithdrawPaidPlan(t *testing.T) {
 		want string
 	}{
 		"active":        {planRead{p: proPlan()}, head + until + refund},
-		"ending":        {planRead{p: ending}, head + until + refund},
-		"past due":      {planRead{p: pastDue}, head + "  Its last payment failed and is not tried again.\n" + refund},
+		"ending":        {planRead{p: endingPlan()}, head + until + refund},
+		"past due":      {planRead{p: pastDuePlan()}, head + "  Its last payment failed and is not tried again.\n" + refund},
 		"free":          {planRead{p: freePlan()}, ""},
-		"nobody pays":   {planRead{p: given}, ""},
+		"nobody pays":   {planRead{p: givenPlan()}, ""},
 		"not read":      {planRead{err: errors.New("no")}, withdrawPlanUnknown},
 		"an old daemon": {planRead{err: daemonclient.ErrOldDaemon}, withdrawPlanUnknown},
 	} {

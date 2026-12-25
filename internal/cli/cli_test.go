@@ -268,11 +268,10 @@ type harness struct {
 	runHere  func(ctx context.Context, name string, args ...string) error
 	output   outputFunc
 	// started records the programs StartDetached started, which browseErr
-	// fails; redials counts the connections to the admin socket.
+	// fails; adminErr fails a connection to the admin socket.
 	started   [][]string
 	browseErr error
-	redials   int
-	adminErr  func(dial int) error
+	adminErr  func() error
 	spin      bool // standard output shows spinners, as on a styled terminal
 	// now and loc are the CLI's clock and time zone.
 	now time.Time
@@ -428,9 +427,8 @@ func (h *harness) runIO(ctx context.Context, stdin io.Reader, out, errOut io.Wri
 		StartDaemon: func() error { h.starts++; return h.startErr },
 		SpawnDaemon: func() error { h.spawns++; return nil },
 		Admin: func() (adminAPI, error) {
-			h.redials++
 			if h.adminErr != nil {
-				if err := h.adminErr(h.redials); err != nil {
+				if err := h.adminErr(); err != nil {
 					return nil, err
 				}
 			}
