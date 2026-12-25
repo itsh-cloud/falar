@@ -114,8 +114,8 @@ func (d *daemon) pickRevoke(arg string) (DeviceInfo, error) {
 
 // startApproval runs the first step of the device approval o: it offers to
 // the joiner and returns the code. An approval that fails to start ends the
-// operation, since its pairing cannot be offered to again. agent is as for
-// approveClaimed.
+// operation, also at the machine limit, where the pairing stays open for a new
+// approval. agent is as for approveClaimed.
 func (d *daemon) startApproval(ctx context.Context, o store.Op, agent bool) (OpResult, error) {
 	// Claimed first, so that a refusal leaves o waiting.
 	release, err := d.claimApproval(o.Pairing)
