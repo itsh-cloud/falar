@@ -198,7 +198,7 @@ func init() {
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.plan(ctx, p.has("--json")) }},
 		{path: "plan upgrade", name: "plan upgrade [--yearly]", group: groupAccount, summary: "Buy the Pro plan",
 			details: "Open the payment page of the Pro plan, in the browser where there is one, and wait until the\n" +
-				"payment is through. The plan applies on all machines, also when this command has ended before.\n" +
+				"payment is through. The plan applies on all machines, also if this command ends before that.\n" +
 				"It needs a terminal of your own.",
 			flags: []flagSpec{{"--yearly", "", "Pay once a year instead of monthly"}},
 			run:   func(c *CLI, ctx context.Context, p parsed) error { return c.planUpgrade(ctx, p.has("--yearly")) }},

@@ -1,7 +1,7 @@
 Usage: falar plan upgrade [--yearly]
 
 Open the payment page of the Pro plan, in the browser where there is one, and wait until the
-payment is through. The plan applies on all machines, also when this command has ended before.
+payment is through. The plan applies on all machines, also if this command ends before that.
 It needs a terminal of your own.
 
   --yearly  Pay once a year instead of monthly
