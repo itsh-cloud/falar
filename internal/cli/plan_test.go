@@ -352,7 +352,7 @@ func TestWithdrawPaidPlan(t *testing.T) {
 	const (
 		head   = "  Your Pro plan ends at once, together with your account.\n"
 		until  = "  It is paid until 2027-01-24 09:00.\n"
-		refund = "  If you bought it 14 days ago or less, all you paid for it is refunded.\n  Otherwise nothing is refunded.\n"
+		refund = "  If you bought it 14 days ago or less, all you paid for it is refunded.\n  Otherwise nothing is refunded, unless it is a yearly plan that has renewed.\n"
 		back   = "  Logging in again to stop the deletion does not bring a paid plan back.\n"
 		free   = "  You pay nothing and owe nothing.\n"
 	)
