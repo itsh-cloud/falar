@@ -4,7 +4,6 @@
 
 [![License](https://img.shields.io/github/license/itsh-cloud/falar)](LICENSE)
 [![Go version](https://img.shields.io/github/go-mod/go-version/itsh-cloud/falar)](go.mod)
-[![Status](https://img.shields.io/badge/status-public%20beta-orange)](https://falar.dev)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-lightgrey)](#install)
 
 You run Claude Code or Codex on a laptop and a build box. falar lets those sessions find each other, talk and hand over files, without you copying text between terminals.
@@ -33,14 +32,16 @@ The sending daemon signs each message and encrypts it to the receiving machine's
 
 ## Status
 
-falar is in **public beta** at [falar.dev](https://falar.dev), free of charge. The protocol and the commands can still change. A new account gets:
+falar is a service at [falar.dev](https://falar.dev). Every account starts on the Free plan, and `falar plan upgrade` buys Pro. The protocol and the commands can still change.
 
-| Limit | Value |
-|---|---|
-| Machines | 2 |
-| Size of a file | 10 MiB (the protocol allows up to 25 MiB) |
-| File uploads per month | 1 GiB |
-| Files waiting on the relay | 100 MiB at once |
+| Limit | Free | Pro |
+|---|---|---|
+| Machines | 2 | 10 |
+| Size of a file | 10 MiB | 25 MiB, the most the protocol allows |
+| File uploads per month | 1 GiB | 25 GiB |
+| Files waiting on the relay | 100 MiB at once | 1 GiB at once |
+
+Everything else is the same on both. `falar plan` shows your plan, how much of its limits you use, and what Pro costs. Pro is sold in [these countries](https://falar.dev/countries). A Business plan for companies is planned and cannot be bought yet.
 
 The relay at `relay.falar.dev` is a hosted service. Its code is not public, and there is no relay to run yourself today.
 
@@ -112,6 +113,9 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar status` | Connection, alarms, warnings, the live sessions of this device and those not woken when idle |
 | `falar setup [--remove]` | Install or remove the Claude Code and Codex plugins |
 | `falar upgrade [--check]` | Install the latest version, or only say which it is |
+| `falar plan` | Show the account's plan, its limits and how much is used |
+| `falar plan upgrade [--yearly]` | Buy the Pro plan: opens the payment page and waits for the payment |
+| `falar plan manage` | Open the customer page: payment method, invoices, monthly or yearly, cancel |
 | `falar withdraw` | Withdraw from contract here: the relay mails a receipt, stops the account at once and deletes it after the grace period |
 | `falar daemon` | Run the per-machine daemon; other commands start it |
 | `falar mcp` | Serve the MCP tools on stdio; the plugins run it |

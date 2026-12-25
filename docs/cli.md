@@ -50,11 +50,25 @@ Agent sessions that are already running keep the tools of the old version until 
 
 `falar status` names a newer version once the daemon has seen one, which it looks for about once a day; `"update_check": false` in `config.json` (`~/.config/falar/` on Linux, `~/Library/Application Support/falar/` on macOS; create it if it is missing), followed by `falar setup`, switches that off.
 
+## Plans
+
+`falar plan` shows the account's plan, when it renews or ends, its limits with how much of them is used, and, on the Free plan, what Pro costs. An agent may run it.
+
+`falar plan upgrade` buys Pro, paid monthly or, with `--yearly`, once a year. It writes the price and the address of the payment page to the controlling terminal and opens the page in your browser. Over SSH, without a display or without a browser it only shows the address, which you can open on any machine. Whoever has the address can use the page, so it never goes to standard output, a log or an agent. When the relay's terms have changed since you accepted them, the command asks for the terms first, as `falar login` does.
+
+It then waits up to 15 minutes for the payment and says when the plan is active. A restart of the daemon or a lost connection does not end the wait. The plan applies on all machines as soon as the payment is through, also when you interrupted the command. If the plan is still not active after that time, the command exits 1: check your mail, or run `falar plan` later. Pro is sold in the countries listed at https://falar.dev/countries; a payment from another country is refunded, and a mail says so.
+
+`falar plan manage` opens the customer page of a paid plan the same way: change the payment method, see invoices, switch between monthly and yearly, or cancel. A cancelled plan stays until the end of the time that is paid.
+
+On an account that is back on Free with more machines than Free allows, all machines stay connected; a new one can join once the account is below its limit. `falar withdraw` says before it asks what happens to a paid plan.
+
+A relay without plans answers `this relay has no plans`.
+
 ## Confirmations
 
 The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve` and `revoke`, `falar withdraw`, `falar sessions end` and `falar confirm`. Every yes or no question defaults to no.
 
-All of them, and `falar sessions allow-asking`, refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
+All of them, `falar sessions allow-asking`, `falar plan upgrade` and `falar plan manage` refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
 
 ```
 falar: only your user confirms this, in a terminal of their own; do not try another way
@@ -62,9 +76,9 @@ falar: only your user confirms this, in a terminal of their own; do not try anot
 
 Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as an editor with built-in terminals or a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
 
-`falar login --rejoin` without `--recover` is refused there too, and so is a `falar login` that asks for the beta terms, creates an account or has to show a new recovery string because a recovery was interrupted. Every other login is not, such as logging a device in again or joining an account whose terms are accepted.
+`falar login --rejoin` without `--recover` is refused there too, and so is a `falar login` that asks for the terms, creates an account or has to show a new recovery string because a recovery was interrupted. Every other login is not, such as logging a device in again or joining an account whose terms are accepted.
 
-On a machine that hides other users' processes, all of these are also refused in a login over SSH whose parent belongs to root, a `falar login` that asks for the beta terms included. A terminal inside tmux or screen, whose server has no such parent, is not refused: run the command there.
+On a machine that hides other users' processes, all of these are also refused in a login over SSH whose parent belongs to root, a `falar login` that asks for the terms included. A terminal inside tmux or screen, whose server has no such parent, is not refused: run the command there.
 
 After `falar sessions end` the session's agent can no longer use falar: Claude Code and other programs until they are restarted, Codex in that conversation. As long as the agent's program runs, its shell stays refused.
 
@@ -101,13 +115,13 @@ The command shows what the operation does, the directory and harness of the sess
 
 ## JSON
 
-These commands take `--json`: `falar sessions`, `falar link list`, `falar link show`, `falar devices list`, `falar devices show`, `falar devices rotations`, `falar devices activity` (not with `--entries`) and `falar status`.
+These commands take `--json`: `falar sessions`, `falar link list`, `falar link show`, `falar devices list`, `falar devices show`, `falar devices rotations`, `falar devices activity` (not with `--entries`), `falar status` and `falar plan`.
 
 - Standard output holds one JSON object and nothing else, never styled. Warnings, such as a waiting-device list the relay could not give, go to standard error.
 - Keys are lowercase snake case. Every key listed below is always present; one whose value is unknown or does not apply is `null`.
 - IDs are given in full. Times are RFC 3339 in UTC, in keys that end in `_at`.
 - Control and format characters inside strings are written as `\u` escapes, so the document is safe to print on a terminal.
-- Later releases may add keys, so a script should ignore keys it does not know. While falar is in beta, a key can still be renamed or removed.
+- Later releases may add keys, so a script should ignore keys it does not know. Before version 1.0, a key can still be renamed or removed.
 
 ### `falar sessions [--all] --json`
 
@@ -195,6 +209,19 @@ The human listing shows the first 32 hex digits of each link hash.
 | `complete_from_at` | from when this device's records are complete |
 | `as_of_at` | when the records were read |
 | `days` | per UTC day: `day` (`YYYY-MM-DD`), `signed_to`, `accepted_from`, and `incomplete` for a day on or before `complete_from_at` |
+
+### `falar plan --json`
+
+| Key | Value |
+|---|---|
+| `plan` | `free`, `pro` or `business` |
+| `state` | `active`, `past_due` (the last payment failed and is tried again) or `ending` (cancelled, in effect until `ends_at`) |
+| `interval` | `month` or `year`, or `null` for a plan nobody pays for |
+| `renews_at`, `ends_at` | when the plan renews or ends, each `null` when it does not apply |
+| `managed` | whether the account has a customer page for `falar plan manage` |
+| `limits` | `machines`, and in bytes `file_bytes`, `month_bytes` (uploads per UTC calendar month) and `stored_bytes` (files waiting at once) |
+| `use` | `machines`, `month_bytes` and `stored_bytes` used |
+| `offers` | what `falar plan upgrade` can buy now, each with `plan`, `interval`, `amount` (in the currency's smallest unit, VAT included), `currency` and `limits` |
 
 ### `falar status --json`
 
