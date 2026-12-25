@@ -20,21 +20,21 @@ import (
 const (
 	privacyLines = "Before you log in: how falar handles personal data\n  https://falar.dev/privacy\n"
 	termsText    = "Beta terms, version beta-1\n\nSection 1 of the terms.\n"
-	termsQ       = "Do you agree to the beta terms? [y/N/t] "
-	declined     = "the beta terms were not accepted; nothing was changed"
+	termsQ       = "Do you agree to the terms? [y/N/t] "
+	declined     = "the terms were not accepted; nothing was changed"
 	limitsText   = "falar is a free beta. It is unfinished.\n\n  1. No availability is guaranteed.\n"
-	limitsQ      = "Do you accept these beta limits? [y/N] "
+	limitsQ      = "Do you accept these limits? [y/N] "
 	limitsNo     = `Nothing was created. You can run "falar login" again at any time.`
-	withdrawLine = `You can withdraw from this contract within 14 days: run "falar withdraw". Details: § 11 of the terms.` + "\n"
+	withdrawLine = `You can withdraw from this contract within 14 days: run "falar withdraw". Details: the section on the right of withdrawal in the terms.` + "\n"
 )
 
 // termsBlock is what the terminal shows before the terms question for
 // cfg, after the limits question.
 func termsBlock(cfg api.Config) string {
-	return "To continue you need to agree to the beta terms, version " + cfg.TermsVersion + ":\n" +
+	return "To continue you need to agree to the terms, version " + cfg.TermsVersion + ":\n" +
 		"  " + cfg.TermsURL + "\n" +
 		"  (German original and English translation; you can save or print them there)\n" +
-		"  Consumers have a 14-day right of withdrawal, explained in § 11. To withdraw online: falar withdraw\n" +
+		"  Consumers have a 14-day right of withdrawal, explained in their section on the right of withdrawal. To withdraw online: falar withdraw\n" +
 		"  A copy of the terms is mailed to your account's address.\n" +
 		"Type t to read the terms here.\n"
 }
@@ -118,7 +118,7 @@ func TestEmailLoginClosedBetaLine(t *testing.T) {
 		}
 		want := "A login code was sent to a@example.org.\n"
 		if beta {
-			want = "If this address is invited, a code is on its way. falar is in a closed beta: https://falar.dev\n"
+			want = "If this address is invited, a code is on its way. falar takes new accounts by invitation only at the moment: https://falar.dev\n"
 		}
 		if !strings.HasPrefix(out, want+"Enter the code from the email: ") {
 			t.Errorf("closed beta %v: output:\n%s", beta, out)
@@ -144,7 +144,7 @@ func TestLoginTermsPrompt(t *testing.T) {
 			reqs[1].loginID != reqs[0].loginID || reqs[1].code != "31415926" || reqs[0].code != "31415926" {
 			t.Errorf("login requests %+v", reqs)
 		}
-		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n"+withdrawLine) {
+		if !strings.Contains(out, "You agreed to the terms, version beta-1: "+r.cfg.TermsURL+"\n"+withdrawLine) {
 			t.Errorf("no confirmation:\n%s", out)
 		}
 	})
@@ -168,7 +168,7 @@ func TestLoginTermsPrompt(t *testing.T) {
 		if len(reqs) != 1 || reqs[0].token != githubToken || reqs[0].terms != "beta-1" {
 			t.Errorf("login requests %+v", reqs)
 		}
-		if !strings.Contains(out, "You agreed to the beta terms, version beta-1: "+r.cfg.TermsURL+"\n"+withdrawLine) {
+		if !strings.Contains(out, "You agreed to the terms, version beta-1: "+r.cfg.TermsURL+"\n"+withdrawLine) {
 			t.Errorf("no confirmation:\n%s", out)
 		}
 	})
@@ -294,7 +294,7 @@ func TestLoginNewVersionAsksLimits(t *testing.T) {
 func TestLoginCancelsWithdrawal(t *testing.T) {
 	const cancelled = "The deletion that was scheduled after your withdrawal is cancelled. Your account and its data stay. " +
 		"Your earlier contract ended with the withdrawal; what you just agreed to is a new contract. " +
-		"If you withdraw again within the next 30 days, a login can no longer stop the deletion (§ 7(2) of the terms).\n" +
+		"If you withdraw again within the next 30 days, a login can no longer stop the deletion (see the section on termination in the terms).\n" +
 		`Run "falar login" on each of your other machines as well.` + "\n"
 	for _, cancel := range []bool{true, false} {
 		r, h, _ := pinnedNoToken(t)
@@ -309,7 +309,7 @@ func TestLoginCancelsWithdrawal(t *testing.T) {
 		r.mu.Unlock()
 		h.term.answer("y", "y")
 		code, out := h.run(strings.NewReader("\n"), "login")
-		agreed := "You agreed to the beta terms, version beta-1: " + r.cfg.TermsURL + "\n"
+		agreed := "You agreed to the terms, version beta-1: " + r.cfg.TermsURL + "\n"
 		if code != 0 || cancel != strings.Contains(out, agreed+cancelled+withdrawLine) || !cancel && !strings.Contains(out, agreed+withdrawLine) {
 			t.Fatalf("cancel %v: exit %d:\n%s", cancel, code, out)
 		}
@@ -333,7 +333,7 @@ func TestLoginTermsNoTerminal(t *testing.T) {
 	h := newHarness(t, r)
 	h.noTerm = true
 	code, out := h.run(strings.NewReader("31415926\ny\n"), "login", "--email", "a@example.org", "--name", "laptop")
-	if code != 1 || !strings.Contains(out, "accepting the beta terms needs a terminal; run falar login in one") {
+	if code != 1 || !strings.Contains(out, "accepting the terms needs a terminal; run falar login in one") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	if n := len(r.loginRequests()); n != 1 {
@@ -342,7 +342,7 @@ func TestLoginTermsNoTerminal(t *testing.T) {
 	h = newHarness(t, r)
 	h.noTerm = true
 	code, out = h.run(strings.NewReader("\n"), "login", "--name", "laptop")
-	if code != 1 || !strings.Contains(out, "accepting the beta terms needs a terminal") || len(r.ghTokens) != 0 {
+	if code != 1 || !strings.Contains(out, "accepting the terms needs a terminal") || len(r.ghTokens) != 0 {
 		t.Fatalf("github: exit %d, %d device flows:\n%s", code, len(r.ghTokens), out)
 	}
 }
@@ -574,7 +574,7 @@ func TestLoginNotInvited(t *testing.T) {
 		r.refuse = api.CodeNotInvited
 		h := newHarness(t, r)
 		code, out := h.login(email)
-		if code != 1 || !strings.Contains(out, "falar: falar is in a closed beta. Ask for an invite at https://falar.dev.\n") {
+		if code != 1 || !strings.Contains(out, "falar: falar takes new accounts by invitation only at the moment. Ask for an invite at https://falar.dev.\n") {
 			t.Fatalf("email %v: exit %d:\n%s", email, code, out)
 		}
 		if _, err := os.Stat(h.dirs.CredentialsFile()); !errors.Is(err, os.ErrNotExist) {
