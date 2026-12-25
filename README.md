@@ -41,7 +41,7 @@ falar is a service at [falar.dev](https://falar.dev). Every account starts on th
 | File uploads per month | 1 GiB | 25 GiB |
 | Files waiting on the relay | 100 MiB at once | 1 GiB at once |
 
-Everything else is the same on both. `falar plan` shows your plan, how much of its limits you use, and what Pro costs. Pro is sold in [these countries](https://falar.dev/countries). A Business plan for companies is planned and cannot be bought yet.
+Everything else is the same on both. When Pro ends, as many machines as Free allows keep working and the others are paused: `falar devices keep` chooses which, and nothing on a paused machine is deleted. `falar plan` shows your plan, how much of its limits you use, and what Pro costs. Pro is sold in [these countries](https://falar.dev/countries). A Business plan for companies is planned and cannot be bought yet.
 
 The relay at `relay.falar.dev` is a hosted service. Its code is not public, and there is no relay to run yourself today.
 
@@ -102,6 +102,7 @@ Then ask an agent, for example *"send the failing test log to the session on the
 | `falar devices show DEVICE` | Show one device: its key, rotations and last contact |
 | `falar devices approve [ID]` | Approve a new device by its 6-digit code |
 | `falar devices revoke DEVICE` | Remove a device from the account, after a confirmation on the terminal |
+| `falar devices keep MACHINE...` | Choose the machines that keep working when the plan allows fewer than the account has |
 | `falar devices rotations DEVICE` | List a device's key rotations, to compare across devices |
 | `falar devices activity DEVICE [--entries [--days N]]` | Count or list the envelopes exchanged with a device |
 | `falar devices activity compare DEVICE` | Compare a block that device printed with this device's records |

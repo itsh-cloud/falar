@@ -60,13 +60,23 @@ It then waits up to 15 minutes for the payment and says when the plan is active.
 
 `falar plan manage` opens the customer page of a paid plan the same way: change the payment method, see invoices, switch between monthly and yearly, or cancel. A cancelled plan stays until the end of the time that is paid.
 
-On an account that is back on Free with more machines than Free allows, all machines stay connected; a new one can join once the account is below its limit. `falar withdraw` says before it asks what happens to a paid plan.
+`falar withdraw` says before it asks what happens to a paid plan.
+
+### Paused machines
+
+When an account has more machines than its plan allows, as after Pro has ended, only as many as the limit allows keep working. The others are paused: they neither send nor receive, but nothing on them is deleted, and messages sent to them wait on the relay for up to 7 days. Without a choice of yours, the machines that joined first keep working.
+
+- `falar plan` lists the paused machines and what you can do. On a paid plan it lists those that would be paused when the plan ends.
+- `falar devices keep MACHINE...` chooses the machines that keep working, also in advance and from a paused machine. It shows what works and what is paused with your choice, and asks before it saves it. Machines you do not name fill the free places, those that joined first before the others. `falar devices keep --reset` removes the choice. The choice can be changed 5 times in 24 hours.
+- `falar devices revoke DEVICE` removes a machine, and `falar plan upgrade` raises the limit.
+
+A paused machine says so in `falar status` and to its agents, and refuses a new message at once. It works again by itself within about a minute after the pause has ended, and then sends the messages that already waited when it began, unless they are more than 7 days old. You can still end a link, revoke a device, buy a plan or withdraw from it.
 
 A relay without plans answers `this relay has no plans`.
 
 ## Confirmations
 
-The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve` and `revoke`, `falar withdraw`, `falar sessions end` and `falar confirm`. Every yes or no question defaults to no.
+The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve`, `revoke` and `keep`, `falar withdraw`, `falar sessions end` and `falar confirm`. Every yes or no question defaults to no.
 
 All of them, `falar sessions allow-asking`, `falar plan upgrade` and `falar plan manage` refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
 
@@ -171,7 +181,7 @@ The list is `{"links": [...], "hidden_ended": N}`, with ended links left out and
 | `recovery_key` | `id`, `kind` (`recovery`), `added_at` and `added_seq` of the recovery key, or `null` |
 | `waiting` | the devices waiting for approval, each with `device_id` and `since_at`; `null` when the relay could not list them |
 
-Each device, which `falar devices show DEVICE --json` also prints (for the recovery key it prints the `recovery_key` object):
+Each device, which `falar devices show DEVICE --json` also prints without `paused` (for the recovery key it prints the `recovery_key` object):
 
 | Key | Value |
 |---|---|
@@ -186,6 +196,7 @@ Each device, which `falar devices show DEVICE --json` also prints (for the recov
 | `last_heard_at`, `last_heard_seq` | the newest envelope from it, and the device list version it showed; `null` for this device and for one never heard from |
 | `last_ack_at` | the newest acknowledgement from it, or `null` |
 | `missing_revokes` | the device list versions of device removals it has not shown, an hour after they were made |
+| `paused` | whether the plan pauses it; `null` when the relay did not say |
 
 ### `falar devices rotations DEVICE --json`
 
@@ -222,12 +233,16 @@ The human listing shows the first 32 hex digits of each link hash.
 | `limits` | `machines`, and in bytes `file_bytes`, `month_bytes` (uploads per UTC calendar month) and `stored_bytes` (files waiting at once) |
 | `use` | `machines`, `month_bytes` and `stored_bytes` used |
 | `offers` | what `falar plan upgrade` can buy now, each with `plan`, `interval`, `amount` (in the currency's smallest unit, VAT included), `currency` and `limits` |
+| `paused` | the IDs of the machines paused now |
+| `pauses` | on a paid plan, the IDs of those that would be paused if it ended now |
+| `keep` | the IDs chosen with `falar devices keep` |
+| `keep_max` | how many machines work on Free, or, on Free, under the account's own limit; `null` from a relay that pauses none |
 
 ### `falar status --json`
 
 | Key | Value |
 |---|---|
-| `state` | `running`, `not_set_up`, `token_refused` or `unknown` |
+| `state` | `running`, `paused`, `not_set_up`, `token_refused` or `unknown` |
 | `state_text` | the daemon's own description of its state |
 | `cli_version`, `daemon_version` | the versions of this command and of the running daemon; `daemon_version` is `null` for a daemon too old to say |
 | `latest_version` | the latest release when the daemon found one newer than itself, else `null` |
