@@ -420,7 +420,7 @@ func recoveryRefused(err error) error {
 	advice := "The link stays stored, and the next falar login --recover sends it again"
 	switch relay.ErrorCode(err) {
 	case api.CodeLimitReached:
-		advice = "The account is at its machine limit: revoke a device of the account from another device, then run falar login --recover again"
+		advice = "The account is at its machine limit: revoke a device of the account from another device, or raise the limit there with falar plan upgrade if the account is on the Free plan, then run falar login --recover again"
 	case api.CodeRateLimited, api.CodeUnavailable, api.CodeInternal:
 		return fmt.Errorf("the relay refused a recovery link (%w); run falar login --recover again later", err)
 	}

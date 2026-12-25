@@ -1,0 +1,45 @@
+{
+  "plan": "free",
+  "state": "active",
+  "interval": null,
+  "renews_at": null,
+  "ends_at": null,
+  "managed": false,
+  "limits": {
+    "machines": 2,
+    "file_bytes": 10485760,
+    "month_bytes": 1073741824,
+    "stored_bytes": 104857600
+  },
+  "use": {
+    "machines": 2,
+    "month_bytes": 126353408,
+    "stored_bytes": 3145728
+  },
+  "offers": [
+    {
+      "plan": "pro",
+      "interval": "month",
+      "amount": 700,
+      "currency": "eur",
+      "limits": {
+        "machines": 10,
+        "file_bytes": 26214400,
+        "month_bytes": 26843545600,
+        "stored_bytes": 1073741824
+      }
+    },
+    {
+      "plan": "pro",
+      "interval": "year",
+      "amount": 7050,
+      "currency": "eur",
+      "limits": {
+        "machines": 10,
+        "file_bytes": 26214400,
+        "month_bytes": 26843545600,
+        "stored_bytes": 1073741824
+      }
+    }
+  ]
+}

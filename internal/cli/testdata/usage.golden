@@ -28,6 +28,9 @@ Account and this machine
   login                            Log in, then create the account or join it
   setup [--remove]                 Install or remove the Claude Code and Codex plugins
   status                           Show the connection, alarms, warnings and local sessions
+  plan                             Show the account's plan, its limits and how much is used
+  plan upgrade [--yearly]          Buy the Pro plan
+  plan manage                      Change how a paid plan is paid, see invoices or cancel it
   withdraw                         Withdraw from contract here
   upgrade [--check]                Install the latest version of falar
   version                          Print the version

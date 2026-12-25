@@ -171,7 +171,7 @@ func (c *CLI) confirmWithdrawal(ctx context.Context, t terminal, a adminAPI, v d
 	if err != nil {
 		return withdrawalUnsent(t, err)
 	}
-	req, ok, err := askWithdrawal(ctx, t, acct, creds)
+	req, ok, err := askWithdrawal(ctx, t, acct, creds, c.withdrawalPlan(ctx, a))
 	if err != nil {
 		return err
 	}

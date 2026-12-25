@@ -468,7 +468,7 @@ func TestTermsTextHostile(t *testing.T) {
 	}))
 	cfg := api.Config{TermsVersion: "beta-1", TermsURL: srv.URL + "/terms/beta-1", TermsBy: "Example Operator", BetaLimits: limitsText}
 	term := &fakeTerm{answers: []string{"y", "t", "n"}}
-	ok, err := (&CLI{}).askTerms(context.Background(), term, cfg)
+	ok, err := (&CLI{}).askTerms(context.Background(), term, cfg, limitsDeclined)
 	if ok || err != nil {
 		t.Fatalf("askTerms: %v %v", ok, err)
 	}
@@ -488,7 +488,7 @@ func TestLimitsTextHostile(t *testing.T) {
 	hostile := "one\x1b[2Kgone\n\x1b]52;c;ZXZpbA==\x07\ncarriage\rreturn\r\n"
 	cfg := api.Config{TermsVersion: "beta-1", TermsURL: "https://falar.dev/terms/beta-1", TermsBy: "Example Operator", BetaLimits: hostile}
 	term := &fakeTerm{answers: []string{"n"}}
-	if ok, err := (&CLI{}).askTerms(context.Background(), term, cfg); ok || !errors.Is(err, errShown) {
+	if ok, err := (&CLI{}).askTerms(context.Background(), term, cfg, limitsDeclined); ok || !errors.Is(err, errShown) {
 		t.Fatalf("askTerms: %v %v", ok, err)
 	}
 	want := `one\u{1b}[2Kgone` + "\n" + `\u{1b}]52;c;ZXZpbA==\u{7}` + "\n" + `carriage\u{d}return` + "\n" + limitsQ + limitsNo + "\n"

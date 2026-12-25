@@ -37,7 +37,7 @@ func TestConfirmWithdrawUsesWithdrawTexts(t *testing.T) {
 	notSent := &daemonclient.Error{Status: http.StatusBadGateway, Text: "The relay is temporarily unavailable; try again later."}
 	for _, c := range []struct {
 		what, email       string
-		final             bool
+		final, paid       bool
 		answers           []string
 		err               error
 		confirms, decline bool
@@ -45,6 +45,7 @@ func TestConfirmWithdrawUsesWithdrawTexts(t *testing.T) {
 		{what: "yes", email: "ada@example.org", answers: []string{"Ada Lovelace", "y"}, confirms: true},
 		{what: "no stored address", answers: []string{"me@example.org", "", "y"}, confirms: true},
 		{what: "a deletion for good", email: "ada@example.org", final: true, answers: []string{"", "y"}, confirms: true},
+		{what: "a paid plan", email: "ada@example.org", paid: true, answers: []string{"", "y"}, confirms: true},
 		{what: "no", email: "ada@example.org", answers: []string{"Ada", "n"}, decline: true},
 		{what: "a name that is not valid", email: "ada@example.org", answers: []string{"Ada 2", "y"}},
 		{what: "an address that is not valid", answers: []string{"nobody", "", "y"}},
@@ -55,6 +56,9 @@ func TestConfirmWithdrawUsesWithdrawTexts(t *testing.T) {
 		prepared.dirs = plain.dirs
 		for _, h := range []*harness{plain, prepared} {
 			h.admin.account.WithdrawalFinal = c.final
+			if c.paid {
+				h.admin.planReads = []planRead{{p: proPlan()}}
+			}
 			h.admin.withdrawErr, h.admin.confirmErr = c.err, c.err
 			h.term.answer(c.answers...)
 		}

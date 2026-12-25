@@ -61,6 +61,7 @@ func TestHelpTexts(t *testing.T) {
 	checkGolden(t, "help-login", commandAt("login").helpText())
 	checkGolden(t, "help-link-scope", commandAt("link scope").helpText())
 	checkGolden(t, "help-devices", groupHelp("devices"))
+	checkGolden(t, "help-plan-upgrade", commandAt("plan upgrade").helpText())
 }
 
 func TestUsageErrors(t *testing.T) {

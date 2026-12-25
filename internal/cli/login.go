@@ -554,7 +554,7 @@ func (l *loginRun) loginWithTerms(ctx context.Context, cfg api.Config, askFirst 
 	if err != nil {
 		return api.LoginResult{}, err
 	}
-	l.c.printf("%s\n", l.c.outStyles().ok(fmt.Sprintf("You agreed to the terms, version %s: %s", escape(cfg.TermsVersion), escape(cfg.TermsURL))))
+	l.c.printf("%s\n", l.c.outStyles().ok(termsAgreed(cfg)))
 	l.deletionCancelled(res)
 	l.c.printf("You can withdraw from this contract within 14 days: run \"falar withdraw\". Details: the section on the right of withdrawal in the terms.\n")
 	return res, nil
@@ -585,7 +585,7 @@ func (l *loginRun) acceptTerms(ctx context.Context, cfg api.Config) error {
 	if err := l.refusal(ctx); err != nil {
 		return err
 	}
-	ok, err := l.c.askTerms(ctx, term, cfg)
+	ok, err := l.c.askTerms(ctx, term, cfg, limitsDeclined)
 	if err != nil {
 		return err
 	}
