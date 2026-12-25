@@ -423,9 +423,9 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 		return d.failFileSend(ctx, f, textLinkEndedSend)
 	}
 	now := d.now()
-	// Only a pause makes a send wait this long.
+	// The machine was paused or off for that long.
 	if now.Sub(f.CreatedAt) >= envelope.Freshness {
-		return d.failFileSend(ctx, f, "the message waited more than 7 days because this machine was paused")
+		return d.failFileSend(ctx, f, "the message could not be sent within 7 days")
 	}
 	next := slices.IndexFunc(f.Files, func(o store.OutFile) bool { return o.BlobID == "" })
 	if next < 0 {

@@ -320,7 +320,7 @@ func TestPauseOutlivesFiles(t *testing.T) {
 	tn.relay.blobs.setHooks(nil, nil)
 	sends := tn.relay.sendCount()
 	a.resume()
-	eventually(t, "the failure", func() bool { return strings.Contains(sentRow(t, a, sa.ID, res.ID).Error, "paused") })
+	eventually(t, "the failure", func() bool { return strings.Contains(sentRow(t, a, sa.ID, res.ID).Error, "within 7 days") })
 	waitSpoolEmpty(t, a)
 	if n := tn.relay.sendCount(); n != sends {
 		t.Errorf("%d messages were sent", n-sends)
