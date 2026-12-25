@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -304,7 +305,7 @@ func addTools(s *mcp.Server, t *tools) {
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_wait",
 		Description: "Wait up to 50 seconds for a falar message, then return the unread messages like falar_read."}, t.wait)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_status",
-		Description: "Show the state of falar on this machine: state is running, not_set_up, token_refused or unknown, and detail says what that means for you; " +
+		Description: "Show the state of falar on this machine: state is running, paused, not_set_up, token_refused or unknown, and detail says what that means for you; " +
 			"then the connection, alarms (any alarm pauses all messages) and warnings, newest first, and update when a newer falar is available. " +
 			"What they ask of the user is for the user to do or decide: pass it on, and do not do it yourself."}, t.status)
 	mcp.AddTool(s, &mcp.Tool{Name: "falar_rename",
@@ -319,11 +320,11 @@ func localTime(at time.Time) string { return at.Local().Format(time.RFC3339) }
 func toolErr(err error) error {
 	var e *daemonclient.Error
 	if errors.As(err, &e) {
-		if e.Text == daemon.StateNotSetUp || e.Text == daemon.StateTokenRevoked {
+		switch e.Text {
+		case daemon.StateNotSetUp, daemon.StateTokenRevoked, daemon.StatePaused:
 			_, detail := stateDetail(e.Text)
 			return errors.New(detail)
-		}
-		if e.Text == daemon.TextStopped {
+		case daemon.TextStopped:
 			return errors.New(pausedSend)
 		}
 		return errors.New(e.Text)
@@ -341,6 +342,17 @@ func (t *tools) unread(ctx context.Context) (int, string) {
 		return 0, ""
 	}
 	return n, notice(n)
+}
+
+// unreadOrPaused is unread for the tools that also answer on a paused
+// machine: its notice says that the machine is.
+func (t *tools) unreadOrPaused(ctx context.Context) (int, string) {
+	n, note := t.unread(ctx)
+	if st, err := t.c.Status(ctx); err == nil && st.State == daemon.StatePaused {
+		_, detail := stateDetail(st.State)
+		note = strings.TrimSpace(detail + " " + note)
+	}
+	return n, note
 }
 
 func notice(n int) string {
@@ -413,7 +425,7 @@ func (t *tools) links(ctx context.Context, req *mcp.CallToolRequest, _ struct{})
 	for _, l := range list {
 		out.Links = append(out.Links, linkOut{Link: l.Label, State: l.State, WaitsFor: waitsFor(l), FilesIn: l.FilesIn, FilesOut: l.FilesOut, Wake: l.Wake})
 	}
-	out.Unread, out.Notice = t.unread(ctx)
+	out.Unread, out.Notice = t.unreadOrPaused(ctx)
 	return nil, out, nil
 }
 
@@ -476,7 +488,7 @@ func (t *tools) sent(ctx context.Context, req *mcp.CallToolRequest, in sentIn) (
 		}
 		out.Messages = append(out.Messages, sm)
 	}
-	out.Unread, out.Notice = t.unread(ctx)
+	out.Unread, out.Notice = t.unreadOrPaused(ctx)
 	return nil, out, nil
 }
 
@@ -549,6 +561,6 @@ func (t *tools) rename(ctx context.Context, req *mcp.CallToolRequest, in renameI
 	t.self = s
 	t.mu.Unlock()
 	out := renameOut{ID: s.ID, Name: s.Name}
-	out.Unread, out.Notice = t.unread(ctx)
+	out.Unread, out.Notice = t.unreadOrPaused(ctx)
 	return nil, out, nil
 }
