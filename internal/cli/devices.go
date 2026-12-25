@@ -198,7 +198,7 @@ func (c *CLI) listDevices(ctx context.Context, asJSON bool) error {
 			if isPaused {
 				note = styledTxt(roleBad, "paused, missed a removal")
 			}
-			missed = append(missed, fmt.Sprintf("%s has not shown a device removal made over an hour ago: it may be offline, "+
+			missed = append(missed, fmt.Sprintf("%s has not shown a device removal made over an hour ago: it may be offline or paused, "+
 				"or the relay may be holding the removal back. falar devices show %s has the details.", quote(d.Name), escape(deviceArg(d, devs, n))))
 		}
 		tb.add(styledTxt(roleHi, short(d.ID.String(), n)), txt(d.Name), txt(c.when(d.AddedAt)), heard, note)
