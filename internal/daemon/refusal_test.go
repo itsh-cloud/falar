@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -327,6 +328,50 @@ func TestTerminalCheckWaitsForLoad(t *testing.T) {
 		if code := <-answer; code != c.want {
 			t.Errorf("a check that waited, device set up %v: %d, want %d", c.core != nil, code, c.want)
 		}
+	}
+}
+
+// TestRequestsWaitForLoad: the sockets are open before the state is loaded. A
+// request that comes in between waits for the load, instead of hearing that a
+// device that is set up is not.
+func TestRequestsWaitForLoad(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	sv := newServer(n.d.log)
+	sv.procs = callerBelow("sh")
+	local, admin := serveSockets(t, sv)
+	for what, ask := range map[string]func() (int, string){
+		"the state": func() (int, string) {
+			var st Status
+			code, msg := call(t, local, http.MethodGet, "/status", nil, &st)
+			return code, cmp.Or(msg, st.State)
+		},
+		"a body":            func() (int, string) { return call(t, local, http.MethodPost, PathLinks, LinksReq{}, nil) },
+		"an admin route":    func() (int, string) { return call(t, admin, http.MethodGet, "/devices", nil, nil) },
+		"one for the user":  func() (int, string) { return call(t, admin, http.MethodGet, PathOps, nil, nil) },
+		"one named by path": func() (int, string) { return call(t, admin, http.MethodPost, "/sessions/none/asking", nil, nil) },
+	} {
+		for _, core := range []*daemon{n.d, nil} {
+			setLoadWait(t, time.Minute)
+			sv.beginLoad()
+			answer := make(chan string, 1)
+			go func() { _, msg := ask(); answer <- msg }()
+			select {
+			case msg := <-answer:
+				t.Errorf("%s, during the load: %q", what, msg)
+				answer <- msg
+			case <-time.After(100 * time.Millisecond):
+			}
+			sv.endLoad(core)
+			if msg := <-answer; (msg == StateNotSetUp) != (core == nil) {
+				t.Errorf("%s, after the load, set up %v: %q", what, core != nil, msg)
+			}
+		}
+		setLoadWait(t, 10*time.Millisecond)
+		sv.beginLoad()
+		if code, msg := ask(); code != http.StatusServiceUnavailable || msg != TextLoading {
+			t.Errorf("%s, in a load that takes too long: %d %q", what, code, msg)
+		}
+		sv.endLoad(n.d)
 	}
 }
 

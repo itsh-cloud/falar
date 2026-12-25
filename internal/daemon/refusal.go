@@ -17,7 +17,7 @@ const TextRefused = "only your user confirms this, in a terminal of their own; d
 // anything on its terminal. The routes that act check their own caller.
 const PathTerminalCheck = "/terminal/check"
 
-// loadWait is how long the terminal check waits for a load of the state.
+// loadWait is how long a request waits for a load of the state.
 var loadWait = 5 * time.Second
 
 // beginLoad drops the daemon and marks its load as under way, until
@@ -62,6 +62,18 @@ func (sv *server) loadedCore(ctx context.Context) (*daemon, bool) {
 			return nil, false
 		}
 	}
+}
+
+// ready is loadedCore for a request that needs a device that is set up.
+func (sv *server) ready(ctx context.Context) (*daemon, error) {
+	d, ok := sv.loadedCore(ctx)
+	switch {
+	case !ok:
+		return nil, errLoading
+	case d == nil:
+		return nil, errNotSetUp
+	}
+	return d, nil
 }
 
 // maxAncestry bounds the walk up from a terminal command. A longer chain
