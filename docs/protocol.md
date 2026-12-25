@@ -636,7 +636,7 @@ Each 30-second tick adds at most 30 seconds, so waking from sleep does not make 
 
 While another active `device` entry exists, a device warns `isolated` (an alarm) after 24 hours of process uptime in any of these conditions:
 
-- an own accepted link is unconfirmed, counting only links above the chain seq the device held when it started keeping peer positions (0 for a device set up with them), since peers reported no positions for earlier links;
+- an own accepted link is unconfirmed while the relay does not pause this device (section 14.16), counting only links above the chain seq the device held when it started keeping peer positions (0 for a device set up with them), since peers reported no positions for earlier links;
 - an own link is pending or refused;
 - a rotation has been due without a confirmed rotate link;
 - the relay refused this device's token while the pinned chain lists it as active. The condition holds from the first refusal of a token until a chain sync succeeds with a different token. The refused token and the time of its first refusal are kept on durable storage, so the condition holds across restarts, and a relay that accepts the refused token again does not end it. The warning names that time and tells the user to run `falar login`, which logs in again and stores a new token whenever the stored token is the refused one, even while the relay accepts it. A login the relay then refuses with `forbidden` (section 14.3) stores no new token, so the condition holds through it.
@@ -764,6 +764,8 @@ A message carries text, files or both: at most 5 files, each at most the account
 | Account with no chain link | deleted 7 days after the later of its creation and its acceptance of the current terms version, by default, if it accepted that version and has no pending withdrawal | relay setting |
 | Withdrawal name | 200 bytes | `api.MaxWithdrawName` |
 | Withdrawals | 3 requests per hour per device, those refused as `bad_request` included | relay |
+| Choice of the machines that stay active | 5 changes per account in 24 hours | relay |
+| Retry of a paused device | its stream once a minute | client rule |
 | Pages of a plan | 20 payment pages and 20 customer pages per hour per account; no payment page while 3 refunded purchases of the account are less than 30 days old | relay |
 | Cancellations of a deletion | 1 per account per rolling 30 days from its last cancellation | relay |
 
@@ -774,7 +776,7 @@ A relay copies the per-account settings into an account when it creates it, and 
 | Free, every new account | 2 | 10 MiB | 1 GiB | 100 MiB |
 | Pro | 10 | 25 MiB | 25 GiB | 1 GiB |
 
-An account that is over a limit, as after the end of a paid plan, keeps its machines and its waiting files; only a new machine or upload is refused.
+An account that is over a limit, as after the end of a paid plan, keeps its waiting files, and a new machine or upload is refused. Of its machines only as many as the limit allows keep working; the others are paused (section 14.16).
 
 ## 12. Domain strings
 
@@ -948,8 +950,9 @@ Both answer `LoginResult`: the account ID, the device ID (derived from the hello
 | GET `/v1/plan` | active | | `Plan` |
 | POST `/v1/plan/checkout` | active | `PlanCheckout` | `PlanPage` |
 | POST `/v1/plan/portal` | active | `{}` | `PlanPage` |
+| POST `/v1/plan/machines` | active | `PlanMachines` | none |
 
-Every request is scoped to the caller's account: IDs of another account's sessions, pairings or blobs are `not_found`. The link routes are the one cross-account path: each checks that the caller's device is the right endpoint of the link (section 16.6). A registered device calling an endpoint for active devices gets `device_not_active`.
+Every request is scoped to the caller's account: IDs of another account's sessions, pairings or blobs are `not_found`. The link routes are the one cross-account path: each checks that the caller's device is the right endpoint of the link (section 16.6). A registered device calling an endpoint for active devices gets `device_not_active`. A paused device is active, but gets `device_paused` from the endpoints section 14.16 names.
 
 ### 14.5 Bodies
 
@@ -989,12 +992,13 @@ Fields in order. Links, envelopes and pairing messages are the structures of sec
 | `Account` | `id` (ID), `email` (string, the account's stored address, omitted when it has none), `withdrawal_final` (boolean, omitted when false: the account cancelled a deletion within the last 30 days, so no login can cancel the deletion of a withdrawal now; section 14.15) |
 | `Withdraw` | `name` (string, omitted when empty), `email` (string, the receipt address, omitted when empty; section 14.15) |
 | `Withdrawn` | `account` (ID), `received_at` (time, when the relay received the withdrawal), `receipt_to` (string, the address the receipt goes to), `delete_at` (time, when the relay deletes the account unless a login cancels the deletion first, which `final` rules out), `final` (boolean, omitted when false: no login can cancel this deletion) |
-| `Plan` | `plan` (string: `free`, `pro` or `business`), `state` (string: `active`, `past_due` or `ending`), then, each omitted when empty: `interval` (string: `month` or `year`), `renews_at` (time), `ends_at` (time), `managed` (boolean); then `limits` (`PlanLimits`), `use` (`PlanUse`) and `offers` (list of `PlanOffer`, omitted when empty); section 14.16 |
+| `Plan` | `plan` (string: `free`, `pro` or `business`), `state` (string: `active`, `past_due` or `ending`), then, each omitted when empty: `interval` (string: `month` or `year`), `renews_at` (time), `ends_at` (time), `managed` (boolean); then `limits` (`PlanLimits`), `use` (`PlanUse`) and `offers` (list of `PlanOffer`), `paused`, `pauses` and `keep` (lists of device IDs) and `keep_max` (integer), each omitted when empty; section 14.16 |
 | `PlanLimits` | `machines`, `file_bytes`, `month_bytes`, `stored_bytes` (integers) |
 | `PlanUse` | `machines`, `month_bytes`, `stored_bytes` (integers) |
 | `PlanOffer` | `plan`, `interval` (strings), `amount` (integer, in the currency's smallest unit, VAT included), `currency` (string), `limits` (`PlanLimits`) |
 | `PlanCheckout` | `plan`, `interval` (strings, those of an offer), `terms_version` (string, the terms version the user accepted for this request, omitted when empty) |
 | `PlanPage` | `url` (string) |
+| `PlanMachines` | `keep` (list of device IDs, empty to remove the choice) |
 | link bodies | section 16.6 |
 | error body | `error`: an object of `code` (string), `message` (string, omitted when empty), `retry_after` (integer seconds, omitted when zero), `limit` (string, omitted when empty; section 14.12) |
 
@@ -1023,7 +1027,7 @@ A receiver refuses a body larger than its cap before decoding it; the relay answ
 | Error body | `MaxErrorBody` | 4,096 |
 | `PairingGrant` | `MaxGrantBody(chain_bytes, links)` | 38,452,486 at the chain caps |
 | `PairingState` | `MaxPairingState(chain_bytes, links)` = `MaxGrantBody(chain_bytes, links)` + 16 KiB | 38,468,870 at the chain caps |
-| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated`, `BlobCreated`, `Account`, `Withdrawn`, `Plan`, `PlanPage` | `MaxSmallBody` | 8,192 |
+| `Config`, `LoginResult`, `EmailStarted`, `Appended`, `Sent`, `PairingCreated`, `BlobCreated`, `Account`, `Withdrawn`, `Plan`, `PlanPage`, `PlanMachines` | `MaxSmallBody` | 8,192 |
 | Blob upload and download (raw bytes) | `MaxBlobBody` = 25 MiB + 29 | 26,214,429 |
 | `LinkCreate`, `LinkOffer`, `LinkRedeem`, `LinkAccept`, `LinkAnnounce`, `LinkEnd` | `MaxLinkBody` | 8,192 |
 | `LinkSend` | `MaxSendBody` | 615,765 |
@@ -1134,6 +1138,7 @@ A failure answers an HTTP status and an error body (section 14.5).
 | `expired` | 410 | the named item has expired |
 | `invalid_code` | 400 | a wrong, used or expired email login code |
 | `device_not_active` | 403 | the caller is registered but not active |
+| `device_paused` | 403 | the account has more devices than its plan allows, and the caller is one of those paused (section 14.16) |
 | `not_invited` | 403 | a login an invitation-only relay does not admit (section 14.3) |
 | `terms_required` | 403 | a login or a checkout that must carry the relay's current terms version (sections 14.3 and 14.16) |
 | `email_required` | 403 | a GitHub login that would create an account for an identity without a verified primary email address (section 14.3) |
@@ -1212,6 +1217,17 @@ Clients send a withdrawal only after the user confirmed it on the controlling te
 
 Whoever has the address of such a page can use it. A client takes only an `https` address without user information and port, on the host `checkout.stripe.com` or `billing.stripe.com`, shows it only to its user, and keeps it out of logs and of anything an agent reads. The reference client asks for a page only on a controlling terminal, behind the check of section 15.1.
 
+An account can have more active `device` entries than its machine limit, for example after a paid plan has ended. Then only as many as the limit allows keep working and the others are paused. The order is: first the devices the user chose, then the rest, each by the seq of the link that added it, then by device ID. The first ones up to the limit work. A pause deletes nothing: the device stays active in the chain and keeps its token, keys and local data. It ends by itself when the limit, the chain or the choice changes.
+
+- The relay serves a paused device the chain (reads and appends, so that it can revoke and rotate), keys, the account and the withdrawal, the routes of this section, reads of pairings, and reads and the end of its links. Everything else is `device_paused`: the stream, events and polls, sessions, messages, acknowledgements, blobs, the other link steps and the approval of a new device.
+- When the pause begins, the relay closes the device's open streams and polls and lists its sessions as `offline`. Envelopes to it are still taken, wait in its queue and expire as usual.
+
+In `Plan`, `paused` lists the devices paused now and, on a plan other than `free`, `pauses` those that would be paused if the plan ended now, both in the order above. `keep` is the user's choice, and `keep_max` how many devices work on `free`, on `free` itself the account's own limit. A relay that pauses no devices sends none of the four.
+
+`POST /v1/plan/machines` replaces the choice with `keep`; an empty list removes it. It is possible on every plan, so also in advance, and from a paused device. More than `keep_max` devices, or one named twice, is `bad_request`, an ID that is no active device of the account `not_found`, and a change after 5 in 24 hours `rate_limited`. A revoked device drops out of the choice.
+
+On `device_paused` the reference client stops sending and asks for its stream once a minute until the relay takes it. It says in its status and to every session that it is paused, and refuses a new message at once instead of queueing it. What waited in its queue before the pause is sent afterwards, unless it is older than a message may be (section 6.4). Key rotation goes on, and the pause counts neither toward the warnings of section 10.10 about silent devices, missing acknowledgements and unconfirmed links, nor toward the time limits of a file transfer. `falar devices keep` sends the choice, only after a confirmation on the controlling terminal (section 15.1).
+
 A withdrawal (section 14.15) ends a paid plan with the account, and what was paid is refunded in full when the plan was bought 14 days ago or less. A change from monthly to yearly counts as a purchase of its own. For a yearly plan that has renewed, the rest of the year is refunded. A login that cancels the deletion does not bring the plan back. The reference client says so before it asks for the confirmation, with the time the plan is paid until; when it cannot read the plan it says that too, and the withdrawal goes on.
 
 At a limit the relay answers `limit_reached` or `too_large` as before. The reference client then reads the plan and names the limit, and `falar plan upgrade` while the relay sells the account a plan in which that limit is higher. At the machine limit it leaves the pairing open, so that the device that waits can be approved again once there is room.
@@ -1254,7 +1270,7 @@ The routes of `admin.sock` for prepared operations are in section 15.9.
 
 `POST /sessions/{id}/end` on `admin.sock` ends a live session while its harness runs and answers its `id` and `name`. Only `falar sessions end` calls it, after a confirmation on the controlling terminal. Such an end lasts: every later request of the session on `daemon.sock` is refused, its hooks change nothing, and a register gets no new session, for Codex as long as it names the same thread, for any other harness as long as the same process runs. A Claude Code session resumed in a new process is revived as after any other end (section 15.2).
 
-`admin.sock` also serves `POST /terminal/check`, without a body and also on a device that is not set up. A command calls it before it asks for a confirmation only the user may give: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar withdraw`, `falar devices approve` and `revoke`, `falar sessions end` and `allow-asking`, `falar plan upgrade` and `manage`, and `falar confirm`; `falar link show` calls it before it shows an invite or a fingerprint. The routes these commands then call to act (the link steps, the fingerprint of a redeemed link, the invite of an open one, the routes of section 15.9, a pairing's approve, confirm and abort, a device's revoke, the end of a session, the withdrawal, the checkout and the customer page) run the same check on the process of their own connection first, so a request sent straight to the socket is refused like the command. Section 15.9 names the one other way in, for a prepared operation. The process that opened a connection is recorded with its start time when the connection is accepted, and a request over it is refused once the process with that ID has another start time or when either could not be read. The daemon walks from the calling process, taken from the connection, up to the process whose parent is 0 or 1, and answers 403 with `only your user confirms this, in a terminal of their own; do not try another way` when
+`admin.sock` also serves `POST /terminal/check`, without a body and also on a device that is not set up. A command calls it before it asks for a confirmation only the user may give: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar withdraw`, `falar devices approve`, `revoke` and `keep`, `falar sessions end` and `allow-asking`, `falar plan upgrade` and `manage`, and `falar confirm`; `falar link show` calls it before it shows an invite or a fingerprint. The routes these commands then call to act (the link steps, the fingerprint of a redeemed link, the invite of an open one, the routes of section 15.9, a pairing's approve, confirm and abort, a device's revoke, the end of a session, the withdrawal, the checkout, the customer page and the choice of machines) run the same check on the process of their own connection first, so a request sent straight to the socket is refused like the command. Section 15.9 names the one other way in, for a prepared operation. The process that opened a connection is recorded with its start time when the connection is accepted, and a request over it is refused once the process with that ID has another start time or when either could not be read. The daemon walks from the calling process, taken from the connection, up to the process whose parent is 0 or 1, and answers 403 with `only your user confirms this, in a terminal of their own; do not try another way` when
 
 - the caller has no controlling terminal, one of these processes cannot be read, or there are more than 256;
 - one of them carries the name of a known harness (`claude` or `codex`), or runs an executable whose path ends in `<name>/versions/<file>` with such a name, as a native install of Claude Code has it; an executable that cannot be read changes nothing;
@@ -1265,7 +1281,7 @@ The last two ignore PID 1 and the user's service manager, a process named `syste
 
 The account routes of `admin.sock` relay the routes of section 14.15 with the same bodies: `GET /account` answers `Account`, and `POST /account/withdraw` takes `Withdraw` and answers `Withdrawn`. A token the relay refuses answers 401, and a device that is not set up 503. A withdrawal the relay refused with an error code other than `internal` answers 502; any other failure once the request was sent answers 504, since the relay may have received it, and `falar withdraw` then says so instead of reporting that nothing changed. Only `falar withdraw` calls them, after confirming on the controlling terminal, and `falar confirm` to read the account; a withdrawal an agent prepared (section 15.9) reaches the same handler through its own route. After a withdrawal the daemon records its token as refused and stops its relay connection, as when the relay refuses the token.
 
-The plan routes of `admin.sock` relay those of section 14.16 with the same bodies: `GET /plan` answers `Plan`, which an agent may read too, and `POST /plan/checkout` (`PlanCheckout`) and `POST /plan/portal` (`{}`) answer `PlanPage`. The daemon refuses an address that fails the check of section 14.16 with 502. A 404 of the relay stays 404, `conflict` answers 409 and `terms_required` 428; other failures answer as for the account. `falar plan upgrade` then reads `GET /plan` every 5 seconds for up to 15 minutes, over a new connection after a failed read.
+The plan routes of `admin.sock` relay those of section 14.16 with the same bodies: `GET /plan` answers `Plan`, which an agent may read too, and `POST /plan/checkout` (`PlanCheckout`) and `POST /plan/portal` (`{}`) answer `PlanPage`; `POST /plan/machines` takes `PlanMachines`. The daemon refuses an address that fails the check of section 14.16 with 502. A 404 of the relay stays 404, `conflict` answers 409 and `terms_required` 428; other failures answer as for the account. `falar plan upgrade` then reads `GET /plan` every 5 seconds for up to 15 minutes, over a new connection after a failed read.
 
 ### 15.2 Correlation
 
