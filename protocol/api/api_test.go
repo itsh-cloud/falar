@@ -173,6 +173,9 @@ func TestRoundTripEveryType(t *testing.T) {
 		{"Account", Account{ID: hexID, Email: "a@example.com"}, func() any { return new(Account) }},
 		{"Plan", Plan{Plan: PlanPro, State: PlanEnding, Interval: IntervalMonth, RenewsAt: &t0, EndsAt: &t0, Managed: true, Limits: PlanLimits{10, 1, 2, 3},
 			Use: PlanUse{2, 1, 1}, Offers: []PlanOffer{{Plan: PlanPro, Interval: IntervalYear, Amount: 7000, Currency: "eur", Limits: PlanLimits{10, 1, 2, 3}}}}, func() any { return new(Plan) }},
+		{"Plan paused", Plan{Plan: PlanFree, State: PlanActive, Paused: []devicekey.ID{dev}, Pauses: []devicekey.ID{dev}, Keep: []devicekey.ID{dev}, KeepMax: 2}, func() any { return new(Plan) }},
+		{"PlanMachines", PlanMachines{Keep: []devicekey.ID{dev}}, func() any { return new(PlanMachines) }},
+		{"PlanMachines without a choice", PlanMachines{Keep: []devicekey.ID{}}, func() any { return new(PlanMachines) }},
 		{"PlanCheckout", PlanCheckout{Plan: PlanPro, Interval: IntervalMonth}, func() any { return new(PlanCheckout) }},
 		{"PlanCheckout with terms", PlanCheckout{Plan: PlanPro, Interval: IntervalMonth, TermsVersion: "1"}, func() any { return new(PlanCheckout) }},
 		{"PlanPage", PlanPage{URL: "https://checkout.stripe.com/c/pay/x#y"}, func() any { return new(PlanPage) }},
@@ -284,12 +287,13 @@ func TestErrorTextIgnoresMessage(t *testing.T) {
 			t.Errorf("%s: status %d", code, s)
 		}
 	}
-	if len(Codes) != 17 {
-		t.Errorf("%d codes, want 17", len(Codes))
+	if len(Codes) != 18 {
+		t.Errorf("%d codes, want 18", len(Codes))
 	}
 	for code, text := range map[string]string{
 		CodeNotInvited:    "falar takes new accounts by invitation only at the moment. Ask for an invite at https://falar.dev.",
 		CodeTermsRequired: "The relay's current terms need to be accepted first.",
+		CodeDevicePaused:  "This device is paused: the account has more devices than its plan allows.",
 		CodeEmailRequired: "GitHub reports no verified primary email address for this account. Verify one at GitHub, or log in with an email code.",
 	} {
 		if !slices.Contains(Codes, code) {
@@ -634,6 +638,13 @@ func TestCapsCoverLimits(t *testing.T) {
 		fits(t, "LoginResult", LoginResult{Account: hexID, DeviceID: signer.ID(), DeviceToken: "fdt_" + strings.Repeat("A", 43), HasChain: true, ChainSeq: 1<<64 - 1}, MaxSmallBody, new(LoginResult))
 		fits(t, "EmailStarted", EmailStarted{LoginID: hexID, ExpiresAt: t0}, MaxSmallBody, new(EmailStarted))
 		fits(t, "Appended", Appended{Seq: 1<<64 - 1, Head: chain.Hash{1}}, MaxSmallBody, new(Appended))
+		// With 100 machines, those paused now and those paused at the
+		// plan's end, or chosen instead, are at most 200.
+		all := slices.Repeat([]devicekey.ID{signer.ID()}, 100)
+		offer := PlanOffer{Plan: PlanBusiness, Interval: IntervalMonth, Amount: 1<<63 - 1, Currency: "eur", Limits: PlanLimits{100, 1<<63 - 1, 1<<63 - 1, 1<<63 - 1}}
+		fits(t, "Plan", Plan{Plan: PlanBusiness, State: PlanPastDue, Interval: IntervalMonth, RenewsAt: &t0, EndsAt: &t0, Managed: true, Limits: offer.Limits,
+			Offers: []PlanOffer{offer, offer, offer, offer}, Paused: all, Pauses: all[:50], Keep: all[50:], KeepMax: 100}, MaxSmallBody, new(Plan))
+		fits(t, "PlanMachines", PlanMachines{Keep: all}, MaxSmallBody, new(PlanMachines))
 		fits(t, "Sent", Sent{ID: hexID, Duplicate: true}, MaxSmallBody, new(Sent))
 		fits(t, "PairingCreated", PairingCreated{ID: hexID, ExpiresAt: t0}, MaxSmallBody, new(PairingCreated))
 		fits(t, "ErrorBody", ErrorBody{Error: Error{Code: CodeDeviceNotActive, Message: strings.Repeat("m", 1024), RetryAfter: 1 << 30}}, MaxErrorBody, new(ErrorBody))

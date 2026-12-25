@@ -1,12 +1,17 @@
 package api
 
-import "time"
+import (
+	"time"
+
+	"falar.dev/falar/protocol/devicekey"
+)
 
 // Paths of an account's plan.
 const (
 	PathPlan         = "/v1/plan"
 	PathPlanCheckout = "/v1/plan/checkout"
 	PathPlanPortal   = "/v1/plan/portal"
+	PathPlanMachines = "/v1/plan/machines"
 )
 
 // Plans.
@@ -33,6 +38,13 @@ const (
 // RenewsAt is set while an active plan is paid for, EndsAt while it ends.
 // Managed reports that the account has a customer page, for PathPlanPortal.
 // Offers are what PathPlanCheckout sells the account now.
+//
+// An account with more machines than Limits.Machines has the rest paused:
+// the machines in Keep run first, then the others in the order they joined.
+// Paused are the machines paused now, in that order, and Pauses, on a plan
+// other than free, those that would be paused if the plan ended now. Keep is
+// what the user chose with PathPlanMachines, and KeepMax how many machines
+// run on the free plan: on the free plan itself, the account's own limit.
 type Plan struct {
 	Plan     string      `json:"plan"`
 	State    string      `json:"state"`
@@ -43,6 +55,11 @@ type Plan struct {
 	Limits   PlanLimits  `json:"limits"`
 	Use      PlanUse     `json:"use"`
 	Offers   []PlanOffer `json:"offers,omitempty"`
+
+	Paused  []devicekey.ID `json:"paused,omitempty"`
+	Pauses  []devicekey.ID `json:"pauses,omitempty"`
+	Keep    []devicekey.ID `json:"keep,omitempty"`
+	KeepMax int            `json:"keep_max,omitempty"`
 }
 
 // PlanLimits are what a plan allows: machines, and bytes per file, of
@@ -84,4 +101,11 @@ type PlanCheckout struct {
 // use the page, so it is shown to the user only and never logged.
 type PlanPage struct {
 	URL string `json:"url"`
+}
+
+// PlanMachines is POST /v1/plan/machines: it replaces the machines the user
+// chose to keep running at the machine limit, at most Plan.KeepMax. An empty
+// list removes the choice.
+type PlanMachines struct {
+	Keep []devicekey.ID `json:"keep"`
 }
