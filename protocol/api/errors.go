@@ -16,6 +16,7 @@ const (
 	CodeExpired         = "expired"
 	CodeInvalidCode     = "invalid_code"
 	CodeDeviceNotActive = "device_not_active"
+	CodeDevicePaused    = "device_paused"
 	CodeNotInvited      = "not_invited"
 	CodeTermsRequired   = "terms_required"
 	CodeEmailRequired   = "email_required"
@@ -26,7 +27,7 @@ const (
 // Codes lists every error code.
 var Codes = []string{
 	CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeConflict, CodeChainConflict, CodeTooLarge,
-	CodeRateLimited, CodeLimitReached, CodeExpired, CodeInvalidCode, CodeDeviceNotActive, CodeNotInvited, CodeTermsRequired,
+	CodeRateLimited, CodeLimitReached, CodeExpired, CodeInvalidCode, CodeDeviceNotActive, CodeDevicePaused, CodeNotInvited, CodeTermsRequired,
 	CodeEmailRequired, CodeUnavailable, CodeInternal,
 }
 
@@ -47,6 +48,7 @@ var codeInfo = map[string]struct {
 	CodeExpired:         {http.StatusGone, "The request refers to something that has expired."},
 	CodeInvalidCode:     {http.StatusBadRequest, "The login code is wrong or no longer valid."},
 	CodeDeviceNotActive: {http.StatusForbidden, "This device is not an active device of the account."},
+	CodeDevicePaused:    {http.StatusForbidden, "This device is paused: the account has more devices than its plan allows."},
 	CodeNotInvited:      {http.StatusForbidden, "falar takes new accounts by invitation only at the moment. Ask for an invite at https://falar.dev."},
 	CodeTermsRequired:   {http.StatusForbidden, "The relay's current terms need to be accepted first."},
 	CodeEmailRequired:   {http.StatusForbidden, "GitHub reports no verified primary email address for this account. Verify one at GitHub, or log in with an email code."},
