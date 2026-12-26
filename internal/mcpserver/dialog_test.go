@@ -940,7 +940,7 @@ func reply(t *testing.T, cs *mcp.ClientSession, kind, state string, res mcp.Inpu
 	return out, r
 }
 
-var unmatched = opOut{Status: "pending", Text: "The answer could not be matched to a prepared operation. If one is waiting, only the user confirms it, with falar confirm in a terminal of their own."}
+var unmatched = opOut{Status: "pending", Text: "The answer could not be matched to a prepared operation. If one is waiting, only the user confirms it, with falar confirm in a terminal of their own, outside any program an agent runs in."}
 
 func TestRetryAfterServerRestart(t *testing.T) {
 	h := newDialogHarness(t, multiRound, daemon.OpLinkRevoke)
