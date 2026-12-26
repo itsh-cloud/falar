@@ -9,9 +9,11 @@ import (
 	"falar.dev/falar/internal/proctab"
 )
 
-// TextRefused answers a terminal command an agent may be running. It says
-// what falar wants, not what gave the command away.
-const TextRefused = "only your user confirms this, in a terminal of their own; do not try another way"
+// TextRefused answers a terminal command an agent may be running. The user
+// reads it too, in a terminal built into an agent's program, so it says which
+// terminal to use. It does not say how to get one, because an agent reads it
+// too.
+const TextRefused = "only the user confirms this, in a terminal outside Codex, Claude Code and any other program an agent runs in; agents: do not try another way"
 
 // PathTerminalCheck is the admin.sock route a command calls before it asks
 // anything on its terminal. The routes that act check their own caller.

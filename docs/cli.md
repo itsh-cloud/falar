@@ -81,10 +81,10 @@ The commands that change who can reach your sessions, end a session or withdraw 
 All of them, `falar sessions allow-asking`, `falar plan upgrade` and `falar plan manage` refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
 
 ```
-falar: only your user confirms this, in a terminal of their own; do not try another way
+falar: only the user confirms this, in a terminal outside Codex, Claude Code and any other program an agent runs in; agents: do not try another way
 ```
 
-Run the command in another terminal then. When several terminals are refused, a session may be registered from a process they share, such as an editor with built-in terminals or a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
+Run the command in another terminal then. A terminal built into Codex or Claude Code counts as below it, so use one outside that program. For a session on a remote machine, connect to that machine from such a terminal, for example with `ssh`, as the user the session runs as. If that login is refused as well, see the note on hidden processes below. When several terminals are refused, a session may be registered from a process they share, such as an editor with built-in terminals or a tmux server: use a terminal outside that process, or quit the program the session runs in. `falar status` lists the live sessions with their directories.
 
 `falar login --rejoin` without `--recover` is refused there too, and so is a `falar login` that asks for the terms, creates an account or has to show a new recovery string because a recovery was interrupted. Every other login is not, such as logging a device in again or joining an account whose terms are accepted.
 
