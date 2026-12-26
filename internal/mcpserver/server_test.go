@@ -557,6 +557,18 @@ func TestCodexBindsOnFirstCall(t *testing.T) {
 	}
 }
 
+// Codex shares a server process between its threads when the server speaks
+// multiRound or later, so only Codex gets an earlier version.
+func TestCodexProtocolKeepsOneProcessPerThread(t *testing.T) {
+	_, cs := codexServer(t)
+	if v := cs.InitializeResult().ProtocolVersion; v == "" || v >= multiRound {
+		t.Errorf("Codex got protocol version %q, want one before %s", v, multiRound)
+	}
+	if v := connect(t, &fakeDaemon{}).InitializeResult().ProtocolVersion; v < multiRound {
+		t.Errorf("another client got protocol version %q, want %s or later", v, multiRound)
+	}
+}
+
 func TestCodexCallWithoutSessionRegistersSelfBound(t *testing.T) {
 	f, cs := codexServer(t)
 	if res := callMeta(t, cs, "falar_sessions", nil, nil); res.IsError {

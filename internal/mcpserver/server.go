@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"os"
+	"slices"
 	"time"
 
 	"falar.dev/falar/internal/daemon"
@@ -96,7 +97,14 @@ func newServer(t *tools) *mcp.Server {
 	if t.dialogs == nil {
 		t.dialogs = newDialogs(time.Now)
 	}
-	srv := mcp.NewServer(&mcp.Implementation{Name: "falar", Version: Version}, &mcp.ServerOptions{Instructions: instructions})
+	opts := &mcp.ServerOptions{Instructions: instructions}
+	if t.harness == api.HarnessCodex {
+		// Codex shares one server process between its threads when the server
+		// speaks multiRound or later. falar mcp serves one thread per process,
+		// and the end of that process ends the session.
+		opts.SupportedProtocolVersions = slices.DeleteFunc(mcp.SupportedProtocolVersions(), func(v string) bool { return v >= multiRound })
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "falar", Version: Version}, opts)
 	addTools(srv, t)
 	return srv
 }
