@@ -130,7 +130,7 @@ func isOn(p *bool) bool { return p != nil && *p }
 // pendingOut says that p waits for the user, and how only they confirm it.
 func pendingOut(p daemon.OpPrepared) opOut {
 	return opOut{Status: opPending, Code: p.Code, ExpiresAt: localTime(p.ExpiresAt),
-		Text: fmt.Sprintf("Only the user confirms this, with falar confirm %s in a terminal of their own, within 10 minutes.", p.Code)}
+		Text: fmt.Sprintf("Only the user confirms this, with falar confirm %s in a terminal of their own, outside any program an agent runs in, within 10 minutes.", p.Code)}
 }
 
 // textOver answers a dialog whose operation had ended already.
@@ -151,7 +151,7 @@ func (t *tools) textDeclined(stop bool) string {
 
 // textUnmatched answers a dialog's answer that belongs to no operation this
 // process knows, such as one from before it restarted.
-const textUnmatched = "The answer could not be matched to a prepared operation. If one is waiting, only the user confirms it, with falar confirm in a terminal of their own."
+const textUnmatched = "The answer could not be matched to a prepared operation. If one is waiting, only the user confirms it, with falar confirm in a terminal of their own, outside any program an agent runs in."
 
 // askRound is the form that asks for the operation v shows, or false when
 // its kind has none or v lacks a fact the form states.

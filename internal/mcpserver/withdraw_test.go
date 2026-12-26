@@ -16,7 +16,7 @@ func TestWithdrawAlwaysCodePath(t *testing.T) {
 	var out opOut
 	res := callTool(t, cs, "falar_withdraw", nil, &out)
 	want := opOut{Status: opPending, Code: "L-K7Q2", ExpiresAt: "2026-12-20T11:10:00+01:00",
-		Text: "Only the user confirms this, with falar confirm L-K7Q2 in a terminal of their own, within 10 minutes."}
+		Text: "Only the user confirms this, with falar confirm L-K7Q2 in a terminal of their own, outside any program an agent runs in, within 10 minutes."}
 	if res.IsError || out != want {
 		t.Fatalf("out %+v, %+v", out, res.Content)
 	}

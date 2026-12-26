@@ -49,7 +49,7 @@ func TestLinkChangePending(t *testing.T) {
 		t.Fatalf("error %+v", res.Content)
 	}
 	want := opOut{Status: "pending", Code: "L-K7Q2", ExpiresAt: "2026-12-20T11:10:00+01:00",
-		Text:   "Only the user confirms this, with falar confirm L-K7Q2 in a terminal of their own, within 10 minutes.",
+		Text:   "Only the user confirms this, with falar confirm L-K7Q2 in a terminal of their own, outside any program an agent runs in, within 10 minutes.",
 		Unread: 1, Notice: "You have 1 unread falar message. Read it with falar_read."}
 	if out != want {
 		t.Fatalf("out %+v", out)
