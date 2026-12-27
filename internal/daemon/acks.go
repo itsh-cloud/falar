@@ -303,11 +303,10 @@ func (d *daemon) dropControl(o store.Outgoing) bool {
 	return true
 }
 
-// controlFailed reschedules the control envelope o after a post that began
-// at began failed. A
-// relay answer never drops it: it waits the answer's retry_after, within
-// controlRetryMin and controlRetryMax, and warns once o is older than
-// controlRefusedAfter.
+// controlFailed reschedules the control envelope o after a failed post that
+// began at began. A relay answer never drops it: it waits the answer's
+// retry_after, within controlRetryMin and controlRetryMax, and warns once o
+// is older than controlRefusedAfter.
 func (d *daemon) controlFailed(o store.Outgoing, err error, began time.Time) {
 	now := d.now()
 	wait := d.backoff(o.Attempts)

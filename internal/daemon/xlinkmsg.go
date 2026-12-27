@@ -43,7 +43,7 @@ func (d *daemon) sendLink(ctx context.Context, r SendReq, from store.Session) (S
 	if err := checkText(r.Text, false); err != nil {
 		return SendRes{}, err
 	}
-	d.touch(ctx, from)
+	d.touch(from)
 	d.linkMu.Lock()
 	l, err := d.sendableLink(r.Link, from)
 	if err != nil {

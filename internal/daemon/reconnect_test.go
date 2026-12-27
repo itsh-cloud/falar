@@ -40,16 +40,33 @@ func (r *refusals) refused() bool {
 // waited.
 func reconnect(t *testing.T, tn *testNet, n *node) {
 	t.Helper()
-	r := n.d.releases
-	last := func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.last }
-	before := last()
+	_, before := n.d.releases.times()
 	tn.relay.srv.CloseClientConnections()
-	for end := time.Now().Add(30 * time.Second); !last().After(before); {
-		if time.Now().After(end) {
-			t.Fatal("nothing was released after the stream dropped")
-		}
-		time.Sleep(10 * time.Millisecond)
+	eventually(t, "a release after the stream dropped", func() bool {
+		_, last := n.d.releases.times()
+		return last.After(before)
+	})
+}
+
+func (r *releaser) times() (connected, last time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.connected, r.last
+}
+
+func (w *ownWaits[K]) len() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.began)
+}
+
+// waiting returns the only envelope in n's outbox, due or not.
+func (n *node) waiting() (store.Outgoing, bool) {
+	out, err := n.d.store.DueOut(time.Now().Add(time.Hour))
+	if err != nil || len(out) != 1 {
+		return store.Outgoing{}, false
 	}
+	return out[0], true
 }
 
 // TestReconnectReleases has a refused post, upload or download wait, then
@@ -61,9 +78,7 @@ func TestReconnectReleases(t *testing.T) {
 	type start func(t *testing.T, r *refusals, retryAfter int) (*testNet, *node, func() bool)
 	for name, start := range map[string]start{
 		"messages": func(t *testing.T, r *refusals, retryAfter int) (*testNet, *node, func() bool) {
-			tn := newNetWith(t, slowRetries, "alpha", "beta")
-			a, b := tn.nodes[0], tn.nodes[1]
-			sa, sb := a.register("/w"), b.register("/w")
+			tn, a, sa, b, sb := newPair(t, slowRetries)
 			tn.relay.setSendHook(func(devicekey.ID, envelope.Envelope) *sendAnswer {
 				if r.refused() {
 					return &sendAnswer{code: api.CodeUnavailable, retryAfter: retryAfter}
@@ -108,9 +123,7 @@ func TestReconnectReleases(t *testing.T) {
 			}
 		},
 		"uploads": func(t *testing.T, r *refusals, retryAfter int) (*testNet, *node, func() bool) {
-			tn := newNetWith(t, slowRetries, "alpha", "beta")
-			a, b := tn.nodes[0], tn.nodes[1]
-			sa, sb := a.register("/w"), b.register("/w")
+			tn, a, sa, b, sb := newPair(t, slowRetries)
 			tn.relay.blobs.setHooks(func() *sendAnswer {
 				if r.refused() {
 					return &sendAnswer{code: api.CodeUnavailable, retryAfter: retryAfter}
@@ -121,9 +134,7 @@ func TestReconnectReleases(t *testing.T) {
 			return tn, a, func() bool { return b.unread(sb.ID) == 1 }
 		},
 		"downloads": func(t *testing.T, r *refusals, retryAfter int) (*testNet, *node, func() bool) {
-			tn := newNetWith(t, slowRetries, "alpha", "beta")
-			a, b := tn.nodes[0], tn.nodes[1]
-			sa, sb := a.register("/w"), b.register("/w")
+			tn, a, sa, b, sb := newPair(t, slowRetries)
 			tn.relay.blobs.setHooks(nil, func(ct []byte) ([]byte, *sendAnswer) {
 				if r.refused() {
 					return nil, &sendAnswer{code: api.CodeUnavailable, retryAfter: retryAfter}
@@ -195,16 +206,8 @@ func longWaits(t *testing.T, n *node) bool {
 func waitsRecorded(t *testing.T, n *node) {
 	t.Helper()
 	r := n.d.releases
-	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		r.out.mu.Lock()
-		out := len(r.out.began)
-		r.out.mu.Unlock()
-		r.files.mu.Lock()
-		files := len(r.files.began)
-		r.files.mu.Unlock()
-		if out+files > 0 {
-			return
-		}
+	for end := time.Now().Add(500 * time.Millisecond); r.out.len()+r.files.len() == 0 && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -319,19 +322,12 @@ func TestReconnectReleasesControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.d.wakeSender()
-	eventually(t, "a failed post", func() bool {
-		due, err := a.d.store.DueOut(time.Now().Add(time.Hour))
-		return err == nil && len(due) == 1 && due[0].Attempts == 1
-	})
+	eventually(t, "a failed post", func() bool { o, ok := a.waiting(); return ok && o.Attempts == 1 })
 	if n := tn.relay.controlCount(a.id); n != before {
 		t.Fatal("a control envelope got through while the network was down")
 	}
 	g.set(false)
-	for end := time.Now().Add(40 * time.Second); tn.relay.controlCount(a.id) == before; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("the control envelope was not posted on the reconnect")
-		}
-	}
+	within(t, 40*time.Second, "the control envelope", func() bool { return tn.relay.controlCount(a.id) > before })
 }
 
 // A message at the longest backoff goes out once the stream is back, however
@@ -342,33 +338,18 @@ func TestLongOutage(t *testing.T) {
 	a, b := tn.nodes[0], tn.nodes[1]
 	sa, sb := a.register("/w"), b.register("/w")
 	eventually(t, "alpha's stream", func() bool { return a.d.status().Connected })
-	eventually(t, "beta's session at alpha", func() bool {
-		_, err := a.d.resolve(bg, sb.ID)
-		return err == nil
-	})
+	a.knows(sb.ID)
 	g.set(true)
 	send(t, a, sa.ID, sb.ID, "from the tunnel")
-	var wait time.Duration
-	eventually(t, "the longest wait", func() bool {
-		due, err := a.d.store.DueOut(time.Now().Add(time.Hour))
-		if err != nil || len(due) != 1 {
-			return false
-		}
-		wait = time.Until(due[0].NextTry)
-		return due[0].Attempts == 2
-	})
-	if wait < maxBackoff-time.Minute {
+	var o store.Outgoing
+	eventually(t, "the longest wait", func() (ok bool) { o, ok = a.waiting(); return ok && o.Attempts == 2 })
+	if wait := time.Until(o.NextTry); wait < maxBackoff-time.Minute {
 		t.Fatalf("the message waits %v, want about %v", wait, maxBackoff)
 	}
 	time.Sleep(5 * time.Second) // several rounds of the stream fail
 	g.set(false)
 	start := time.Now()
-	for b.unread(sb.ID) == 0 {
-		if time.Since(start) > 40*time.Second {
-			t.Fatal("the message still waits")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	within(t, 40*time.Second, "the message", func() bool { return b.unread(sb.ID) > 0 })
 	t.Logf("delivered %v after the network came back", time.Since(start))
 }
 
@@ -376,9 +357,7 @@ func TestLongOutage(t *testing.T) {
 // so its failure does not hold the message back either.
 func TestReleaseCoversPostUnderWay(t *testing.T) {
 	t.Parallel()
-	tn := newNetWith(t, slowRetries, "alpha", "beta")
-	a, b := tn.nodes[0], tn.nodes[1]
-	sa, sb := a.register("/w"), b.register("/w")
+	tn, a, sa, b, sb := newPair(t, slowRetries)
 	eventually(t, "alpha's stream", func() bool { return a.d.status().Connected })
 	var tries atomic.Int64
 	held, goOn := make(chan struct{}), make(chan struct{})
@@ -395,20 +374,14 @@ func TestReleaseCoversPostUnderWay(t *testing.T) {
 	})
 	send(t, a, sa.ID, sb.ID, "held")
 	<-held
-	r := a.d.releases
-	connected := func() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.connected }
-	before := connected()
+	before, _ := a.d.releases.times()
 	a.d.mu.Lock()
 	cancel := a.d.cancelStream
 	a.d.mu.Unlock()
 	cancel()
-	eventually(t, "a new stream", func() bool { return connected().After(before) })
+	eventually(t, "a new stream", func() bool { connected, _ := a.d.releases.times(); return connected.After(before) })
 	close(goOn)
-	for end := time.Now().Add(30 * time.Second); b.unread(sb.ID) == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("the message still waits")
-		}
-	}
+	eventually(t, "the message", func() bool { return b.unread(sb.ID) > 0 })
 }
 
 // TestFlappingNetwork sends while the network is up for a while and down
@@ -419,10 +392,7 @@ func TestFlappingNetwork(t *testing.T) {
 	a, b := tn.nodes[0], tn.nodes[1]
 	sa, sb := a.register("/w"), b.register("/w")
 	eventually(t, "both streams", func() bool { return a.d.status().Connected && b.d.status().Connected })
-	eventually(t, "beta's session at alpha", func() bool {
-		_, err := a.d.resolve(bg, sb.ID)
-		return err == nil
-	})
+	a.knows(sb.ID)
 	var want []string
 	for i := range 20 {
 		g.set(i%2 == 1)
@@ -470,20 +440,14 @@ func TestUnreachableRelayRecordsNoPost(t *testing.T) {
 	a, b := tn.nodes[0], tn.nodes[1]
 	sa, sb := a.register("/w"), b.register("/w")
 	eventually(t, "alpha's stream", func() bool { return a.d.status().Connected })
-	eventually(t, "beta's session at alpha", func() bool {
-		_, err := a.d.resolve(bg, sb.ID)
-		return err == nil
-	})
+	a.knows(sb.ID)
 	clk.pin()     // the session list does not age
 	_ = g.Close() // nothing takes a connection any more
 	g.set(true)
 	eventually(t, "the stream to end", func() bool { return !a.d.status().Connected })
 	a.d.networkChanged()
 	res := send(t, a, sa.ID, sb.ID, "unsent")
-	eventually(t, "a retry", func() bool {
-		due, err := a.d.store.DueOut(time.Now().Add(time.Hour))
-		return err == nil && len(due) == 1 && due[0].Attempts == 2
-	})
+	eventually(t, "a retry", func() bool { o, ok := a.waiting(); return ok && o.Attempts == 2 })
 	row, _, err := a.d.store.SignedByID(res.ID)
 	if err != nil || !row.FirstPostAt.IsZero() {
 		t.Fatalf("first post %v, %v, though nothing reached the relay", row.FirstPostAt, err)

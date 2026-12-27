@@ -143,7 +143,7 @@ func (d *daemon) sendFiles(ctx context.Context, r SendReq, from store.Session) (
 		}
 		files = append(files, f)
 	}
-	d.touch(ctx, from)
+	d.touch(from)
 	var to Peer
 	var link string
 	if r.Link != "" {

@@ -76,6 +76,8 @@ type fakeRelay struct {
 	controlHook  func(from devicekey.ID, e envelope.Envelope) *sendAnswer // control envelopes
 	ackHook      func(dev devicekey.ID, upTo uint64)
 	sessionsHook func([]api.Session) []api.Session
+	sessionsCut  int                // so many lists break off halfway
+	putHook      func(api.Session)  // runs before a session update is stored
 	rawBody      map[string][]byte  // GET path to a raw answer body
 	readyDelay   time.Duration      // before each stream's ready
 	grantHook    func() *sendAnswer // a non-nil answer refuses a grant
@@ -459,6 +461,12 @@ func (f *fakeRelay) putSession(w http.ResponseWriter, r *http.Request, dev devic
 		return
 	}
 	f.mu.Lock()
+	hook := f.putHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(s)
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if old, ok := f.sessions[id]; ok && old.DeviceID != dev {
 		writeRelayError(w, api.CodeConflict, 0)
@@ -467,6 +475,12 @@ func (f *fakeRelay) putSession(w http.ResponseWriter, r *http.Request, dev devic
 	f.sessions[id] = s
 	f.broadcast(api.Event{Type: api.EventSessions})
 	writeJSON(w, s)
+}
+
+func (f *fakeRelay) setPutHook(h func(api.Session)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.putHook = h
 }
 
 func (f *fakeRelay) session(id string) (api.Session, bool) {
@@ -482,11 +496,20 @@ func (f *fakeRelay) getSessions(w http.ResponseWriter, _ *http.Request, _ device
 	for _, s := range f.sessions {
 		list = append(list, s)
 	}
-	hook := f.sessionsHook
+	hook, cut := f.sessionsHook, f.sessionsCut > 0
+	if cut {
+		f.sessionsCut--
+	}
 	f.mu.Unlock()
 	slices.SortFunc(list, func(a, b api.Session) int { return compareStrings(a.ID, b.ID) })
 	if hook != nil {
 		list = hook(list)
+	}
+	if cut {
+		w.Header().Set("Content-Type", api.ContentType)
+		_, _ = w.Write([]byte(`{"sessions":[`))
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
 	}
 	writeJSON(w, api.SessionList{Sessions: list})
 }
@@ -1157,9 +1180,31 @@ func (tn *testNet) head() (uint64, chain.Hash) {
 	return s.Seq(), s.Head()
 }
 
+// newPair is newNetWith for two devices with a session each.
+func newPair(t *testing.T, tweak func(*config)) (tn *testNet, a *node, sa LocalSession, b *node, sb LocalSession) {
+	t.Helper()
+	tn = newNetWith(t, tweak, "alpha", "beta")
+	a, b = tn.nodes[0], tn.nodes[1]
+	return tn, a, a.register("/w"), b, b.register("/w")
+}
+
+// knows waits until n can send to session id.
+func (n *node) knows(id string) {
+	n.t.Helper()
+	eventually(n.t, "the session in "+n.name+"'s list", func() bool {
+		_, err := n.d.resolve(bg, id)
+		return err == nil
+	})
+}
+
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	within(t, 30*time.Second, what, cond)
+}
+
+func within(t *testing.T, limit time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)

@@ -31,6 +31,7 @@ const (
 
 	dupWindow     = 30 * time.Second
 	postTimeout   = 10 * time.Second
+	ownTimeout    = 12 * time.Second // bounds postOwn, below inlineHold
 	inlineHold    = 15 * time.Second // keeps the sender loop off a row while the request posts it
 	maxBackoff    = 5 * time.Minute
 	senderSyncGap = time.Minute
@@ -76,7 +77,7 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 	if err := checkText(r.Text, false); err != nil {
 		return SendRes{}, err
 	}
-	d.touch(ctx, from)
+	d.touch(from)
 	to, err := d.resolve(ctx, r.To)
 	if err != nil {
 		return SendRes{}, err
@@ -168,7 +169,7 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 		return SendRes{ID: id, Queued: true, Status: SendQueued}, nil
 	}
 
-	perr := d.post(ctx, id, out.Envelope)
+	perr := d.postOwn(ctx, id, out.Envelope)
 	if perr == nil {
 		if err := d.store.DeleteOut(id); err != nil {
 			return SendRes{}, err
@@ -306,7 +307,7 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 		return true
 	}
 	began := time.Now()
-	err := d.post(ctx, o.ID, o.Envelope)
+	err := d.postOwn(ctx, o.ID, o.Envelope)
 	if err == nil {
 		if err := d.store.DeleteOut(o.ID); err != nil {
 			d.log.Error("cannot delete a sent message", "id", o.ID, "err", err)
@@ -328,6 +329,7 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 	now := d.now()
 	code := relay.ErrorCode(err)
 	var ae *relay.APIError
+	wait, own := d.backoff(o.Attempts), true
 	switch {
 	case queuedRefusals[code]:
 		if err := d.store.DeleteOut(o.ID); err != nil {
@@ -341,16 +343,43 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 		d.warn(warnSendRefused, o.ToDevice.String(), fmt.Sprintf("a queued message to device %s was refused: %s", o.ToDevice, err))
 		return true
 	case (code == api.CodeRateLimited || code == api.CodeUnavailable) && errors.As(err, &ae) && ae.RetryAfter > 0:
-		d.releases.out.set(o.ID, false, began)
-		err = d.store.MarkRetry(o.ID, ceilSecond(now.Add(ae.RetryAfter)))
-	default:
-		d.releases.out.set(o.ID, true, began)
-		err = d.store.MarkRetry(o.ID, ceilSecond(now.Add(d.backoff(o.Attempts))))
+		wait, own = ae.RetryAfter, false
 	}
-	if err != nil {
+	d.releases.out.set(o.ID, own, began)
+	if err := d.store.MarkRetry(o.ID, ceilSecond(now.Add(wait))); err != nil {
 		d.log.Error("cannot reschedule a message", "id", o.ID, "err", err)
 	}
 	return false
+}
+
+// postOwn is post, and once more after a report of the sending session when
+// the relay answers bad_request. The relay answers so when it does not know
+// that session: its report may still be under way, or the relay dropped the
+// session while this device was offline for a week. A report that cannot be
+// made now is the result, so the message waits instead of being refused.
+func (d *daemon) postOwn(ctx context.Context, id string, e envelope.Envelope) error {
+	ctx, cancel := context.WithTimeout(ctx, ownTimeout)
+	defer cancel()
+	err := d.post(ctx, id, e)
+	if relay.ErrorCode(err) != api.CodeBadRequest {
+		return err
+	}
+	h, herr := envelope.PeekHeader(e)
+	if herr != nil || envelope.IsControl(h) {
+		return err
+	}
+	s, ok, serr := d.store.Session(h.FromSession)
+	if serr != nil || !ok {
+		return err
+	}
+	rerr := d.push(ctx, s)
+	switch code := relay.ErrorCode(rerr); {
+	case rerr == nil:
+		return d.post(ctx, id, e)
+	case code == api.CodeBadRequest || code == api.CodeConflict || code == api.CodeLimitReached:
+		return err // the relay will not take this session
+	}
+	return rerr
 }
 
 // backoff is the wait before the next post of an envelope already tried
@@ -671,7 +700,7 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 		return ReadRes{}, err
 	}
 	if s.EndedAt.IsZero() {
-		d.touch(ctx, s)
+		d.touch(s)
 	}
 	limit := r.Limit
 	switch {

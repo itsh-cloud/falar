@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/internal/proctab"
+	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/names"
@@ -25,6 +27,9 @@ import (
 const (
 	activeWindow = 10 * time.Minute
 	peersMaxAge  = 10 * time.Second
+	// sessionsTimeout bounds a read of the session list, its repeat
+	// included; it is the relay client's limit of one request.
+	sessionsTimeout = 60 * time.Second
 	// unknownWorkdir is reported when a working directory's name is not a
 	// valid name, since the relay requires one.
 	unknownWorkdir = "unknown"
@@ -208,7 +213,7 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 		return LocalSession{}, err
 	}
 	if push {
-		d.push(ctx, s)
+		_ = d.push(ctx, s)
 	}
 	return LocalSession{ID: s.ID, Name: s.Name}, nil
 }
@@ -653,14 +658,22 @@ func (ds *dirtySet) drain(ctx context.Context, fn func(context.Context, string))
 	}
 }
 
-// pushStored reports a session to the relay as stored now.
+// pushStored reports a session to the relay as stored now. A report that got
+// no answer is made again once the stream reconnects.
 func (d *daemon) pushStored(ctx context.Context, id string) {
 	if s, ok, err := d.store.Session(id); err == nil && ok {
 		if !s.EndedAt.IsZero() {
 			d.forgetTurn(id)
 		}
-		d.push(ctx, s)
+		began := time.Now()
+		err := d.push(ctx, s)
+		d.releases.reports.set(id, err != nil && relay.ErrorCode(err) == "", began)
 	}
+}
+
+// sessionUpdate is what the relay learns of s.
+func sessionUpdate(s store.Session) api.SessionUpdate {
+	return api.SessionUpdate{Name: s.Name, Harness: s.Harness, Workdir: s.Workdir, Status: s.Status}
 }
 
 // forgetTurn drops the turn state of an ended session.
@@ -670,31 +683,41 @@ func (d *daemon) forgetTurn(id string) {
 	delete(d.turns, id)
 }
 
-// push reports a session to the relay. A failure is retried by the next
-// maintenance run. A paused device reports none until the pause ends.
-func (d *daemon) push(ctx context.Context, s store.Session) {
-	if d.paused() {
-		return
-	}
-	_, err := d.relay.PutSession(ctx, s.ID, api.SessionUpdate{Name: s.Name, Harness: s.Harness, Workdir: s.Workdir, Status: s.Status})
-	if err != nil && !refusedPaused(err) {
-		d.log.Warn("cannot report a session to the relay", "session", s.ID, "err", err)
+// push reports a session to the relay, and again when the stored one changed
+// meanwhile: this report may have reached the relay after the one of a
+// rename or an end. A failure is retried by the next maintenance run. A
+// paused device reports none until the pause ends.
+func (d *daemon) push(ctx context.Context, s store.Session) error {
+	for {
+		if d.paused() {
+			return nil
+		}
+		_, err := d.relay.PutSession(ctx, s.ID, sessionUpdate(s))
+		if err != nil && !refusedPaused(err) {
+			d.log.Warn("cannot report a session to the relay", "session", s.ID, "err", err)
+		}
+		cur, ok, rerr := d.store.Session(s.ID)
+		if rerr != nil || !ok || sessionUpdate(cur) == sessionUpdate(s) || ctx.Err() != nil {
+			return err
+		}
+		s = cur
 	}
 }
 
-// touch marks a session active after a call that names it.
-func (d *daemon) touch(ctx context.Context, s store.Session) {
+// touch marks a session active after a call that names it. The call does
+// not wait for the relay to learn it.
+func (d *daemon) touch(s store.Session) {
 	if !s.EndedAt.IsZero() {
 		return
 	}
 	// Only what a call changes: s may be older than an end or a rename.
-	touched, live, err := d.store.TouchSession(s.ID, api.StatusActive, d.nowSecond())
+	_, live, err := d.store.TouchSession(s.ID, api.StatusActive, d.nowSecond())
 	if err != nil {
 		d.log.Error("cannot update a session", "err", err)
 		return
 	}
 	if live && s.Status != api.StatusActive {
-		d.push(ctx, touched)
+		d.pushes.add(s.ID)
 	}
 }
 
@@ -731,7 +754,7 @@ func (d *daemon) rename(ctx context.Context, r RenameReq) (LocalSession, error) 
 	if err != nil {
 		return LocalSession{}, err
 	}
-	d.push(ctx, s)
+	_ = d.push(ctx, s)
 	d.dropPeers()
 	return LocalSession{ID: s.ID, Name: s.Name}, nil
 }
@@ -810,7 +833,7 @@ func (d *daemon) checkSessions(ctx context.Context) {
 		if !s.EndedAt.IsZero() {
 			d.forgetTurn(s.ID)
 		}
-		d.push(ctx, s)
+		_ = d.push(ctx, s)
 	}
 }
 
@@ -833,7 +856,7 @@ func (d *daemon) endSession(ctx context.Context, id string) (LocalSession, error
 		return LocalSession{}, err
 	}
 	d.forgetTurn(s.ID)
-	d.push(ctx, s)
+	_ = d.push(ctx, s)
 	d.dropPeers()
 	return LocalSession{ID: s.ID, Name: s.Name}, nil
 }
@@ -846,7 +869,7 @@ func (d *daemon) reRegister(ctx context.Context) {
 		return
 	}
 	for _, s := range live {
-		d.push(ctx, s)
+		_ = d.push(ctx, s)
 	}
 }
 
@@ -856,6 +879,20 @@ func (d *daemon) dropPeers() {
 	d.mu.Lock()
 	d.peersAt = time.Time{}
 	d.mu.Unlock()
+}
+
+// fetchSessions reads the session list, and once more when the connection
+// was lost: after a change of network the first request often runs into one
+// that is dead. Both together take no longer than one request may.
+func (d *daemon) fetchSessions(ctx context.Context) ([]api.Session, error) {
+	ctx, cancel := context.WithTimeout(ctx, sessionsTimeout)
+	defer cancel()
+	list, err := d.relay.Sessions(ctx)
+	var ne net.Error
+	if err == nil || relay.ErrorCode(err) != "" || ctx.Err() != nil || errors.As(err, &ne) && ne.Timeout() {
+		return list, err
+	}
+	return d.relay.Sessions(ctx)
 }
 
 // peers returns the account's sessions from the relay, validated, with
@@ -872,7 +909,7 @@ func (d *daemon) peers(ctx context.Context) ([]Peer, error) {
 		return out, nil
 	}
 	d.mu.Unlock()
-	list, err := d.relay.Sessions(ctx)
+	list, err := d.fetchSessions(ctx)
 	if err != nil {
 		return nil, err
 	}

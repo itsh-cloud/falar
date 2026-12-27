@@ -39,8 +39,8 @@ func (w *ownWaits[K]) set(id K, own bool, began time.Time) {
 	w.began[id] = began
 }
 
-// take returns the IDs whose attempt began before at and forgets them: one
-// still under way when the stream connects dials without a network as well.
+// take returns the IDs whose attempt began before at and forgets them. One
+// that failed only after at counts too: it was dialled without a network.
 func (w *ownWaits[K]) take(at time.Time) []K {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -66,6 +66,8 @@ type fileKey struct {
 type releaser struct {
 	out   ownWaits[string]  // outbox and link outbox rows, by message ID
 	files ownWaits[fileKey] // downloads
+	// reports holds the sessions whose report got no answer.
+	reports ownWaits[string]
 
 	// Each channel hands one loop the time of the connect: what was tried
 	// before it is due.
@@ -73,8 +75,8 @@ type releaser struct {
 
 	mu        sync.Mutex
 	pending   bool
-	connected time.Time
-	last      time.Time
+	connected time.Time // the last connect
+	last      time.Time // the last release
 }
 
 func newReleaser() *releaser {
@@ -91,15 +93,15 @@ func (d *daemon) releaseSoon() {
 		return
 	}
 	r.pending = true
-	delay := rand.N(d.cfg.releaseSpread)
-	if !r.last.IsZero() {
-		delay = max(delay, releaseGap-time.Since(r.last))
-	}
+	delay := max(rand.N(d.cfg.releaseSpread), time.Until(r.last.Add(releaseGap)))
 	time.AfterFunc(delay, func() {
 		r.mu.Lock()
 		r.pending, r.last = false, time.Now()
 		at := r.connected
 		r.mu.Unlock()
+		for _, id := range r.reports.take(at) {
+			d.pushes.add(id)
+		}
 		for _, ch := range []chan time.Time{r.outbox, r.uploads, r.fetches} {
 			select {
 			case <-ch: // an older release its loop had no time for
