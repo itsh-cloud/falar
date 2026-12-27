@@ -14,7 +14,8 @@ import (
 )
 
 var everyKind = []string{daemon.OpLinkInvite, daemon.OpLinkRedeem, daemon.OpLinkAccept, daemon.OpLinkScope, daemon.OpLinkRevoke,
-	daemon.OpDeviceApprove, daemon.OpDeviceRevoke}
+	daemon.OpDeviceApprove, daemon.OpDeviceRevoke,
+	daemon.OpProjectInvite, daemon.OpProjectRedeem, daemon.OpProjectAccept, daemon.OpProjectAdd, daemon.OpProjectScope, daemon.OpProjectEnd}
 
 // view is an operation's view with what a test changes of it.
 type view struct{ daemon.OpView }
@@ -185,6 +186,22 @@ func TestDialogsFit(t *testing.T) {
 						v = v.set(daemon.FactDeviceID, longID).set(daemon.FactWaiting, n)
 						whole = []string{longID}
 					}
+					if daemon.IsProjectOp(kind) {
+						v.OpView = projectViewWith(v.OpView, name, dir)
+						if kind == daemon.OpProjectEnd {
+							v = v.set(daemon.FactUnread, n)
+							if i%2 == 1 {
+								v = v.set(daemon.FactJoining, "waits")
+							}
+						}
+						if len(v.Folders) > 0 && i%2 == 1 {
+							v.Folders = append(v.Folders, daemon.ProjectFolder{Choice: daemon.ProjectOneFolder, Folder: dir + "/" + name})
+						}
+						if kind == daemon.OpProjectAdd && i > 1 {
+							v = v.set(daemon.FactProject)
+							whole = []string{testLinkID}
+						}
+					}
 					if kind == daemon.OpDeviceRevoke {
 						v.Chosen[0].Value = name
 						v = v.set(daemon.FactThisDevice, []string{"no", "yes"}[i%2]).set(daemon.FactEnrolled, slices.Repeat([]string{"x"}, []int{0, 1, 120, 0}[i])...)
@@ -232,8 +249,9 @@ func TestScopeSetsWhatTheFormSays(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		for _, now := range []bool{false, true} {
 			for _, files := range []bool{false, true} {
-				for _, wake := range []bool{false, true} {
-					h := newDialogHarness(t, version, daemon.OpLinkScope).answer(accept(map[string]any{"answer1": "yes", "files1": !files, "wake1": !wake}))
+				for i, wake := range []bool{false, true, false, true} {
+					kind := []string{daemon.OpLinkScope, daemon.OpProjectScope}[i/2]
+					h := newDialogHarness(t, version, kind).answer(accept(map[string]any{"answer1": "yes", "files1": !files, "wake1": !wake}))
 					v := view{h.admin.view}.set(daemon.FactFilesNow, map[bool]string{true: "yes", false: "no"}[now]).set(daemon.FactWakeNow, map[bool]string{true: "on", false: "off"}[now])
 					v.Proposed.Files, v.Proposed.Wake = &files, &wake
 					h.admin.view = v.OpView
@@ -259,6 +277,8 @@ func TestScopeSetsWhatTheFormSays(t *testing.T) {
 func TestFormNeedsItsFacts(t *testing.T) {
 	for kind, labels := range map[string][]string{
 		daemon.OpLinkScope: {daemon.FactFilesNow, daemon.FactWakeNow}, daemon.OpLinkRevoke: {daemon.FactUnread},
+		daemon.OpProjectScope: {daemon.FactProject, daemon.FactFilesNow, daemon.FactWakeNow}, daemon.OpProjectEnd: {daemon.FactProject, daemon.FactUnread},
+		daemon.OpProjectAccept: {daemon.FactProject},
 		daemon.OpDeviceApprove: {daemon.FactDeviceID, daemon.FactWaiting}, daemon.OpDeviceRevoke: {daemon.FactDeviceID, daemon.FactThisDevice},
 	} {
 		for _, label := range labels {

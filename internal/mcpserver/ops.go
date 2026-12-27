@@ -12,6 +12,7 @@ import (
 	"falar.dev/falar/internal/daemon"
 	"falar.dev/falar/internal/daemonclient"
 	"falar.dev/falar/internal/textsafe"
+	"falar.dev/falar/protocol/project"
 	"falar.dev/falar/protocol/xlink"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -34,6 +35,7 @@ type opOut struct {
 	ExpiresAt string `json:"expires_at,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Link      string `json:"link,omitempty"`
+	Project   string `json:"project,omitempty"`
 	State     string `json:"state,omitempty"`
 	FilesIn   *bool  `json:"files_in,omitempty"`
 	Wake      *bool  `json:"wake,omitempty"`
@@ -107,6 +109,9 @@ func (t *tools) prepareOrResume(ctx context.Context, req *mcp.CallToolRequest, t
 func (t *tools) prepare(ctx context.Context, req *mcp.CallToolRequest, tool, kind string, p daemon.OpParams) (*mcp.CallToolResult, opOut, error) {
 	op, err := t.c.PrepareOp(ctx, daemon.OpPrepare{Session: t.session().ID, Kind: kind, Params: p})
 	if err != nil {
+		if daemon.IsProjectOp(kind) {
+			err = t.projectErr(ctx, err)
+		}
 		return nil, opOut{}, opErr(err)
 	}
 	if kind == daemon.OpWithdraw { // confirmed in a terminal only
@@ -133,9 +138,14 @@ func pendingOut(p daemon.OpPrepared) opOut {
 		Text: fmt.Sprintf("Only the user confirms this, with falar confirm %s in a terminal of their own, outside any program an agent runs in, within 10 minutes.", p.Code)}
 }
 
-// textOver answers a dialog whose operation had ended already.
-const textOver = textOverCause + " " +
-	"The answer in the dialog changed nothing. falar_links or falar_status shows how things stand."
+// textOver answers a dialog whose operation of kind had ended already.
+func textOver(kind string) string {
+	shows := "falar_links"
+	if daemon.IsProjectOp(kind) {
+		shows = "falar_sessions"
+	}
+	return textOverCause + " The answer in the dialog changed nothing. " + shows + " or falar_status shows how things stand."
+}
 
 // textOverCause is why an operation can be over.
 const textOverCause = "The operation is over: the user confirmed or declined it in a terminal, it expired, or what it was about changed."
@@ -204,7 +214,7 @@ func askRound(v daemon.OpView) (round, bool) {
 	case daemon.OpDeviceApprove, daemon.OpDeviceRevoke:
 		return askDevice(v, r)
 	default:
-		return round{}, false
+		return askProject(v, r)
 	}
 	return r, true
 }
@@ -234,17 +244,23 @@ func sessionLine(v daemon.OpView) string {
 
 // outcomeRound is the form that shows the fingerprint after a redemption,
 // or false for any other outcome. An invite is too long for a dialog, so
-// falar link show is where the user sees it.
+// falar link show or falar project show is where the user sees it.
 func outcomeRound(v daemon.OpView, res daemon.OpResult) (round, bool) {
-	if v.Kind != daemon.OpLinkRedeem || res.Link == nil {
+	fingerprint, show := "", "falar link show"
+	switch {
+	case v.Kind == daemon.OpLinkRedeem && res.Link != nil:
+		fingerprint = res.Link.Fingerprint
+	case v.Kind == daemon.OpProjectRedeem && res.Project != nil:
+		fingerprint, show = res.Project.Fingerprint, projectShow
+	default:
 		return round{}, false
 	}
 	return round{Key: roundKey(v.Kind, 2),
-		Message: message("Fingerprint: "+textsafe.Escape(res.Link.Fingerprint),
+		Message: message("Fingerprint: "+textsafe.Escape(fingerprint),
 			"Read it out to the person who sent you the invite, such as on a call,",
 			"not in the channel the invite came through."),
 		Fields: []field{{Name: "noted2", Bool: true, Title: "I have noted the fingerprint",
-			Description: "falar link show shows it again in a terminal"}}}, true
+			Description: show + " shows it again in a terminal"}}}, true
 }
 
 // opErr is toolErr for an operation.
@@ -283,15 +299,25 @@ func confirmation(v daemon.OpView, a answer) (c daemon.OpConfirm, invalid string
 		if _, err = xlink.ParseInvite(c.Invite); err != nil {
 			return c, "invite"
 		}
-	case daemon.OpLinkAccept:
+	case daemon.OpProjectRedeem:
+		c.Invite = a.text("invite1")
+		if _, err = project.ParseInvite(c.Invite); err != nil {
+			return c, "project invite"
+		}
+	case daemon.OpLinkAccept, daemon.OpProjectAccept:
 		if c.Fingerprint, err = xlink.ParseFingerprint(a.text("fingerprint1")); err != nil {
 			return c, "fingerprint"
 		}
-	case daemon.OpLinkScope: // exactly what the form said
+	case daemon.OpProjectAdd:
+		if c.Label == "" && v.Proposed.Label == "" {
+			return c, "label"
+		}
+	case daemon.OpLinkScope, daemon.OpProjectScope: // exactly what the form said
 		c.Files, c.Wake = *v.Proposed.Files, *v.Proposed.Wake
 	case daemon.OpDeviceApprove:
 		c.Step = 1
 	}
+	c.Folder = chosenFolder(v, a)
 	return c, ""
 }
 
@@ -300,6 +326,9 @@ const textReadOut = "The user now reads the fingerprint out to the person who se
 
 // outcome is what the agent learns of the operation v shows once it ran.
 func outcome(v daemon.OpView, c daemon.OpConfirm, res daemon.OpResult) (opOut, error) {
+	if daemon.IsProjectOp(v.Kind) {
+		return projectOutcome(v, c, res)
+	}
 	out := opOut{Status: opDone}
 	switch {
 	case v.Kind == daemon.OpLinkInvite && res.Invite != nil:
