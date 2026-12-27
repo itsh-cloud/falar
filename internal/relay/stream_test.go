@@ -366,6 +366,11 @@ func (f *fakeRelay) servePoll(w http.ResponseWriter, r *http.Request, after uint
 func startStream(t *testing.T, f *fakeRelay, after uint64, order ...Transport) *Stream {
 	t.Helper()
 	c, _ := newTestClient(t, f)
+	return startStreamOn(t, c, after, order...)
+}
+
+func startStreamOn(t *testing.T, c *Client, after uint64, order ...Transport) *Stream {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	s := c.Stream(ctx, after, order)
 	t.Cleanup(func() {
@@ -399,7 +404,12 @@ func next(t *testing.T, s *Stream) api.Event {
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	within(t, 5*time.Second, what, cond)
+}
+
+func within(t *testing.T, limit time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)

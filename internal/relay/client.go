@@ -60,8 +60,8 @@ type Client struct {
 	// long is hc without an overall timeout, for streams and long polls,
 	// which are bounded by their own deadlines.
 	long *http.Client
-	// blobs carries the blob transfers. New gives them connections of their
-	// own, whose pings wait longer.
+	// blobs is long for the blob transfers. New gives them connections of
+	// their own, whose pings wait longer.
 	blobs *http.Client
 	// tr is the transport of hc and long, nil when New was given a client
 	// with another one.
@@ -90,24 +90,24 @@ func New(base, token string, hc *http.Client) (*Client, error) {
 	if token != "" && !api.ValidDeviceToken(token) {
 		return nil, ErrBadToken
 	}
-	var blobs *http.Client
+	var blobTransport *transport
 	if hc == nil {
 		std := http.DefaultTransport.(*http.Transport)
 		hc = &http.Client{Timeout: defaultRequestTimeout, Transport: newTransport(std, pingIdle, pingTimeout)}
-		blobs = &http.Client{Transport: newTransport(std, blobPingIdle, blobPingTimeout)}
+		blobTransport = newTransport(std, blobPingIdle, blobPingTimeout)
 	}
 	short := *hc
 	short.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	long := short
 	long.Timeout = 0
-	if blobs == nil {
-		blobs = &long
+	blobs := long
+	if blobTransport != nil {
+		blobs.Transport = blobTransport
 	}
-	blobs.CheckRedirect = short.CheckRedirect
 	tr, _ := hc.Transport.(*transport)
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	u.RawPath = ""
-	return &Client{base: *u, token: token, hc: &short, long: &long, blobs: blobs, tr: tr, timing: defaultTiming}, nil
+	return &Client{base: *u, token: token, hc: &short, long: &long, blobs: &blobs, tr: tr, timing: defaultTiming}, nil
 }
 
 // OnPaused has f called on each answer to a request that says this device is
@@ -115,9 +115,8 @@ func New(base, token string, hc *http.Client) (*Client, error) {
 // request.
 func (c *Client) OnPaused(f func()) { c.onPaused = f }
 
-// OnConnected has f called each time a stream of this client connects,
-// after every gap again. f must not block. It is set before the first
-// stream.
+// OnConnected has f called each time a stream of this client connects. f
+// must not block. It is set before the first stream.
 func (c *Client) OnConnected(f func()) { c.onConnected = f }
 
 // LastAnswer returns when the relay last answered anything: an HTTP answer

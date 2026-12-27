@@ -24,8 +24,10 @@ const (
 	blobPingTimeout = 2 * time.Minute
 )
 
-// epoch is the zero of the read times conn keeps.
 var epoch = time.Now()
+
+// sinceEpoch is the monotonic clock as a number an atomic can hold.
+func sinceEpoch() int64 { return int64(time.Since(epoch)) }
 
 // transport is an HTTP transport that gives up connections which went
 // silent without closing, as after a change of network.
@@ -51,7 +53,7 @@ func newTransport(base *http.Transport, idle, timeout time.Duration) *transport 
 			return nil, err
 		}
 		c := &conn{Conn: nc, t: t}
-		c.read.Store(int64(time.Since(epoch)))
+		c.read.Store(sinceEpoch())
 		t.mu.Lock()
 		t.conns[c] = struct{}{}
 		t.mu.Unlock()
@@ -70,7 +72,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	})
 	resp, err := t.Transport.RoundTrip(req.WithContext(ctx))
 	if err != nil && timedOut(req.Context()) {
-		if c := used.Load(); c != nil && c.lastRead() < time.Since(epoch)-t.quiet {
+		if c := used.Load(); c != nil && c.quietFor(t.quiet) {
 			_ = c.Close()
 		}
 	}
@@ -87,11 +89,10 @@ func (t *transport) dropQuiet(d time.Duration) {
 	if t == nil {
 		return
 	}
-	since := time.Since(epoch) - d
 	var dead []*conn
 	t.mu.Lock()
 	for c := range t.conns {
-		if c.lastRead() < since {
+		if c.quietFor(d) {
 			dead = append(dead, c)
 		}
 	}
@@ -101,19 +102,31 @@ func (t *transport) dropQuiet(d time.Duration) {
 	}
 }
 
+// dropSince gives up the connections that received nothing since began. The
+// idle ones close at once, dead or not. One with a request under way has
+// until t.quiet after began: a live one answered a ping by then.
+func (t *transport) dropSince(began time.Time) {
+	if t == nil {
+		return
+	}
+	t.CloseIdleConnections()
+	time.AfterFunc(time.Until(began.Add(t.quiet)), func() { t.dropQuiet(t.quiet) })
+}
+
 // conn is a dialled connection that knows when it last received anything.
 type conn struct {
 	net.Conn
 	t    *transport
-	read atomic.Int64 // since epoch
+	read atomic.Int64 // sinceEpoch of the last read
 }
 
-func (c *conn) lastRead() time.Duration { return time.Duration(c.read.Load()) }
+// quietFor reports whether c received nothing for longer than d.
+func (c *conn) quietFor(d time.Duration) bool { return time.Duration(sinceEpoch()-c.read.Load()) > d }
 
 func (c *conn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 {
-		c.read.Store(int64(time.Since(epoch)))
+		c.read.Store(sinceEpoch())
 	}
 	return n, err
 }
