@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/envelope"
 )
 
 func TestRegisterSamePIDSameSession(t *testing.T) {
@@ -697,7 +700,7 @@ func sameName(t *testing.T, n *node, id, name string) {
 	if err := n.d.store.UpsertSession(s); err != nil {
 		t.Fatal(err)
 	}
-	n.d.push(bg, s)
+	_ = n.d.push(bg, s)
 }
 
 func TestDuplicateNamesNumbered(t *testing.T) {
@@ -984,7 +987,7 @@ func TestUserEndOutlivesARequest(t *testing.T) {
 	if _, err := n.d.endSession(bg, id); err != nil {
 		t.Fatal(err)
 	}
-	n.d.touch(bg, before)
+	n.d.touch(before)
 	if s := n.stored(id); !s.UserEnded || s.EndedAt.IsZero() {
 		t.Errorf("the session the user ended is live again: user ended %v, ended at %v", s.UserEnded, s.EndedAt)
 	}
@@ -999,8 +1002,254 @@ func TestTouchKeepsARename(t *testing.T) {
 		t.Fatal(err)
 	}
 	before.Status = api.StatusIdle
-	n.d.touch(bg, before)
+	n.d.touch(before)
 	if s := n.stored(id); s.Name != "alpha/other" || s.Status != api.StatusActive {
 		t.Errorf("after a touch: %+v", s)
 	}
+}
+
+// idle marks the session id idle here and at the relay.
+func idle(t *testing.T, tn *testNet, n *node, id string) {
+	t.Helper()
+	s := n.stored(id)
+	s.Status, s.LastActive = api.StatusIdle, s.LastActive.Add(-activeWindow)
+	if err := n.d.store.UpsertSession(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.d.push(bg, s); err != nil {
+		t.Fatal(err)
+	}
+	if rs, _ := tn.relay.session(id); rs.Status != api.StatusIdle {
+		t.Fatalf("relay status %q", rs.Status)
+	}
+}
+
+// holdReports keeps the relay from answering session updates until the
+// returned function is called.
+func holdReports(t *testing.T, tn *testNet) (held <-chan api.Session, goOn func()) {
+	t.Helper()
+	ch, open := make(chan api.Session, 16), make(chan struct{})
+	tn.relay.setPutHook(func(s api.Session) {
+		select {
+		case <-open:
+		default:
+			ch <- s
+			<-open
+		}
+	})
+	goOn = sync.OnceFunc(func() { close(open) })
+	t.Cleanup(goOn)
+	return ch, goOn
+}
+
+// A send, a send of files, a send over a link and a read do not wait until
+// the relay answers the report that the session is active again.
+func TestSendDoesNotWaitForSessionReport(t *testing.T) {
+	check := func(t *testing.T, tn *testNet, n *node, id string, call func()) {
+		t.Helper()
+		idle(t, tn, n, id)
+		held, goOn := holdReports(t, tn)
+		done := make(chan struct{})
+		go func() { defer close(done); call() }()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			goOn()
+			<-done
+			t.Fatal("the call waits for the report")
+		}
+		if s := <-held; s.ID != id || s.Status != api.StatusActive {
+			t.Fatalf("reported %+v", s)
+		}
+		if rs, _ := tn.relay.session(id); rs.Status != api.StatusIdle {
+			t.Fatalf("relay status %q before it answered", rs.Status)
+		}
+		goOn()
+		eventually(t, "the report", func() bool { rs, _ := tn.relay.session(id); return rs.Status == api.StatusActive })
+	}
+	t.Run("message", func(t *testing.T) {
+		t.Parallel()
+		tn, a, sa, b, sb := newPair(t, nil)
+		check(t, tn, a, sa.ID, func() {
+			res, err := a.d.send(bg, SendReq{FromSession: sa.ID, To: sb.ID, Text: "hi"})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if _, ok, err := a.d.store.SignedByID(res.ID); err != nil || !ok {
+				t.Errorf("the message is not stored: %v", err)
+			}
+		})
+		eventually(t, "the message", func() bool { return b.unread(sb.ID) == 1 })
+	})
+	t.Run("files", func(t *testing.T) {
+		t.Parallel()
+		tn, a, sa, b, sb := newPair(t, nil)
+		file := writeFile(t, t.TempDir(), "f.txt", []byte("f"))
+		check(t, tn, a, sa.ID, func() {
+			if _, err := a.d.send(bg, SendReq{FromSession: sa.ID, To: sb.ID, Files: []string{file}}); err != nil {
+				t.Error(err)
+			}
+		})
+		eventually(t, "the file", func() bool { return b.unread(sb.ID) == 1 })
+	})
+	t.Run("link", func(t *testing.T) {
+		t.Parallel()
+		p := newLinkPair(t, nil)
+		id := p.active(false, false)
+		check(t, p.a, p.na, p.sa.ID, func() {
+			if _, err := p.send(p.na, p.sa, id, "hi"); err != nil {
+				t.Error(err)
+			}
+		})
+		eventually(t, "the message", func() bool { return p.nb.unread(p.sb.ID) == 1 })
+	})
+	t.Run("read", func(t *testing.T) {
+		t.Parallel()
+		tn, a, sa, _, _ := newPair(t, nil)
+		check(t, tn, a, sa.ID, func() {
+			if _, err := a.d.read(bg, ReadReq{Session: sa.ID}); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+}
+
+// A rename or an end while an older report is under way stands at the
+// relay, whichever arrives last.
+func TestOlderReportDoesNotUndo(t *testing.T) {
+	older := map[string]func(*node, string){
+		"touch":       func(n *node, id string) { n.d.touch(n.stored(id)) },
+		"maintenance": func(n *node, id string) { s := n.stored(id); go func() { _ = n.d.push(bg, s) }() },
+	}
+	for name, change := range map[string]func(*node, string) error{
+		"rename": func(n *node, id string) error {
+			_, err := n.d.rename(bg, RenameReq{Session: id, Name: "other"})
+			return err
+		},
+		"end": func(n *node, id string) error { _, err := n.d.endSession(bg, id); return err },
+	} {
+		for from, report := range older {
+			t.Run(name+" after "+from, func(t *testing.T) {
+				t.Parallel()
+				tn := newNet(t, "alpha")
+				n := tn.nodes[0]
+				id := n.register("/w").ID
+				idle(t, tn, n, id)
+				var first atomic.Bool
+				held, open := make(chan struct{}), make(chan struct{})
+				tn.relay.setPutHook(func(api.Session) {
+					if first.CompareAndSwap(false, true) {
+						close(held)
+						<-open
+					}
+				})
+				report(n, id)
+				<-held
+				if err := change(n, id); err != nil {
+					t.Fatal(err)
+				}
+				close(open)
+				time.Sleep(200 * time.Millisecond) // the older report lands
+				want := n.stored(id)
+				eventually(t, "the change at the relay", func() bool {
+					rs, _ := tn.relay.session(id)
+					return rs.Name == want.Name && rs.Status == want.Status
+				})
+			})
+		}
+	}
+}
+
+// The relay takes messages only from sessions it knows. One it does not
+// know is reported before the message counts as refused.
+func TestUnknownSessionReportedBeforeRefusal(t *testing.T) {
+	setup := func(t *testing.T) (*testNet, *node, LocalSession, *node, LocalSession) {
+		tn, a, sa, b, sb := newPair(t, func(c *config) { c.releaseSpread = time.Millisecond })
+		a.knows(sb.ID)
+		tn.relay.setSendHook(func(_ devicekey.ID, e envelope.Envelope) *sendAnswer {
+			if _, ok := tn.relay.session(headerOf(t, e).FromSession); !ok {
+				return &sendAnswer{code: api.CodeBadRequest}
+			}
+			return nil
+		})
+		tn.relay.mu.Lock()
+		delete(tn.relay.sessions, sa.ID)
+		tn.relay.mu.Unlock()
+		return tn, a, sa, b, sb
+	}
+	t.Run("reported", func(t *testing.T) {
+		t.Parallel()
+		_, a, sa, b, sb := setup(t)
+		if res := send(t, a, sa.ID, sb.ID, "hi"); res.Status != SendSent {
+			t.Fatalf("send: %+v", res)
+		}
+		eventually(t, "the message", func() bool { return b.unread(sb.ID) == 1 })
+	})
+	t.Run("the report gets no answer", func(t *testing.T) {
+		t.Parallel()
+		tn, a, sa, b, sb := setup(t)
+		tn.relay.setPutHook(func(api.Session) { panic(http.ErrAbortHandler) })
+		if res := send(t, a, sa.ID, sb.ID, "hi"); res.Status != SendQueued {
+			t.Fatalf("send: %+v, want it queued", res)
+		}
+		tn.relay.setPutHook(nil)
+		eventually(t, "the message", func() bool { return b.unread(sb.ID) == 1 })
+	})
+	t.Run("all within the time the row is held", func(t *testing.T) {
+		t.Parallel()
+		tn, a, sa, _, sb := setup(t)
+		tn.relay.setSendHook(func(devicekey.ID, envelope.Envelope) *sendAnswer {
+			time.Sleep(8 * time.Second)
+			return &sendAnswer{code: api.CodeBadRequest}
+		})
+		holdReports(t, tn)
+		began := time.Now()
+		if res := send(t, a, sa.ID, sb.ID, "hi"); res.Status != SendQueued {
+			t.Fatalf("send: %+v, want it queued", res)
+		}
+		if took := time.Since(began); took >= inlineHold-time.Second {
+			t.Fatalf("took %v, the sender loop may post the row after %v", took, inlineHold)
+		}
+	})
+}
+
+// A list whose connection is lost is read once more, so the send works.
+func TestSendRepeatsLostSessionList(t *testing.T) {
+	for _, lost := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d lost", lost), func(t *testing.T) {
+			t.Parallel()
+			tn, a, sa, _, sb := newPair(t, nil)
+			a.knows(sb.ID)
+			a.d.dropPeers()
+			var reads atomic.Int64
+			tn.relay.mu.Lock()
+			tn.relay.sessionsCut = lost
+			tn.relay.sessionsHook = func(l []api.Session) []api.Session { reads.Add(1); return l }
+			tn.relay.mu.Unlock()
+			_, err := a.d.send(bg, SendReq{FromSession: sa.ID, To: sb.ID, Text: "hi"})
+			if (err == nil) != (lost == 1) {
+				t.Fatalf("send: %v", err)
+			}
+			if got := reads.Load(); got != 2 {
+				t.Fatalf("%d reads, want 2", got)
+			}
+		})
+	}
+}
+
+// A report that got no answer is made again on the reconnect.
+func TestReportRepeatedOnReconnect(t *testing.T) {
+	t.Parallel()
+	tn := newNetWith(t, func(c *config) { c.releaseSpread = time.Millisecond }, "alpha")
+	n := tn.nodes[0]
+	id := n.register("/w").ID
+	eventually(t, "the stream", func() bool { return n.d.status().Connected })
+	idle(t, tn, n, id)
+	tn.relay.setPutHook(func(api.Session) { panic(http.ErrAbortHandler) })
+	n.d.touch(n.stored(id))
+	eventually(t, "the failed report", func() bool { return n.d.releases.reports.len() == 1 })
+	tn.relay.setPutHook(nil)
+	reconnect(t, tn, n)
+	eventually(t, "the report", func() bool { rs, _ := tn.relay.session(id); return rs.Status == api.StatusActive })
 }
