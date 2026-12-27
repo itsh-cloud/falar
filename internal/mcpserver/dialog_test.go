@@ -32,19 +32,30 @@ var (
 	testPrint  = xlink.Fingerprint(xlink.ID{1}, make([]byte, 32), make([]byte, 32), xlink.Secret{2})
 )
 
-// linkKinds are the arguments that prepare an operation of each kind.
-var linkKinds = map[string]map[string]any{
+// opKinds are the arguments that prepare a link or project operation of
+// each kind.
+var opKinds = map[string]map[string]any{
 	daemon.OpLinkInvite: {"action": "invite", "label": "to beta"},
 	daemon.OpLinkRedeem: {"action": "redeem", "label": "to beta", "files_in": true},
 	daemon.OpLinkAccept: {"action": "accept", "link": "to beta"},
 	daemon.OpLinkScope:  {"action": "scope", "link": "to beta", "wake": true},
 	daemon.OpLinkRevoke: {"action": "revoke", "link": "to beta"},
+
+	daemon.OpProjectInvite: {"action": "invite", "label": "to beta", "folder": "repository"},
+	daemon.OpProjectRedeem: {"action": "redeem", "label": "to beta", "files_in": true},
+	daemon.OpProjectAccept: {"action": "accept", "project": "to beta"},
+	daemon.OpProjectAdd:    {"action": "add", "project": "to beta", "wake": true},
+	daemon.OpProjectScope:  {"action": "scope", "project": "to beta", "wake": true},
+	daemon.OpProjectEnd:    {"action": "end", "project": "to beta"},
 }
 
 // testView is the daemon's view of an operation of kind.
 func testView(kind string) daemon.OpView {
 	v := daemon.OpView{ID: testOp, Code: "L-K7Q2", Kind: kind, SessionName: "alpha/w", SessionDir: "/w/proj", Harness: api.HarnessClaudeCode,
 		PreparedAt: opExpires.Add(-10 * time.Minute), ExpiresAt: opExpires, Digest: testDigest}
+	if daemon.IsProjectOp(kind) {
+		return testProjectView(v)
+	}
 	switch kind {
 	case daemon.OpLinkInvite, daemon.OpLinkRedeem:
 		v.Chosen = []daemon.OpFact{{Label: "Label your agent proposed", Value: "to beta"}}
@@ -68,6 +79,9 @@ func testView(kind string) daemon.OpView {
 
 // testResult is the daemon's answer to a confirmation of kind.
 func testResult(kind string) daemon.OpResult {
+	if daemon.IsProjectOp(kind) {
+		return testProjectResult(kind)
+	}
 	l := &daemon.LinkInfo{ID: testLinkID, Label: "to beta", State: daemon.LinkActive, Wake: true}
 	switch kind {
 	case daemon.OpLinkInvite:
@@ -220,7 +234,10 @@ func toolCall(kind string) (tool string, args map[string]any) {
 	case daemon.OpWithdraw:
 		return toolWithdraw, nil
 	}
-	return toolLinkChange, linkKinds[kind]
+	if daemon.IsProjectOp(kind) {
+		return toolProjectChange, opKinds[kind]
+	}
+	return toolLinkChange, opKinds[kind]
 }
 
 // change calls the tool for the operation of the harness's kind.
@@ -238,7 +255,9 @@ func yes(kind string) *mcp.ElicitResult {
 	switch kind {
 	case daemon.OpLinkRedeem:
 		c["invite1"] = testInvite
-	case daemon.OpLinkAccept:
+	case daemon.OpProjectRedeem:
+		c["invite1"] = testProjectInvite
+	case daemon.OpLinkAccept, daemon.OpProjectAccept:
 		c["fingerprint1"] = testPrint
 	}
 	return accept(c)
@@ -281,13 +300,19 @@ func formOf(t *testing.T, p *mcp.ElicitParams) form {
 
 func TestRoundParamsEscaped(t *testing.T) {
 	const bad = "a\nb\u2028c\u202ed\u0301\u0301\u0301\u0301\u0301"
-	for kind := range linkKinds {
+	for kind := range opKinds {
 		v := testView(kind)
 		v.SessionDir, v.SessionName, v.HolderName, v.Harness, v.Proposed.Label, v.Proposed.Link = "/w/"+bad, bad, bad, bad, bad, bad
 		if v.HolderDir != "" {
 			v.HolderDir = bad
 		}
+		if daemon.IsProjectOp(kind) {
+			v = projectViewWith(v, bad, "/w/"+bad)
+		}
 		res := testResult(kind)
+		if res.Project != nil {
+			res.Project.Fingerprint = bad
+		}
 		if res.Link != nil {
 			res.Link.Fingerprint = bad
 		}
@@ -314,6 +339,9 @@ func TestRoundParamsEscaped(t *testing.T) {
 				t.Errorf("%s: the message lacks the escaped values: %q", r.Key, p.Message)
 			}
 		}
+		if daemon.IsProjectOp(kind) {
+			continue
+		}
 		if kind != daemon.OpLinkInvite && kind != daemon.OpLinkRedeem && !strings.Contains(first.Message, " link \"a\\u{a}b") {
 			t.Errorf("%s: the label is not quoted: %q", kind, first.Message)
 		}
@@ -338,8 +366,15 @@ func TestFormKeysAreFixedWords(t *testing.T) {
 		daemon.OpLinkAccept: {"fingerprint1 files1 wake1 answer1"},
 		daemon.OpLinkScope:  {"answer1"},
 		daemon.OpLinkRevoke: {"answer1"},
+
+		daemon.OpProjectInvite: {"label1 answer1"},
+		daemon.OpProjectRedeem: {"invite1 label1 files1 wake1 answer1", "noted2"},
+		daemon.OpProjectAccept: {"fingerprint1 files1 wake1 answer1"},
+		daemon.OpProjectAdd:    {"label1 files1 wake1 answer1"},
+		daemon.OpProjectScope:  {"answer1"},
+		daemon.OpProjectEnd:    {"answer1"},
 	}
-	for kind := range linkKinds {
+	for kind := range opKinds {
 		v := testView(kind)
 		v.SessionName, v.SessionDir, v.Proposed.Label, v.Proposed.Link = "secret9", "/secret9", "secret9", "secret9"
 		first, _ := askRound(v)
@@ -576,7 +611,7 @@ func TestDialogCodePathCases(t *testing.T) {
 	t.Run("another client", func(t *testing.T) {
 		h := newDialogHarness(t, multiRound, daemon.OpLinkRevoke)
 		var out opOut
-		callTool(t, connectTools(t, h.tools), toolLinkChange, linkKinds[daemon.OpLinkRevoke], &out)
+		callTool(t, connectTools(t, h.tools), toolLinkChange, opKinds[daemon.OpLinkRevoke], &out)
 		if out != pendingWithCode || h.admin.views != 0 {
 			t.Errorf("out %+v", out)
 		}
@@ -605,7 +640,7 @@ func TestDialogCodePathCases(t *testing.T) {
 // answer once a hook is there, and a no stays one.
 func TestHookAddedWhileADialogIsOpen(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
-		for kind := range linkKinds {
+		for kind := range opKinds {
 			for _, no := range []bool{false, true} {
 				h := newDialogHarness(t, version, kind)
 				h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
@@ -647,7 +682,7 @@ func TestSecondChangeWhileADialogIsOpen(t *testing.T) {
 		h := newDialogHarness(t, version, daemon.OpLinkRevoke)
 		h.answers = append(h.answers, func() (*mcp.ElicitResult, error) {
 			var out opOut
-			callTool(t, h.cs, toolLinkChange, linkKinds[daemon.OpLinkRevoke], &out)
+			callTool(t, h.cs, toolLinkChange, opKinds[daemon.OpLinkRevoke], &out)
 			if out != pendingWithCode {
 				t.Errorf("the second change: %+v", out)
 			}
@@ -661,7 +696,7 @@ func TestSecondChangeWhileADialogIsOpen(t *testing.T) {
 		h := newDialogHarness(t, multiRound, daemon.OpLinkRevoke)
 		cs := h.connect(h.tools, multiRound, true)
 		asks := func() bool {
-			return callParams(t, cs, &mcp.CallToolParams{Name: toolLinkChange, Arguments: linkKinds[daemon.OpLinkRevoke]}, nil).NeedsInput()
+			return callParams(t, cs, &mcp.CallToolParams{Name: toolLinkChange, Arguments: opKinds[daemon.OpLinkRevoke]}, nil).NeedsInput()
 		}
 		if !asks() {
 			t.Fatal("no dialog")
@@ -695,7 +730,7 @@ func TestAnswerTheDaemonDoesNotTake(t *testing.T) {
 			"another refusal":   {&daemonclient.Error{Status: http.StatusConflict, Text: "not shown"}, opOut{}, "not shown"},
 			"an internal error": {&daemonclient.Error{Status: http.StatusInternalServerError, Text: "internal error"}, opOut{}, "internal error"},
 		} {
-			for kind := range linkKinds {
+			for kind := range opKinds {
 				for _, no := range []bool{false, true} {
 					setup := func() *dialogHarness {
 						h := newDialogHarness(t, version, kind)
@@ -718,7 +753,12 @@ func TestAnswerTheDaemonDoesNotTake(t *testing.T) {
 					}
 					h = setup()
 					h.f.over = true
-					if out, res := h.change(); res.IsError != (c.text != "") || out != c.over || res.IsError && toolText(res) != c.text {
+					over, text := c.over, c.text
+					if daemon.IsProjectOp(kind) {
+						over.Text = strings.ReplaceAll(over.Text, "falar_links or", "falar_sessions or")
+						text = strings.ReplaceAll(text, "falar_links shows the links", "ask the user to run falar project in a terminal")
+					}
+					if out, res := h.change(); res.IsError != (text != "") || out != over || res.IsError && toolText(res) != text {
 						t.Errorf("%s, %s, over: %+v %+v", kind, name, out, res.Content)
 					}
 				}
@@ -844,10 +884,14 @@ func TestMistypedAnswerLeavesItWaiting(t *testing.T) {
 		for kind, content := range map[string]map[string]any{
 			daemon.OpLinkRedeem: {"answer1": "yes", "invite1": testInvite[:20]},
 			daemon.OpLinkAccept: {"answer1": "yes", "fingerprint1": "ABCDE"},
+
+			daemon.OpProjectRedeem: {"answer1": "yes", "invite1": testInvite}, // a session link's
+			daemon.OpProjectAccept: {"answer1": "yes", "fingerprint1": "ABCDE"},
 		} {
 			for _, c := range []map[string]any{content, {"answer1": "yes"}} {
 				h := newDialogHarness(t, version, kind).answer(accept(c))
-				if out, res := h.change(); res.IsError || out != invalidAnswer(map[string]string{daemon.OpLinkRedeem: "invite", daemon.OpLinkAccept: "fingerprint"}[kind]) || len(h.admin.confirms) != 0 || len(h.f.declines) != 0 {
+				if out, res := h.change(); res.IsError || out != invalidAnswer(map[string]string{daemon.OpLinkRedeem: "invite", daemon.OpLinkAccept: "fingerprint",
+					daemon.OpProjectRedeem: "project invite", daemon.OpProjectAccept: "fingerprint"}[kind]) || len(h.admin.confirms) != 0 || len(h.f.declines) != 0 {
 					t.Errorf("%s: %+v", kind, out)
 				}
 			}
@@ -868,8 +912,8 @@ func TestSecretInTheLabelField(t *testing.T) {
 	eachGeneration(t, func(t *testing.T, version string) {
 		typo := []byte(testInvite)
 		typo[0] = '1'
-		for _, kind := range []string{daemon.OpLinkInvite, daemon.OpLinkRedeem} {
-			for _, label := range []string{testInvite, string(typo), testPrint, strings.ToLower(strings.ReplaceAll(testPrint, "-", " "))} {
+		for _, kind := range []string{daemon.OpLinkInvite, daemon.OpLinkRedeem, daemon.OpProjectInvite, daemon.OpProjectRedeem, daemon.OpProjectAdd} {
+			for _, label := range []string{testInvite, testProjectInvite, string(typo), testPrint, strings.ToLower(strings.ReplaceAll(testPrint, "-", " "))} {
 				a := yes(kind)
 				a.Content["label1"] = label
 				h := newDialogHarness(t, version, kind).answer(a)
@@ -989,18 +1033,18 @@ func TestReplayedAndCrossStepAnswers(t *testing.T) {
 func TestNoSecretInAnyResult(t *testing.T) {
 	refusal := &daemonclient.Error{Status: http.StatusConflict, Text: "the facts of this operation changed since it was prepared; prepare it again"}
 	eachGeneration(t, func(t *testing.T, version string) {
-		for kind := range linkKinds {
+		for kind := range opKinds {
 			for ending, setup := range map[string]func(h *dialogHarness){
 				"done": func(h *dialogHarness) {
 					h.answer(yes(kind))
-					if kind == daemon.OpLinkRedeem {
+					if kind == daemon.OpLinkRedeem || kind == daemon.OpProjectRedeem {
 						h.answer(accept(nil))
 					}
 				},
 				"declined":  func(h *dialogHarness) { h.answer(&mcp.ElicitResult{Action: "decline"}) },
 				"cancelled": func(h *dialogHarness) { h.answer(&mcp.ElicitResult{Action: "cancel"}) },
 				"mistyped": func(h *dialogHarness) {
-					h.answer(accept(map[string]any{"answer1": "yes", "invite1": testInvite + "X", "fingerprint1": testPrint + "X"}))
+					h.answer(accept(map[string]any{"answer1": "yes", "invite1": testInvite + "X", "fingerprint1": testPrint + "X", "label1": testProjectInvite}))
 				},
 				"not taken":      func(h *dialogHarness) { h.answer(yes(kind)); h.admin.confirmErr = daemonclient.ErrNoDaemon },
 				"no outcome":     func(h *dialogHarness) { h.answer(yes(kind)); h.admin.result = daemon.OpResult{} },
@@ -1019,7 +1063,7 @@ func TestNoSecretInAnyResult(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				secrets := append([]string{testInvite, strings.ReplaceAll(testInvite, "-", ""), testPrint, strings.ReplaceAll(testPrint, "-", ""),
+				secrets := append([]string{testInvite, strings.ReplaceAll(testInvite, "-", ""), testProjectInvite, strings.ReplaceAll(testProjectInvite, "-", ""), testPrint, strings.ReplaceAll(testPrint, "-", ""),
 					testLinkID, testOp, testDigest}, h.states...)
 				for _, s := range secrets {
 					if strings.Contains(strings.ToLower(string(b)), strings.ToLower(s)) {

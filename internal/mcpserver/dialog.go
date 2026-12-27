@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,10 +43,13 @@ const (
 	answerNo   = "no"
 	answerYes  = "yes"
 	answerStop = "stop"
+
+	// answerYesFor starts a yes that also says which folder it is for.
+	answerYesFor = "yes_"
 )
 
 // A round is one form of an operation. Confirm names the choice that has to
-// be yes for the step to run; without it the round only shows something,
+// be a yes for the step to run; without it the round only shows something,
 // and any answer ends it.
 type round struct {
 	Key     string // <kind>.<step>, the key its answer has to come under
@@ -136,7 +140,8 @@ func readAnswer(res mcp.InputResponseMap, r round) (answer, error) {
 	if _, ok := a.Values[r.Confirm]; !ok {
 		return answer{}, errAnswer
 	}
-	a.Run, a.Stop = a.text(r.Confirm) == answerYes, a.text(r.Confirm) == answerStop
+	d := a.text(r.Confirm)
+	a.Run, a.Stop = d == answerYes || strings.HasPrefix(d, answerYesFor), d == answerStop
 	return a, nil
 }
 
@@ -407,8 +412,9 @@ func (t *tools) uncounted(ctx context.Context, p daemon.OpPrepared, why string) 
 
 // over ends the dialog of p, which had ended before the answer to it came.
 func (t *tools) over(p daemon.OpPrepared) (*mcp.CallToolResult, opOut, error) {
+	o, _ := t.dialogs.get(p.ID)
 	t.dialogs.release(p.ID)
-	return nil, opOut{Status: opOver, Text: textOver}, nil
+	return nil, opOut{Status: opOver, Text: textOver(o.view.Kind)}, nil
 }
 
 // notTaken ends the dialog of o after the daemon failed an answer to it

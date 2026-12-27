@@ -20,6 +20,8 @@ const (
 	// kindLinkPending gets a text of its own: the daemon's tells the user
 	// which command accepts the link.
 	kindLinkPending = "link_pending"
+	// kindProjectPending is the same for a project.
+	kindProjectPending = "project_pending"
 
 	// namesTimeout bounds the lookup of device names, which can wait on
 	// the relay.
@@ -39,7 +41,7 @@ func (t *tools) status(ctx context.Context, req *mcp.CallToolRequest, _ struct{}
 	if err != nil {
 		return nil, statusOut{}, toolErr(err)
 	}
-	st.Warnings = t.linkPending(ctx, st.Warnings)
+	st.Warnings = t.projectWarnings(ctx, t.linkPending(ctx, st.Warnings))
 	names := t.deviceNames(ctx, st)
 	out := statusOut{Session: t.session().Name, Account: st.Account, DeviceName: st.DeviceName,
 		Transport: st.Transport, Connected: st.Connected, ChainSeq: st.ChainSeq, Alarms: alarms(st, names), Warnings: warnings(st, names)}
