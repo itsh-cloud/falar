@@ -66,7 +66,8 @@ var defaultTiming = timing{
 
 var (
 	// errStalled ends a transport that did not connect in time or went
-	// silent; the stream falls back to the next transport.
+	// silent; the stream falls back to the next transport, unless this one
+	// had worked (silences).
 	errStalled = errors.New("relay: transport stalled")
 	// errUpgrade ends a fallback transport so the better ones are tried.
 	errUpgrade  = errors.New("relay: retrying better transports")
@@ -102,6 +103,26 @@ type Stream struct {
 	// an acknowledgement.
 	shown uint64
 	open  bool
+}
+
+// silences counts how often a transport that had delivered went silent. It
+// is dialled again after a silence, since a change of network looks like
+// that, but not again and again: a proxy can swallow frames as well.
+type silences int
+
+// again counts a silence after a connection that lived for lived and
+// reports whether the transport is dialled again. A connection that went
+// silent before the limit t.silence passed once counts twice, and one that
+// lived for long starts the count over.
+func (n *silences) again(lived time.Duration, t timing) bool {
+	if lived >= 12*t.silence {
+		*n = 0
+	}
+	*n++
+	if lived < t.silence {
+		*n++
+	}
+	return *n <= 2
 }
 
 // Stream opens the event stream. after is the highest queue seq the caller
@@ -226,6 +247,7 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 	idx, preferred := 0, 0
 	backoff := t.backoffMin
 	var fellBack, lastReset time.Time
+	silent := make([]silences, len(order))
 	for {
 		rctx, cancel := context.WithCancelCause(ctx)
 		var upgrade *time.Timer
@@ -235,6 +257,7 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 		s.mu.Lock()
 		s.shown, s.open = 0, false
 		s.mu.Unlock()
+		began := time.Now()
 		alive, err := s.runOnce(rctx, order[idx], s.resumeAfter())
 		if upgrade != nil {
 			upgrade.Stop()
@@ -256,6 +279,14 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 			preferred = idx
 		}
 		var ae *APIError
+		if alive && errors.Is(err, errStalled) {
+			// SSE and polls must not start on what is dead as well.
+			s.c.tr.dropQuiet(t.silence)
+			s.c.long.CloseIdleConnections()
+			if silent[idx].again(time.Since(began)-t.silence, t) {
+				continue
+			}
+		}
 		var wait time.Duration
 		switch {
 		case upgraded:
