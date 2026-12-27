@@ -1019,21 +1019,20 @@ func idle(t *testing.T, tn *testNet, n *node, id string) {
 	if err := n.d.push(bg, s); err != nil {
 		t.Fatal(err)
 	}
-	if rs, _ := tn.relay.session(id); rs.Status != api.StatusIdle {
-		t.Fatalf("relay status %q", rs.Status)
-	}
+	// The report a node makes after its start may still arrive with the old status.
+	eventually(t, "the idle session at the relay", func() bool { rs, _ := tn.relay.session(id); return rs.Status == api.StatusIdle })
 }
 
-// holdReports keeps the relay from answering session updates until the
-// returned function is called.
-func holdReports(t *testing.T, tn *testNet) (held <-chan api.Session, goOn func()) {
+// holdReports keeps the relay from answering that session id is active until
+// the returned function is called; held closes with the first such report.
+// Other reports pass, since every node reports its sessions again after its start.
+func holdReports(t *testing.T, tn *testNet, id string) (held <-chan struct{}, goOn func()) {
 	t.Helper()
-	ch, open := make(chan api.Session, 16), make(chan struct{})
+	ch, open := make(chan struct{}), make(chan struct{})
+	first := sync.OnceFunc(func() { close(ch) })
 	tn.relay.setPutHook(func(s api.Session) {
-		select {
-		case <-open:
-		default:
-			ch <- s
+		if s.ID == id && s.Status == api.StatusActive {
+			first()
 			<-open
 		}
 	})
@@ -1048,7 +1047,7 @@ func TestSendDoesNotWaitForSessionReport(t *testing.T) {
 	check := func(t *testing.T, tn *testNet, n *node, id string, call func()) {
 		t.Helper()
 		idle(t, tn, n, id)
-		held, goOn := holdReports(t, tn)
+		held, goOn := holdReports(t, tn, id)
 		done := make(chan struct{})
 		go func() { defer close(done); call() }()
 		select {
@@ -1058,8 +1057,10 @@ func TestSendDoesNotWaitForSessionReport(t *testing.T) {
 			<-done
 			t.Fatal("the call waits for the report")
 		}
-		if s := <-held; s.ID != id || s.Status != api.StatusActive {
-			t.Fatalf("reported %+v", s)
+		select {
+		case <-held:
+		case <-time.After(15 * time.Second):
+			t.Fatal("no report that the session is active")
 		}
 		if rs, _ := tn.relay.session(id); rs.Status != api.StatusIdle {
 			t.Fatalf("relay status %q before it answered", rs.Status)
@@ -1164,6 +1165,11 @@ func TestOlderReportDoesNotUndo(t *testing.T) {
 // The relay takes messages only from sessions it knows. One it does not
 // know is reported before the message counts as refused.
 func TestUnknownSessionReportedBeforeRefusal(t *testing.T) {
+	forget := func(tn *testNet, id string) {
+		tn.relay.mu.Lock()
+		defer tn.relay.mu.Unlock()
+		delete(tn.relay.sessions, id)
+	}
 	setup := func(t *testing.T) (*testNet, *node, LocalSession, *node, LocalSession) {
 		tn, a, sa, b, sb := newPair(t, func(c *config) { c.releaseSpread = time.Millisecond })
 		a.knows(sb.ID)
@@ -1173,9 +1179,7 @@ func TestUnknownSessionReportedBeforeRefusal(t *testing.T) {
 			}
 			return nil
 		})
-		tn.relay.mu.Lock()
-		delete(tn.relay.sessions, sa.ID)
-		tn.relay.mu.Unlock()
+		forget(tn, sa.ID)
 		return tn, a, sa, b, sb
 	}
 	t.Run("reported", func(t *testing.T) {
@@ -1190,6 +1194,7 @@ func TestUnknownSessionReportedBeforeRefusal(t *testing.T) {
 		t.Parallel()
 		tn, a, sa, b, sb := setup(t)
 		tn.relay.setPutHook(func(api.Session) { panic(http.ErrAbortHandler) })
+		forget(tn, sa.ID) // a report of the start may have come in before the hook
 		if res := send(t, a, sa.ID, sb.ID, "hi"); res.Status != SendQueued {
 			t.Fatalf("send: %+v, want it queued", res)
 		}
@@ -1203,7 +1208,7 @@ func TestUnknownSessionReportedBeforeRefusal(t *testing.T) {
 			time.Sleep(8 * time.Second)
 			return &sendAnswer{code: api.CodeBadRequest}
 		})
-		holdReports(t, tn)
+		holdReports(t, tn, sa.ID)
 		began := time.Now()
 		if res := send(t, a, sa.ID, sb.ID, "hi"); res.Status != SendQueued {
 			t.Fatalf("send: %+v, want it queued", res)
