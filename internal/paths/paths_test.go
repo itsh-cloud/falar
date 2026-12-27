@@ -133,6 +133,7 @@ func TestFiles(t *testing.T) {
 	for _, c := range []struct{ got, want string }{
 		{d.KeysFile(), "/d/keys/keys.json"},
 		{d.LinkKeysFile(), "/d/keys/links.json"},
+		{d.ProjectKeysFile(), "/d/keys/projects.json"},
 		{d.CredentialsFile(), "/d/credentials.json"},
 		{d.StateDB(), "/d/state.db"},
 		{d.DaemonLog(), "/d/daemon.log"},
