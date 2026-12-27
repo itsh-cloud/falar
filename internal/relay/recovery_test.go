@@ -603,7 +603,7 @@ func TestRecheck(t *testing.T) {
 		_, c := flakyClient(t, r)
 		start := time.Now()
 		s := drain(t, c)
-		eventually(t, "the refusal", func() bool { return len(r.transports()) == 1 })
+		eventually(t, "the refusal", func() bool { return !c.LastAnswer().IsZero() })
 		for s.Transport() == "" && time.Since(start) < 10*time.Second {
 			s.Recheck()
 			time.Sleep(20 * time.Millisecond)
