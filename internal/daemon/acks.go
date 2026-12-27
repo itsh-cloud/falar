@@ -303,11 +303,12 @@ func (d *daemon) dropControl(o store.Outgoing) bool {
 	return true
 }
 
-// controlFailed reschedules the control envelope o after a failed post. A
+// controlFailed reschedules the control envelope o after a post that began
+// at began failed. A
 // relay answer never drops it: it waits the answer's retry_after, within
 // controlRetryMin and controlRetryMax, and warns once o is older than
 // controlRefusedAfter.
-func (d *daemon) controlFailed(o store.Outgoing, err error) {
+func (d *daemon) controlFailed(o store.Outgoing, err error, began time.Time) {
 	now := d.now()
 	wait := d.backoff(o.Attempts)
 	var ae *relay.APIError
@@ -315,6 +316,7 @@ func (d *daemon) controlFailed(o store.Outgoing, err error) {
 	if answered {
 		wait = min(max(ae.RetryAfter, controlRetryMin), controlRetryMax)
 	}
+	d.releases.out.set(o.ID, !answered, began)
 	if err := d.store.MarkRetry(o.ID, ceilSecond(now.Add(wait))); err != nil {
 		d.log.Error("cannot reschedule a control envelope", "id", o.ID, "err", err)
 	}

@@ -160,6 +160,8 @@ func (d *daemon) fetchLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-d.files.fetchWake:
+		case at := <-d.releases.fetches:
+			d.releaseFetches(at)
 		}
 	}
 }
@@ -233,6 +235,7 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 	}
 	var ct []byte
 	var err error
+	began := time.Now()
 	if p.Link != "" {
 		ct, err = d.relay.GetLinkBlob(ctx, p.Link, p.Ref.BlobID, p.Ref.Size+filecrypt.Overhead)
 	} else {
@@ -252,7 +255,7 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 		d.failFile(ctx, p, "the relay no longer holds the file", false)
 		return
 	default:
-		d.retryFile(p, now, err)
+		d.retryFile(p, now, began, err)
 		return
 	}
 	plain, err := filecrypt.Decrypt(ct, p.Ref)
@@ -270,7 +273,7 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 		d.failFile(ctx, p, "the message names no valid session", true)
 		return
 	case err != nil:
-		d.retryFile(p, now, err)
+		d.retryFile(p, now, began, err)
 		return
 	}
 	err, cerr := d.store.LandFile(p.Row, p.Idx, name, path)
@@ -297,8 +300,9 @@ func (d *daemon) fileReader(p store.PendingFile) {
 	}
 }
 
-func (d *daemon) retryFile(p store.PendingFile, now time.Time, err error) {
+func (d *daemon) retryFile(p store.PendingFile, now, began time.Time, err error) {
 	next := ceilSecond(now.Add(fileBackoff(p.Attempts+1, err)))
+	d.releases.files.set(fileKey{p.Row, p.Idx}, !relayAsked(err), began)
 	if err := d.store.RetryFile(p.Row, p.Idx, next); err != nil {
 		d.log.Error("cannot reschedule a file", "err", err)
 	}

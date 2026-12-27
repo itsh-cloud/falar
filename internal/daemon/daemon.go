@@ -81,6 +81,9 @@ type config struct {
 	pauseRetry    time.Duration // between the stream tries of a paused device
 	announceDelay time.Duration // from an own link's acceptance to its announcement
 
+	// releaseSpread is the most a reconnect waits before what waits out its
+	// own backoff is due.
+	releaseSpread time.Duration
 	// watchNet calls its function after a change of network until its
 	// context ends; nil: watchNetwork.
 	watchNet func(context.Context, func())
@@ -146,6 +149,7 @@ type daemon struct {
 	pauseCheck   chan struct{} // asks a paused device's stream loop for a try
 	pauseMu      sync.Mutex    // one change of the pause at a time
 	files        fileState
+	releases     *releaser
 
 	keyMu sync.Mutex
 	keys  keystore.Keys
@@ -254,6 +258,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	if cfg.pauseRetry == 0 {
 		cfg.pauseRetry = pauseRetry
 	}
+	if cfg.releaseSpread == 0 {
+		cfg.releaseSpread = releaseSpread
+	}
 	if cfg.watchNet == nil {
 		cfg.watchNet = watchNetwork
 	}
@@ -285,7 +292,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		state:      StateRunning, arrived: make(chan struct{}),
 		recent: map[[sha256.Size]byte]time.Time{}, senderSyncs: map[devicekey.ID]time.Time{},
 		approvals: map[string]*approval{}, approving: map[string]bool{}, warnLogged: map[string]time.Time{}, raised: map[string]raisedWarning{},
-		keyRetry: map[devicekey.ID]time.Time{}, files: newFileState(),
+		keyRetry: map[devicekey.ID]time.Time{}, files: newFileState(), releases: newReleaser(),
 		pushes: newDirtySet(), wakes: newDirtySet(), mcpPIDs: map[string]map[int]int64{}, turns: map[string]*turn{},
 		wakeWaiters: map[string][]chan WakeAnswer{},
 	}
@@ -293,6 +300,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		return nil, err
 	}
 	cfg.relay.OnPaused(d.beginPause)
+	cfg.relay.OnConnected(d.releaseSoon)
 	cm.beforeResend = d.reuploadKey
 	cm.onAccepted = d.requestAnnounce
 	if err := d.hashPendingFingerprints(); err != nil {

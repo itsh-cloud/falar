@@ -83,6 +83,12 @@ func fileBackoff(attempts int, err error) time.Duration {
 	return wait
 }
 
+// relayAsked reports whether err carries a wait the relay asked for.
+func relayAsked(err error) bool {
+	var ae *relay.APIError
+	return errors.As(err, &ae) && ae.RetryAfter > 0
+}
+
 // checkText checks a message's text; it may be empty only beside files.
 func checkText(text string, files bool) error {
 	switch {
@@ -380,6 +386,8 @@ func (d *daemon) uploadLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-d.files.sendWake:
+		case at := <-d.releases.uploads:
+			releaseUploads(retry, at)
 		}
 	}
 }
@@ -388,6 +396,8 @@ func (d *daemon) uploadLoop(ctx context.Context) {
 type fileRetry struct {
 	attempts int
 	next     time.Time
+	began    time.Time // the last attempt
+	asked    bool      // the relay asked for the wait
 }
 
 // flushFileSends moves the oldest waiting send of each pair of sessions
@@ -440,6 +450,7 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 	if r, ok := retry[f.ID]; ok && now.Before(r.next) {
 		return false
 	}
+	began := time.Now()
 	id, err := d.uploadFile(ctx, f.Link, f.Files[next])
 	if err == nil {
 		if err := d.store.SetFileBlob(f.ID, f.Files[next].Idx, id); err != nil {
@@ -464,6 +475,7 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 	r := retry[f.ID]
 	r.attempts++
 	r.next = now.Add(fileBackoff(r.attempts, err))
+	r.began, r.asked = began, relayAsked(err)
 	retry[f.ID] = r
 	d.logThrottled("cannot upload a file", errors.New(cutForLog(err.Error())))
 	return false

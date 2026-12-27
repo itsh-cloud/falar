@@ -247,6 +247,7 @@ func (d *daemon) postLinkOut(ctx context.Context, o store.LinkOutgoing) bool {
 		}
 		return true
 	}
+	began := time.Now()
 	err := d.postLink(ctx, o)
 	if err == nil {
 		if err := d.store.DeleteLinkOut(o.ID); err != nil {
@@ -264,10 +265,10 @@ func (d *daemon) postLinkOut(ctx context.Context, o store.LinkOutgoing) bool {
 	code := relay.ErrorCode(err)
 	var ae *relay.APIError
 	answered := errors.As(err, &ae)
-	wait := d.backoff(o.Attempts)
+	wait, own := d.backoff(o.Attempts), true
 	switch {
 	case control && answered:
-		wait = min(max(ae.RetryAfter, controlRetryMin), controlRetryMax)
+		wait, own = min(max(ae.RetryAfter, controlRetryMin), controlRetryMax), false
 	case control:
 		wait = min(wait, controlRetryMax)
 	case queuedRefusals[code]:
@@ -279,8 +280,9 @@ func (d *daemon) postLinkOut(ctx context.Context, o store.LinkOutgoing) bool {
 		d.warn(warnSendRefused, o.Link, fmt.Sprintf("a queued message over link %q was refused: %s", d.linkLabel(o.Link), err))
 		return true
 	case (code == api.CodeRateLimited || code == api.CodeUnavailable) && answered && ae.RetryAfter > 0:
-		wait = ae.RetryAfter
+		wait, own = ae.RetryAfter, false
 	}
+	d.releases.out.set(o.ID, own, began)
 	if err := d.store.MarkLinkRetry(o.ID, ceilSecond(now.Add(wait))); err != nil {
 		d.log.Error("cannot reschedule a link envelope", "id", o.ID, "err", err)
 	}

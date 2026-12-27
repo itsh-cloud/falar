@@ -268,6 +268,8 @@ func (d *daemon) senderLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-d.wake:
+		case at := <-d.releases.outbox:
+			d.releaseOutbox(at)
 		}
 		d.flushOutbox(ctx)
 		d.flushLinkOutbox(ctx)
@@ -303,6 +305,7 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 	if control && d.dropControl(o) {
 		return true
 	}
+	began := time.Now()
 	err := d.post(ctx, o.ID, o.Envelope)
 	if err == nil {
 		if err := d.store.DeleteOut(o.ID); err != nil {
@@ -319,7 +322,7 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 		return false // the envelope waits out a pause as it is
 	}
 	if control {
-		d.controlFailed(o, err)
+		d.controlFailed(o, err, began)
 		return false
 	}
 	now := d.now()
@@ -338,8 +341,10 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 		d.warn(warnSendRefused, o.ToDevice.String(), fmt.Sprintf("a queued message to device %s was refused: %s", o.ToDevice, err))
 		return true
 	case (code == api.CodeRateLimited || code == api.CodeUnavailable) && errors.As(err, &ae) && ae.RetryAfter > 0:
+		d.releases.out.set(o.ID, false, began)
 		err = d.store.MarkRetry(o.ID, ceilSecond(now.Add(ae.RetryAfter)))
 	default:
+		d.releases.out.set(o.ID, true, began)
 		err = d.store.MarkRetry(o.ID, ceilSecond(now.Add(d.backoff(o.Attempts))))
 	}
 	if err != nil {
