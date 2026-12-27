@@ -42,6 +42,9 @@ type timing struct {
 	// silence is how long a transport may deliver no frame, heartbeats
 	// included, before it is abandoned; it also bounds each poll request.
 	silence time.Duration
+	// check is how long a WebSocket ping sent after a change of network may
+	// go unanswered.
+	check time.Duration
 	// backoffMin and backoffMax bound the jittered reconnect delay.
 	backoffMin, backoffMax time.Duration
 	// upgrade is how long the stream stays on a fallback transport before
@@ -57,6 +60,7 @@ type timing struct {
 var defaultTiming = timing{
 	connect:    10 * time.Second,
 	silence:    45 * time.Second,
+	check:      5 * time.Second,
 	backoffMin: time.Second,
 	backoffMax: 60 * time.Second,
 	upgrade:    30 * time.Minute,
@@ -69,6 +73,9 @@ var (
 	// silent; the stream falls back to the next transport, unless this one
 	// had worked (silences).
 	errStalled = errors.New("relay: transport stalled")
+	// errRecheck ends an attempt or a dead connection after Recheck, so the
+	// stream dials at once.
+	errRecheck = errors.New("relay: the network changed")
 	// errUpgrade ends a fallback transport so the better ones are tried.
 	errUpgrade  = errors.New("relay: retrying better transports")
 	errBadEvent = errors.New("relay: malformed event")
@@ -90,6 +97,7 @@ type Stream struct {
 	events    chan api.Event
 	ackWake   chan struct{}
 	connected chan struct{} // closed once a transport has connected
+	recheck   chan struct{} // asks for a check of the connection
 
 	mu        sync.Mutex
 	acked     uint64
@@ -103,6 +111,9 @@ type Stream struct {
 	// an acknowledgement.
 	shown uint64
 	open  bool
+	// probe reports whether the current connection still answers; nil while
+	// nothing but its own silence limit can tell.
+	probe func(context.Context) bool
 }
 
 // silences counts how often a transport that had delivered went silent. It
@@ -140,6 +151,7 @@ func (c *Client) Stream(ctx context.Context, after uint64, order []Transport) *S
 		events:    make(chan api.Event),
 		ackWake:   make(chan struct{}, 1),
 		connected: make(chan struct{}),
+		recheck:   make(chan struct{}, 1),
 		acked:     after,
 		sentAck:   after,
 	}
@@ -218,18 +230,59 @@ func (s *Stream) Transport() Transport {
 	return s.transport
 }
 
-func (s *Stream) setTransport(t Transport) {
+func (s *Stream) setTransport(t Transport, probe func(context.Context) bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.transport = t
-	if t == "" {
-		return
+	s.transport, s.probe = t, probe
+	if t != "" {
+		select {
+		case <-s.connected:
+		default:
+			close(s.connected)
+		}
 	}
+	s.mu.Unlock()
+}
+
+// Recheck tells the stream that the network may have changed. It returns at
+// once. An open WebSocket is pinged and dialled again when no answer comes;
+// SSE and polls are watched by the pings of their HTTP/2 connection. With
+// nothing open, the stream dials now instead of waiting out its backoff,
+// but never cuts short a wait the relay asked for.
+func (s *Stream) Recheck() {
 	select {
-	case <-s.connected:
+	case s.recheck <- struct{}{}:
 	default:
-		close(s.connected)
 	}
+}
+
+// watchRechecks answers Recheck during one connection or attempt: it ends
+// ctx with errRecheck unless the open connection still answers. The
+// returned function waits for it to finish after ctx is cancelled.
+func (s *Stream) watchRechecks(ctx context.Context, cancel context.CancelCauseFunc) (wait func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.recheck:
+			}
+			s.mu.Lock()
+			open, probe := s.transport != "", s.probe
+			s.mu.Unlock()
+			if open && (probe == nil || probe(ctx)) {
+				continue
+			}
+			if open {
+				// The requests' connections went the same way.
+				s.c.tr.dropQuiet(s.c.timing.check)
+			}
+			cancel(errRecheck)
+			return
+		}
+	}()
+	return func() { <-done }
 }
 
 func (s *Stream) resumeAfter() uint64 {
@@ -257,14 +310,21 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 		s.mu.Lock()
 		s.shown, s.open = 0, false
 		s.mu.Unlock()
+		select {
+		case <-s.recheck: // this attempt is the check
+		default:
+		}
+		waitRechecks := s.watchRechecks(rctx, cancel)
 		began := time.Now()
 		alive, err := s.runOnce(rctx, order[idx], s.resumeAfter())
 		if upgrade != nil {
 			upgrade.Stop()
 		}
 		upgraded := errors.Is(context.Cause(rctx), errUpgrade)
+		rechecked := errors.Is(context.Cause(rctx), errRecheck)
 		cancel(nil)
-		s.setTransport("")
+		waitRechecks()
+		s.setTransport("", nil)
 
 		if ctx.Err() != nil {
 			s.stop(ctx.Err())
@@ -288,6 +348,7 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 			}
 		}
 		var wait time.Duration
+		recheck := s.recheck // ends the wait
 		switch {
 		case upgraded:
 			idx = 0
@@ -304,7 +365,10 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 			wait = t.jitter(backoff)
 		case errors.As(err, &ae) && ae.RetryAfter > 0:
 			// A rate limit or overload is waited out on the same transport.
-			wait = ae.RetryAfter
+			wait, recheck = ae.RetryAfter, nil
+		case rechecked:
+			idx, backoff = preferred, t.backoffMin
+			continue
 		case alive && !errors.Is(err, errStalled):
 			// A connection that worked and dropped is reopened.
 			wait = t.jitter(backoff)
@@ -319,7 +383,14 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 			wait = t.jitter(backoff)
 			backoff = min(2*backoff, t.backoffMax)
 		}
-		if !sleep(ctx, wait) {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-recheck:
+			timer.Stop()
+			backoff = t.backoffMin
+		case <-ctx.Done():
+			timer.Stop()
 			s.stop(ctx.Err())
 			return
 		}

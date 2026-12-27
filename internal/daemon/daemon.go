@@ -81,6 +81,10 @@ type config struct {
 	pauseRetry    time.Duration // between the stream tries of a paused device
 	announceDelay time.Duration // from an own link's acceptance to its announcement
 
+	// watchNet calls its function after a change of network until its
+	// context ends; nil: watchNetwork.
+	watchNet func(context.Context, func())
+
 	// tokenRefused reads the refused-token mark; nil: the store's.
 	tokenRefused func() (store.TokenRefusal, bool, error)
 	// freeSpace returns the bytes free for the user on the file system of
@@ -250,6 +254,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	if cfg.pauseRetry == 0 {
 		cfg.pauseRetry = pauseRetry
 	}
+	if cfg.watchNet == nil {
+		cfg.watchNet = watchNetwork
+	}
 	if cfg.keySaver == nil || cfg.linkKeySaver == nil {
 		return nil, errors.New("daemon: no key store")
 	}
@@ -330,9 +337,9 @@ func (d *daemon) tokenAccepted() {
 }
 
 // run serves the relay side until ctx ends or the relay refuses the token:
-// the delivery stream, the outbox, acknowledgements, announcements, key
-// rotation, file uploads and downloads, and the periodic sync, session
-// check and purge.
+// the delivery stream and the watch for changes of network, the outbox,
+// acknowledgements, announcements, key rotation, file uploads and
+// downloads, and the periodic sync, session check and purge.
 func (d *daemon) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -345,6 +352,7 @@ func (d *daemon) run(ctx context.Context) {
 	}()
 	var wg sync.WaitGroup
 	wg.Go(func() { d.streamLoop(ctx) })
+	wg.Go(func() { d.cfg.watchNet(ctx, d.networkChanged) })
 	wg.Go(func() { d.senderLoop(ctx) })
 	wg.Go(func() { d.maintain(ctx) })
 	wg.Go(func() { d.chainSyncLoop(ctx) })

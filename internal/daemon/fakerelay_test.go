@@ -1067,6 +1067,8 @@ func (n *node) start() {
 		tick:       20 * time.Millisecond,
 		ackEvery:   50 * time.Millisecond,
 		pidAlive:   func(int) bool { return true },
+		// The test host's interfaces come and go.
+		watchNet: func(ctx context.Context, _ func()) { <-ctx.Done() },
 		// Tests never run a real codex; wakeNet records the runs instead.
 		codexQueue: func(context.Context, string, string, string, string) error { return errors.New("no codex in tests") },
 	}
