@@ -9,12 +9,14 @@
     "machines": 10,
     "file_bytes": 26214400,
     "month_bytes": 26843545600,
-    "stored_bytes": 1073741824
+    "stored_bytes": 1073741824,
+    "projects": null
   },
   "use": {
     "machines": 3,
     "month_bytes": 2147483648,
-    "stored_bytes": 0
+    "stored_bytes": 0,
+    "projects": null
   },
   "offers": [],
   "paused": [],

@@ -155,6 +155,13 @@ func TestPlanOutput(t *testing.T) {
 		"plan-paused": overPlan(), "plan-pauses": pausingPlan()} {
 		check(name, p, "plan")
 	}
+	projects := freePlan()
+	projects.Limits.Projects, projects.Use.Projects = 1, 3
+	for i := range projects.Offers {
+		projects.Offers[i].Limits.Projects = 20
+	}
+	check("plan-projects", projects, "plan")
+	check("plan-projects.json", projects, "plan", "--json")
 	check("plan-paused.json", overPlan(), "plan", "--json")
 	check("plan-free.json", freePlan(), "plan", "--json")
 	check("plan-pro.json", proPlan(), "plan", "--json")

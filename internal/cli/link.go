@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"falar.dev/falar/internal/daemon"
+	"falar.dev/falar/protocol/project"
 	"falar.dev/falar/protocol/xlink"
 )
 
@@ -122,9 +123,10 @@ func printFingerprint(term terminal, fp string) {
 }
 
 // onUserTerminal has show print a secret of the admin socket on the user's
-// terminal, and says for a row of the output where to see it, or why it cannot.
-func (c *CLI) onUserTerminal(ctx context.Context, show func(terminal, adminAPI) error) string {
-	const elsewhere = "shown only to you: run falar link show in a terminal of your own"
+// terminal, and says for a row of command's output where to see it, or why it
+// cannot.
+func (c *CLI) onUserTerminal(ctx context.Context, command string, show func(terminal, adminAPI) error) string {
+	elsewhere := "shown only to you: run " + command + " in a terminal of your own"
 	term, err := c.userTerminal(ctx)
 	if err == nil {
 		defer func() { _ = term.Close() }()
@@ -144,7 +146,7 @@ func (c *CLI) onUserTerminal(ctx context.Context, show func(terminal, adminAPI) 
 
 // showFingerprint shows the fingerprint of l, which this side redeemed.
 func (c *CLI) showFingerprint(ctx context.Context, l daemon.LinkInfo) string {
-	return c.onUserTerminal(ctx, func(term terminal, a adminAPI) error {
+	return c.onUserTerminal(ctx, "falar link show", func(term terminal, a adminAPI) error {
 		fp, err := a.LinkFingerprint(ctx, l.ID)
 		if err == nil {
 			printFingerprint(term, fp.Fingerprint)
@@ -155,7 +157,7 @@ func (c *CLI) showFingerprint(ctx context.Context, l daemon.LinkInfo) string {
 
 // showInviteAgain shows the invite of l, which nobody redeemed yet.
 func (c *CLI) showInviteAgain(ctx context.Context, l daemon.LinkInfo) string {
-	return c.onUserTerminal(ctx, func(term terminal, a adminAPI) error {
+	return c.onUserTerminal(ctx, "falar link show", func(term terminal, a adminAPI) error {
 		inv, err := a.LinkInviteAgain(ctx, l.ID)
 		if err == nil {
 			c.printInvite(term, l.Label, inv)
@@ -298,14 +300,24 @@ func askScope(ctx context.Context, t terminal) (files, wake bool, err error) {
 // The questions and answers below are the same whether the user ran the
 // command of a link step or confirms one an agent prepared.
 
-// askLabel asks for a link's label; with a proposal an empty answer takes
-// it.
-func askLabel(ctx context.Context, t terminal, proposed string) (string, error) {
-	if proposed == "" {
-		return askOn(ctx, t, "Label for this link, shown to your agents: ")
+// askLabel asks for the label of what, "link" or "project"; with a proposal
+// an empty answer takes it.
+func askLabel(ctx context.Context, t terminal, what, proposed string) (string, error) {
+	prompt := "Label for this " + what + ", shown to your agents"
+	if proposed != "" {
+		prompt += " (Enter for the proposed label)"
 	}
-	label, err := askOn(ctx, t, "Label for this link, shown to your agents (Enter for the proposed label): ")
+	label, err := askOn(ctx, t, prompt+": ")
 	return cmp.Or(label, proposed), err
+}
+
+// checkLinkInvite names the right command for an invite to a project. Any
+// other fault is left to the daemon.
+func checkLinkInvite(invite string) error {
+	if _, err := project.ParseInvite(invite); err == nil {
+		return errors.New("this invite links a whole project, not a single session: run falar project redeem in the project's folder; nothing was changed")
+	}
+	return nil
 }
 
 func inviteQuestion(s daemon.LinkSession) string {
@@ -327,7 +339,10 @@ func askRedeem(ctx context.Context, t terminal, proposed string) (req daemon.Lin
 	if req.Invite, err = askOn(ctx, t, "Paste the invite: "); err != nil {
 		return req, err
 	}
-	if req.Label, err = askLabel(ctx, t, proposed); err != nil {
+	if err = checkLinkInvite(req.Invite); err != nil {
+		return req, err
+	}
+	if req.Label, err = askLabel(ctx, t, "link", proposed); err != nil {
 		return req, err
 	}
 	req.Files, req.Wake, err = askScope(ctx, t)
@@ -401,7 +416,7 @@ func (c *CLI) linkInvite(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	label, err := askLabel(ctx, term, "")
+	label, err := askLabel(ctx, term, "link", "")
 	if err != nil {
 		return err
 	}
@@ -480,17 +495,40 @@ func (c *CLI) linkAccept(ctx context.Context, arg string) error {
 	return nil
 }
 
-// linkScope changes the settings its flags name and keeps the others.
-func (c *CLI) linkScope(ctx context.Context, p parsed) error {
+// scopeFlags reads --files and --wake of command, at least one of them.
+func scopeFlags(command string, p parsed) (map[string]bool, error) {
 	set := map[string]bool{}
 	for f, v := range p.flags {
 		if v != "on" && v != "off" {
-			return usagef("%s takes on or off", f)
+			return nil, usagef("%s takes on or off", f)
 		}
 		set[f] = v == "on"
 	}
 	if len(set) == 0 {
-		return usagef("link scope takes at least one of --files on|off and --wake on|off")
+		return nil, usagef("%s takes at least one of --files on|off and --wake on|off", command)
+	}
+	return set, nil
+}
+
+// changeScope applies what scopeFlags read and names each change.
+func changeScope(set map[string]bool, files, wake *bool) []string {
+	var changes []string
+	if on, ok := set["--files"]; ok {
+		*files = on
+		changes = append(changes, "files "+onOff(on))
+	}
+	if on, ok := set["--wake"]; ok {
+		*wake = on
+		changes = append(changes, "wake "+onOff(on))
+	}
+	return changes
+}
+
+// linkScope changes the settings its flags name and keeps the others.
+func (c *CLI) linkScope(ctx context.Context, p parsed) error {
+	set, err := scopeFlags("link scope", p)
+	if err != nil {
+		return err
 	}
 	arg := p.pos[0]
 	term, err := c.userTerminal(ctx)
@@ -503,15 +541,7 @@ func (c *CLI) linkScope(ctx context.Context, p parsed) error {
 		return err
 	}
 	sc := daemon.LinkScope{Files: l.FilesIn, Wake: l.Wake}
-	var changes []string
-	if on, ok := set["--files"]; ok {
-		sc.Files = on
-		changes = append(changes, "files "+onOff(on))
-	}
-	if on, ok := set["--wake"]; ok {
-		sc.Wake = on
-		changes = append(changes, "wake "+onOff(on))
-	}
+	changes := changeScope(set, &sc.Files, &sc.Wake)
 	a, err := c.confirmedAdmin(ctx, term, scopeQuestion(l.Label, changes...))
 	if err != nil {
 		return err

@@ -90,6 +90,46 @@ func fixtureLinks() []daemon.LinkInfo {
 	}
 }
 
+// fixtureProjects are projects in each state.
+func fixtureProjects() []daemon.ProjectInfo {
+	laptop := daemon.ProjectMachine{Member: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", Device: laptopID, Name: "laptop", Self: true, Online: true}
+	desk := daemon.ProjectMachine{Member: "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", Device: deskID, Name: "desk", Online: true}
+	desk2 := desk
+	desk2.Member = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+	old := daemon.ProjectMachine{Member: "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4", Device: oldID, Name: "old desk"}
+	return []daemon.ProjectInfo{
+		{ID: "3f9a6c1207b84d5e9a0b1c2d3e4f5a6b", Label: "mara", State: daemon.ProjectActive, Fingerprint: linkFP,
+			Folder: "/home/ada/shop-api", Choice: daemon.ProjectWholeRepository, Wake: true, FilesOut: true,
+			Machines: []daemon.ProjectMachine{laptop, desk, old}, OtherMachines: 2, OtherOnline: 1, Unread: 2,
+			OwnSessions: []daemon.ProjectOwnSession{
+				{ID: "08ef09e766867516fb06839466484667", Name: "laptop/issue-42-login", Status: api.StatusActive},
+				{ID: "dacf84ce0b6e4f6a8c2d1e9f7a3b5c40", Name: "laptop/notes", Status: api.StatusIdle, Hidden: true},
+				{ID: "ac397e40c1d2e3f405162738495a6b7c", Name: "laptop/review", Status: api.StatusIdle, Restart: true},
+			},
+			Sessions: []daemon.ProjectSession{
+				{ID: "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5", Name: "coordinator", Status: api.StatusIdle, Since: *before(34 * time.Minute), CanWake: true},
+				{ID: "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6", Name: "issue-51-api", Status: api.StatusActive, Since: *before(2 * time.Minute)},
+				{ID: "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7", Name: "tests", Status: api.StatusOffline, Since: *before(50 * time.Hour)},
+			}},
+		{ID: "41d07be2c9f84a63b5d1e2f3a4b5c6d7", Label: "globex", State: daemon.ProjectPaused, Paused: daemon.ProjectPausedOwn, Side: 1,
+			Folder: "/home/ada/globex/web", Choice: daemon.ProjectOneFolder, Problem: "the folder is gone or was moved",
+			Machines: []daemon.ProjectMachine{laptop, desk2}, OtherMachines: 1},
+		{ID: "52e18cf3da095b74c6e2f3a4b5c6d7e8", Label: "initech", State: daemon.ProjectPaused, Paused: daemon.ProjectPausedOther,
+			Folder: "/home/ada/initech", Choice: daemon.ProjectWholeRepository, Machines: []daemon.ProjectMachine{laptop}, OtherMachines: 1, OtherOnline: 1},
+		{ID: "63f29d04eb1a6c85d7f3a4b5c6d7e8f9", Label: "acme", State: daemon.ProjectInvited, Folder: "/home/ada/acme", Choice: daemon.ProjectWholeRepository,
+			Machines: []daemon.ProjectMachine{laptop}, ExpiresAt: time.Date(2026, 12, 26, 9, 30, 0, 0, time.UTC)},
+		{ID: "7403ae15fc2b7d96e804b5c6d7e8f90a", Label: "hooli", State: daemon.ProjectRedeemed, Folder: "/home/ada/hooli", Choice: daemon.ProjectWholeRepository,
+			Machines: []daemon.ProjectMachine{laptop}, ExpiresAt: time.Date(2026, 12, 26, 9, 30, 0, 0, time.UTC)},
+		{ID: "8514bf260d3c8ea7f915c6d7e8f90a1b", Label: "piper", State: daemon.ProjectRedeemed, Side: 1, Folder: "/home/ada/piper", Choice: daemon.ProjectWholeRepository,
+			Machines: []daemon.ProjectMachine{laptop}, ExpiresAt: time.Date(2026, 12, 26, 9, 30, 0, 0, time.UTC)},
+		{ID: "9625c0371e4d9fb80a26d7e8f90a1b2c", Label: "shop-api", CardFolder: "shop-api", State: daemon.ProjectAvailable, Machines: []daemon.ProjectMachine{desk, old}},
+		{ID: "a736d1482f5ea0c91b37e8f90a1b2c3d", State: daemon.ProjectJoining, Machines: []daemon.ProjectMachine{old}},
+		{ID: "b847e259306fb1da2c48f90a1b2c3d4e", Label: "umbrella", State: daemon.ProjectEnded, Side: 1, Folder: "/home/ada/umbrella",
+			Choice: daemon.ProjectWholeRepository, Ended: "the other person ended it"},
+		{ID: "d0a6147f528bd3fc4e60", State: daemon.ProjectElsewhere},
+	}
+}
+
 // fixtureDevices are this device, one heard from, one never heard from,
 // one that missed a removal, and the recovery key.
 func fixtureDevices() []daemon.DeviceInfo {

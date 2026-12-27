@@ -9,12 +9,14 @@
     "machines": 2,
     "file_bytes": 10485760,
     "month_bytes": 1073741824,
-    "stored_bytes": 104857600
+    "stored_bytes": 104857600,
+    "projects": null
   },
   "use": {
     "machines": 4,
     "month_bytes": 126353408,
-    "stored_bytes": 3145728
+    "stored_bytes": 3145728,
+    "projects": null
   },
   "offers": [
     {
@@ -26,7 +28,8 @@
         "machines": 10,
         "file_bytes": 26214400,
         "month_bytes": 26843545600,
-        "stored_bytes": 1073741824
+        "stored_bytes": 1073741824,
+        "projects": null
       }
     },
     {
@@ -38,7 +41,8 @@
         "machines": 10,
         "file_bytes": 26214400,
         "month_bytes": 26843545600,
-        "stored_bytes": 1073741824
+        "stored_bytes": 1073741824,
+        "projects": null
       }
     }
   ],

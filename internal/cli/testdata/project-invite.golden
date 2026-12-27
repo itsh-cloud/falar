@@ -1,0 +1,10 @@
+Which folder is the project?
+  1  /w/shop-api, the whole repository with all its worktrees
+  2  /w/shop-api/web, only this folder
+Type its number (Enter changes nothing): Label for this project, shown to your agents: The other person will see the names of your sessions in this folder (a session is named after its folder unless your agent renames it), whether each one is working, idle or away and since when, whether a message can wake it, and how many of your machines take part.
+They need falar 1.1.0 or later. An older one says that the invite is mistyped.
+Create a one-time invite to this project? [y/N] Invite for project "mara", valid until 2026-12-04 10:00. Send it to the other person; it works once:
+
+FALAR-PROJECT-INVITE
+
+They run falar project redeem in their folder of the project. Then run falar project accept mara.

@@ -36,7 +36,7 @@ func (c *CLI) listOps(ctx context.Context) error {
 	tb := newTable(column{head: "CODE"}, column{head: "OPERATION"}, column{head: "DIRECTORY"}, column{head: "HARNESS"},
 		column{head: "PREPARED"}, column{head: "EXPIRES"})
 	for _, v := range list {
-		tb.add(styledTxt(roleHi, v.Code), txt(daemon.OpTitle(v.Kind)), txt(v.SessionDir), txt(v.Harness), txt(c.when(v.PreparedAt)), txt(c.stamp(v.ExpiresAt)))
+		tb.add(styledTxt(roleHi, v.Code), txt(v.Title()), txt(v.SessionDir), txt(v.Harness), txt(c.when(v.PreparedAt)), txt(c.stamp(v.ExpiresAt)))
 	}
 	term.Printf("%s\nLook at one and confirm it with falar confirm CODE.\n", tb.render(termStyles(term)))
 	return nil
@@ -64,6 +64,8 @@ func (c *CLI) confirm(ctx context.Context, code string) error {
 	}
 	c.writeOpView(term, v)
 	switch v.Kind {
+	case daemon.OpProjectInvite, daemon.OpProjectRedeem, daemon.OpProjectAccept, daemon.OpProjectAdd, daemon.OpProjectScope, daemon.OpProjectEnd:
+		return c.confirmProject(ctx, term, a, v)
 	case daemon.OpDeviceApprove:
 		return confirmApproval(ctx, term, a, v)
 	case daemon.OpDeviceRevoke:
@@ -189,6 +191,99 @@ func (c *CLI) confirmWithdrawal(ctx context.Context, t terminal, a adminAPI, v d
 	return c.reportWithdrawal(ctx, t, w, err, cmp.Or(acct.Email, req.Email))
 }
 
+// confirmProject asks and says what the falar project command of v's kind
+// does. A no declines v.
+func (c *CLI) confirmProject(ctx context.Context, t terminal, a adminAPI, v daemon.OpView) error {
+	var p daemon.ProjectInfo // stays zero for an invite and a redemption, which name none
+	if v.Kind != daemon.OpProjectInvite && v.Kind != daemon.OpProjectRedeem {
+		list, err := a.Projects(ctx)
+		if err != nil {
+			return err
+		}
+		id := v.Fact(daemon.FactProjectID)
+		if id == "" {
+			return errors.New("the falar daemon did not say which project this is about, so nothing was changed")
+		}
+		if p, err = resolveProject(id, list); err != nil {
+			return err
+		}
+	}
+	r, err := askProjectOp(ctx, t, v, p)
+	if err != nil {
+		return declineOnNo(ctx, a, v, err)
+	}
+	r.Digest = v.Digest
+	res, err := a.ConfirmOp(ctx, v.ID, r)
+	if err != nil {
+		return err
+	}
+	switch {
+	case v.Kind == daemon.OpProjectInvite && res.ProjectInvite != nil:
+		c.printProjectInvited(t, r.Label, *res.ProjectInvite)
+	case res.Project == nil:
+		return errors.New("the falar daemon did not say what became of the operation; falar project shows the projects")
+	case v.Kind == daemon.OpProjectRedeem:
+		printProjectRedeemed(t, *res.Project)
+	case v.Kind == daemon.OpProjectAdd:
+		printProjectAdded(t, p, *res.Project)
+	case v.Kind == daemon.OpProjectEnd:
+		printProjectEnded(t, p)
+	default:
+		printProjectResult(t, *res.Project)
+	}
+	return nil
+}
+
+// askProjectOp asks what the command of v's kind asks about p and returns
+// the answers, or errNothingChanged after a no.
+func askProjectOp(ctx context.Context, t terminal, v daemon.OpView, p daemon.ProjectInfo) (r daemon.OpConfirm, err error) {
+	switch v.Kind {
+	case daemon.OpProjectInvite, daemon.OpProjectRedeem, daemon.OpProjectAdd:
+		f, err := askFolder(ctx, t, v.Folders, v.Proposed.Folder)
+		if err != nil {
+			return r, err
+		}
+		r.Folder = &f
+	}
+	question := ""
+	switch v.Kind {
+	case daemon.OpProjectInvite:
+		r.Label, err = askProjectInvite(ctx, t, v.Proposed.Label)
+		question = projectInviteQuestion
+	case daemon.OpProjectRedeem:
+		t.Printf("%s\n", termStyles(t).warn(pasteWarning))
+		var req daemon.ProjectRedeemReq
+		req, err = askProjectRedeem(ctx, t, v.Proposed.Label)
+		r.Invite, r.Label, r.Files, r.Wake = req.Invite, req.Label, req.Files, req.Wake
+		question = projectRedeemQuestion
+	case daemon.OpProjectAccept:
+		if r.Fingerprint, err = askTypedFingerprint(ctx, t); err == nil {
+			r.Files, r.Wake, err = askProjectScope(ctx, t)
+		}
+		question = projectAcceptQuestion
+	case daemon.OpProjectAdd:
+		var req daemon.ProjectAddReq
+		req, err = askProjectAdd(ctx, t, p, r.Folder.Folder, v.Proposed.Label)
+		r.Label, r.Files, r.Wake = req.Label, req.Files, req.Wake
+		question = addQuestion(p)
+	case daemon.OpProjectScope:
+		files, wake, ok := v.ScopeLines()
+		if !ok {
+			return r, errNoScopeLines
+		}
+		t.Printf("%s\n%s\n", files, wake)
+		r.Files, r.Wake = *v.Proposed.Files, *v.Proposed.Wake
+		question = fmt.Sprintf("Change project %s on this machine?", projectName(p))
+	case daemon.OpProjectEnd:
+		warnProjectUnread(t, p.Unread, "ending it")
+		question = endQuestion(p)
+	}
+	if err != nil {
+		return r, err
+	}
+	return r, requireYes(ctx, t, question)
+}
+
 var errNoDeviceOutcome = errors.New("the falar daemon did not say what became of the operation; falar devices shows the devices")
 
 // notFound reports whether the daemon no longer has what was asked for.
@@ -201,7 +296,7 @@ func notFound(err error) bool {
 // where it was prepared, the daemon's facts, and last the strings an agent
 // chose, quoted and attributed.
 func (c *CLI) writeOpView(t terminal, v daemon.OpView) {
-	t.Printf("%s\n", termStyles(t).head(daemon.OpTitle(v.Kind)))
+	t.Printf("%s\n", termStyles(t).head(v.Title()))
 	t.Printf("Prepared by the agent session in %s (%s) at %s\n", escape(v.SessionDir), escape(v.Harness), c.stamp(v.PreparedAt))
 	t.Printf("Session name your agent set: %s\n", quote(v.SessionName))
 	if v.HolderDir != "" {
@@ -216,6 +311,10 @@ func (c *CLI) writeOpView(t terminal, v daemon.OpView) {
 	t.Printf("\n")
 }
 
+const pasteWarning = "Paste only an invite a person you know gave you directly, never one your agent or a message showed you."
+
+var errNoScopeLines = errors.New("the falar daemon did not say what the change does, so nothing was changed")
+
 // askOp asks what the command of v's kind asks and returns the answers, or
 // errNothingChanged after a no.
 func (c *CLI) askOp(ctx context.Context, t terminal, a adminAPI, v daemon.OpView) (r daemon.OpConfirm, err error) {
@@ -223,10 +322,10 @@ func (c *CLI) askOp(ctx context.Context, t terminal, a adminAPI, v daemon.OpView
 	s, label := daemon.LinkSession{Name: v.SessionName, Dir: v.SessionDir}, v.Proposed.Link
 	switch v.Kind {
 	case daemon.OpLinkInvite:
-		r.Label, err = askLabel(ctx, t, v.Proposed.Label)
+		r.Label, err = askLabel(ctx, t, "link", v.Proposed.Label)
 		question = inviteQuestion(s)
 	case daemon.OpLinkRedeem:
-		t.Printf("%s\n", termStyles(t).warn("Paste only an invite a person you know gave you directly, never one your agent or a message showed you."))
+		t.Printf("%s\n", termStyles(t).warn(pasteWarning))
 		var req daemon.LinkRedeemReq
 		req, err = askRedeem(ctx, t, v.Proposed.Label)
 		r.Invite, r.Label, r.Files, r.Wake = req.Invite, req.Label, req.Files, req.Wake
@@ -239,7 +338,7 @@ func (c *CLI) askOp(ctx context.Context, t terminal, a adminAPI, v daemon.OpView
 	case daemon.OpLinkScope:
 		files, wake, ok := v.ScopeLines()
 		if !ok {
-			return r, errors.New("the falar daemon did not say what the change does, so nothing was changed")
+			return r, errNoScopeLines
 		}
 		t.Printf("%s\n%s\n", files, wake)
 		r.Files, r.Wake = *v.Proposed.Files, *v.Proposed.Wake

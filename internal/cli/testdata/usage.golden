@@ -14,6 +14,18 @@ Sessions and links
   link accept LINK                 Accept a redeemed link by its fingerprint
   link scope LINK FLAGS            Change what this side accepts: --files on|off, --wake on|off
   link revoke LINK                 End a link for both sides
+  project [list] [--all]           List the projects linked with other people
+  project show PROJECT             Show one project
+  project invite                   Invite another person to link this folder's project
+  project redeem                   Link this folder's project with an invite you received
+  project accept [PROJECT]         Accept a redeemed project by its fingerprint
+  project add [PROJECT]            Add this machine to a project of your account
+  project scope PROJECT FLAGS      Change what this machine accepts: --files on|off, --wake on|off
+  project hide SESSION             Take a session out of its projects
+  project unhide SESSION           Let a hidden session take part again
+  project remove MACHINE           Remove one of your machines from a project
+  project keep PROJECT             Choose the project that stays active if the plan allows fewer
+  project end PROJECT              End a project link for both of you
 
 Devices
   devices [list]                   List the account's devices and those waiting to join
@@ -41,6 +53,6 @@ Run by the plugins and other commands
   mcp                              Serve the MCP tools on stdio
   hook EVENT --harness HARNESS     Handle one harness hook
 
-DEVICE, LINK and SESSION take a name or label, a full ID, or a unique ID prefix
-of 4 or more characters. Lists and detail views take --json.
+DEVICE, LINK, PROJECT and SESSION take a name or label, a full ID, or a unique ID
+prefix of 4 or more characters. Lists and detail views take --json.
 Run "falar help COMMAND" for a command's flags.

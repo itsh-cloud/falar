@@ -38,6 +38,9 @@ const (
 
 	planMachinesOver = "The account has more machines than its plan allows, so no new one can join."
 
+	planProjectsOver = "The account has more project links than its plan allows, so some are paused. " +
+		"falar project shows which, falar project keep chooses the one that stays active first."
+
 	planUpgradeDeclined = `Nothing was bought. You can run "falar plan upgrade" again at any time.`
 )
 
@@ -49,13 +52,37 @@ type planJSON struct {
 	RenewsAt *jsonTime       `json:"renews_at"`
 	EndsAt   *jsonTime       `json:"ends_at"`
 	Managed  bool            `json:"managed"`
-	Limits   api.PlanLimits  `json:"limits"`
-	Use      api.PlanUse     `json:"use"`
-	Offers   []api.PlanOffer `json:"offers"`
+	Limits   planLimitsJSON  `json:"limits"`
+	Use      planUseJSON     `json:"use"`
+	Offers   []planOfferJSON `json:"offers"`
 	Paused   []devicekey.ID  `json:"paused"`
 	Pauses   []devicekey.ID  `json:"pauses"`
 	Keep     []devicekey.ID  `json:"keep"`
 	KeepMax  *int            `json:"keep_max"`
+}
+
+// Projects below is null from a relay that has no project links.
+type planLimitsJSON struct {
+	api.PlanLimits
+	Projects *int `json:"projects"`
+}
+
+type planUseJSON struct {
+	api.PlanUse
+	Projects *int `json:"projects"`
+}
+
+type planOfferJSON struct {
+	api.PlanOffer
+	Limits planLimitsJSON `json:"limits"`
+}
+
+func limitsToJSON(l api.PlanLimits) planLimitsJSON {
+	out := planLimitsJSON{PlanLimits: l}
+	if l.Projects > 0 {
+		out.Projects = &l.Projects
+	}
+	return out
 }
 
 // plan runs falar plan.
@@ -71,8 +98,14 @@ func (c *CLI) plan(ctx context.Context, asJSON bool) error {
 	if asJSON {
 		ids := func(l []devicekey.ID) []devicekey.ID { return append([]devicekey.ID{}, l...) }
 		out := planJSON{Plan: p.Plan, State: p.State, Interval: orNull(p.Interval), RenewsAt: (*jsonTime)(p.RenewsAt),
-			EndsAt: (*jsonTime)(p.EndsAt), Managed: p.Managed, Limits: p.Limits, Use: p.Use, Offers: append([]api.PlanOffer{}, p.Offers...),
+			EndsAt: (*jsonTime)(p.EndsAt), Managed: p.Managed, Limits: limitsToJSON(p.Limits), Use: planUseJSON{PlanUse: p.Use}, Offers: []planOfferJSON{},
 			Paused: ids(p.Paused), Pauses: ids(p.Pauses), Keep: ids(p.Keep)}
+		if p.Limits.Projects > 0 {
+			out.Use.Projects = &p.Use.Projects
+		}
+		for _, o := range p.Offers {
+			out.Offers = append(out.Offers, planOfferJSON{PlanOffer: o, Limits: limitsToJSON(o.Limits)})
+		}
 		if p.KeepMax > 0 {
 			out.KeepMax = &p.KeepMax
 		}
@@ -95,6 +128,9 @@ func (c *CLI) planText(p api.Plan, devs []daemon.DeviceInfo) string {
 	s += pausedText(p, devs, st)
 	if p.Use.Machines > p.Limits.Machines && len(p.Paused) == 0 {
 		s += "\n" + st.warn(planMachinesOver) + "\n"
+	}
+	if p.Limits.Projects > 0 && p.Use.Projects > p.Limits.Projects {
+		s += "\n" + st.warn(planProjectsOver) + "\n"
 	}
 	if month, ok := offer(p, api.IntervalMonth); ok {
 		s += "\n" + planName(month.Plan) + " costs " + price(month)
@@ -133,6 +169,9 @@ func (c *CLI) planBlock(p api.Plan) *block {
 func limitsTable(p api.Plan) *table {
 	t := newTable(column{head: "LIMIT"}, column{head: "USED", right: true}, column{head: "ALLOWED", right: true})
 	t.add(txt("Machines"), txt(fmt.Sprint(p.Use.Machines)), txt(fmt.Sprint(p.Limits.Machines)))
+	if p.Limits.Projects > 0 {
+		t.add(txt("Project links"), txt(fmt.Sprint(p.Use.Projects)), txt(fmt.Sprint(p.Limits.Projects)))
+	}
 	t.add(txt("Size of a file"), txt(""), txt(daemon.Size(p.Limits.FileBytes)))
 	t.add(txt("File uploads this month (UTC)"), txt(daemon.Size(p.Use.MonthBytes)), txt(daemon.Size(p.Limits.MonthBytes)))
 	t.add(txt("Files waiting on the relay"), txt(daemon.Size(p.Use.StoredBytes)), txt(daemon.Size(p.Limits.StoredBytes)))
@@ -180,8 +219,12 @@ func price(o api.PlanOffer) string {
 }
 
 func planLimits(l api.PlanLimits) string {
+	counts := plural(l.Machines, "machine", "machines")
+	if l.Projects > 0 {
+		counts += ", " + plural(l.Projects, "project link", "project links")
+	}
 	return fmt.Sprintf("%s, files of up to %s, %s of uploads a month, %s of files waiting",
-		plural(l.Machines, "machine", "machines"), daemon.Size(l.FileBytes), daemon.Size(l.MonthBytes), daemon.Size(l.StoredBytes))
+		counts, daemon.Size(l.FileBytes), daemon.Size(l.MonthBytes), daemon.Size(l.StoredBytes))
 }
 
 // planTerminal opens the terminal for a plan command only the user may run,

@@ -44,11 +44,19 @@ func TestStyledOutputEscapesHostileText(t *testing.T) {
 		{ID: hostile, Label: hostile, State: hostile, Session: hostile, Fingerprint: hostile, Holder: hostile, Ended: hostile},
 		{ID: hostile, Label: hostile, State: daemon.LinkActive, Session: hostile},
 	}
+	h.admin.projects = []daemon.ProjectInfo{
+		{ID: hostile, Label: hostile, State: hostile, Ended: hostile, CardFolder: hostile},
+		{ID: "p2", Label: hostile, State: daemon.ProjectActive, Folder: hostile, Problem: hostile,
+			Machines:    []daemon.ProjectMachine{{Member: hostile, Name: hostile}},
+			OwnSessions: []daemon.ProjectOwnSession{{ID: hostile, Name: hostile, Status: hostile, Hidden: true}},
+			Sessions:    []daemon.ProjectSession{{ID: hostile, Name: hostile, Status: hostile, Since: at}}},
+	}
 	h.admin.rotations = []daemon.RotationInfo{{Seq: 3, Time: at}}
 	h.admin.activity = daemon.ActivityReport{SentSince: at, Days: []daemon.ActivityDay{{Day: at, SignedTo: 1, Incomplete: true}}}
 	h.daemon.st.Sessions = append(h.daemon.st.Sessions, daemon.LocalSessionInfo{ID: hostile, Name: hostile, Harness: hostile, Wake: daemon.WakePaused})
 	dev := devicekey.ID{1}.String()
 	for _, args := range [][]string{{"devices"}, {"devices", "approve"}, {"sessions"}, {"status"}, {"link", "list"}, {"link", "show", hostile},
+		{"project"}, {"project", "show", "p2"}, {"project", "remove", hostile, "--project", "p2"}, {"project", "end", "p2"},
 		{"devices", "show", dev}, {"devices", "rotations", dev}, {"devices", "activity", dev}} {
 		_, out := h.run(nil, args...)
 		out += h.term.output()
@@ -105,12 +113,13 @@ func TestStyledTableAligned(t *testing.T) {
 			{ID: "l1", Label: "x", State: daemon.LinkActive, Session: "a", Fingerprint: "f"},
 			{ID: "l2", Label: "y", State: daemon.LinkInvited, Session: "b", ExpiresAt: at},
 		}
+		h.admin.projects = fixtureProjects()
 		h.admin.pairings = fixturePairings()
 		h.admin.rotations = []daemon.RotationInfo{{Seq: 3, Time: at}, {Seq: 12, Time: at, NotAccepted: true}}
 		h.admin.activity = daemon.ActivityReport{SentSince: at, Days: []daemon.ActivityDay{{Day: at, SignedTo: 1, Incomplete: true}}}
 	}
 	dev := devicekey.ID{1}.String()
-	for _, args := range [][]string{{"devices"}, {"sessions"}, {"link", "list"}, {"link", "show", "x"}, {"status"},
+	for _, args := range [][]string{{"devices"}, {"sessions"}, {"link", "list"}, {"link", "show", "x"}, {"status"}, {"project", "list", "--all"}, {"project", "show", "mara"},
 		{"devices", "show", "desk"}, {"devices", "rotations", dev}, {"devices", "activity", "desk"}} {
 		p, s, _, _ := styledRun(t, func() *harness { return newHarness(t, nil) }, fill, "", args...)
 		if !strings.Contains(s, "\x1b[") {
