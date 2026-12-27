@@ -126,9 +126,9 @@ type Stream struct {
 type silences int
 
 // again counts a silence after a connection that lived for lived and
-// reports whether the transport is dialled again. A connection that went
-// silent before the limit t.silence passed once counts twice, and one that
-// lived for long starts the count over.
+// reports whether the transport is dialled again. A connection that lived for
+// less than t.silence counts twice, and one that lived for at least 12 times
+// that starts the count over.
 func (n *silences) again(lived time.Duration, t timing) bool {
 	if lived >= 12*t.silence {
 		*n = 0
@@ -376,7 +376,7 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 		}
 		stalled := errors.Is(err, errStalled)
 		if alive && stalled {
-			// SSE and polls must not start on what is dead as well.
+			// SSE and polls must not start on a dead connection.
 			s.c.tr.dropQuiet(t.silence)
 			s.c.long.CloseIdleConnections()
 			s.c.blobs.CloseIdleConnections()
@@ -423,8 +423,7 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 			idx = preferred
 			wait = t.jitter(backoff)
 			backoff = min(2*backoff, t.backoffMax)
-			// The long waits protect a relay that answers with errors.
-			// Without any answer they protect nobody.
+			// The long waits are for a relay that answers with errors.
 			if s.c.LastAnswer().Equal(answer) {
 				wait = min(wait, t.jitter(t.unanswered()))
 				backoff = min(backoff, t.unanswered())
@@ -601,7 +600,7 @@ func causeOr(ctx context.Context, err error) error {
 }
 
 // unanswered is the longest backoff while nothing answers: 5 s with the
-// default limits, so at most 10 s between two rounds.
+// default limits, so a wait of at most 10 s between two rounds.
 func (t timing) unanswered() time.Duration { return t.backoffMax / 12 }
 
 // jitter returns a delay from d up to 2d, at most backoffMax.
