@@ -101,11 +101,11 @@ func (d *daemon) checkOpened(p string, f *os.File) error {
 	return nil
 }
 
-// isSecretFile reports whether fi is falar's key store, link keys,
+// isSecretFile reports whether fi is falar's key store, link or project keys,
 // credentials or database.
 func (d *daemon) isSecretFile(fi os.FileInfo) bool {
 	db := d.cfg.dirs.StateDB()
-	for _, p := range []string{d.cfg.dirs.KeysFile(), d.cfg.dirs.LinkKeysFile(), d.cfg.dirs.CredentialsFile(), db, db + "-wal", db + "-shm"} {
+	for _, p := range []string{d.cfg.dirs.KeysFile(), d.cfg.dirs.LinkKeysFile(), d.cfg.dirs.ProjectKeysFile(), d.cfg.dirs.CredentialsFile(), db, db + "-wal", db + "-shm"} {
 		if sfi, err := os.Stat(p); err == nil && os.SameFile(fi, sfi) {
 			return true
 		}
@@ -229,6 +229,21 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 			return
 		}
 	}
+	if p.Project != "" {
+		pr, ok, err := d.store.Project(p.Project)
+		if err != nil {
+			d.logThrottled("cannot read a project", err)
+			return
+		}
+		switch {
+		case !ok || pr.State != store.ProjectActive:
+			d.failFile(ctx, p, "the project link ended before the file could be downloaded", false)
+			return
+		case !pr.FilesIn:
+			d.failFile(ctx, p, store.FilesRefused, true)
+			return
+		}
+	}
 	if now.Sub(d.waitingSince(p.ReceivedAt)) >= fileDeadline {
 		d.failFile(ctx, p, "the file could not be downloaded within 2 hours", true)
 		return
@@ -236,10 +251,16 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 	var ct []byte
 	var err error
 	began := time.Now()
-	if p.Link != "" {
+	switch {
+	case p.Project != "":
+		ct, err = d.relay.GetProjectBlob(ctx, p.Project, p.Ref.BlobID, p.Ref.Size+filecrypt.Overhead)
+	case p.Link != "":
 		ct, err = d.relay.GetLinkBlob(ctx, p.Link, p.Ref.BlobID, p.Ref.Size+filecrypt.Overhead)
-	} else {
+	default:
 		ct, err = d.relay.GetBlob(ctx, p.Ref.BlobID, p.Ref.Size+filecrypt.Overhead)
+	}
+	if p.Project != "" && p.Attempts == 0 {
+		d.syncRefused(p.Project, err)
 	}
 	switch {
 	case err == nil:
@@ -282,13 +303,17 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 		return
 	}
 	d.fileCheckpointFailed(cerr)
-	d.dropBlob(ctx, p.Link, p.Ref.BlobID)
+	d.dropFile(ctx, p)
 	d.notifyArrival()
 	d.fileReader(p)
 }
 
 // fileReader asks for a wake check of the session that reads p's message.
 func (d *daemon) fileReader(p store.PendingFile) {
+	if p.Project != "" {
+		d.projectFileReaders(p)
+		return
+	}
 	if p.Link == "" {
 		d.wakes.add(p.ToSession)
 		return
@@ -316,6 +341,9 @@ func (d *daemon) retryFile(p store.PendingFile, began time.Time, err error, move
 // the relay served other bytes.
 func (d *daemon) fileMismatch(ctx context.Context, p store.PendingFile) {
 	from := "device " + p.FromDevice.String()
+	if p.Project != "" {
+		from = fmt.Sprintf("project %q", d.projectLabel(p.Project))
+	}
 	if p.Link != "" {
 		from = fmt.Sprintf("link %q", d.linkLabel(p.Link))
 	}
@@ -334,7 +362,7 @@ func (d *daemon) failFile(ctx context.Context, p store.PendingFile, reason strin
 	}
 	d.fileCheckpointFailed(cerr)
 	if deleteBlob {
-		d.dropBlob(ctx, p.Link, p.Ref.BlobID)
+		d.dropFile(ctx, p)
 	}
 	d.notifyArrival()
 	d.fileReader(p)
@@ -357,12 +385,18 @@ func (d *daemon) fileCheckpointFailed(err error) {
 // holding these bytes takes it as landed.
 func (d *daemon) land(p store.PendingFile, plain []byte) (string, string, error) {
 	sub := p.ToSession
-	if p.Link != "" {
+	switch {
+	case p.Project != "":
+		if !isLinkID(p.Project) {
+			return "", "", errBadSession
+		}
+		sub = "project-" + p.Project
+	case p.Link != "":
 		if !isLinkID(p.Link) {
 			return "", "", errBadSession
 		}
 		sub = "link-" + p.Link
-	} else if !api.ValidID(p.ToSession) {
+	case !api.ValidID(p.ToSession):
 		return "", "", errBadSession
 	}
 	dir := filepath.Join(d.cfg.dirs.Inbox(), sub)

@@ -470,7 +470,7 @@ func TestSessionProcsListsEveryMCP(t *testing.T) {
 // which a login needs before it moves the state aside.
 var openAdminRoutes = []string{
 	"GET /account", "GET /devices", "GET /links/sessions", "GET /pairings", "GET /plan", "POST /devices/activity",
-	"POST /devices/rotations", "POST /links", "POST /shutdown", "POST /terminal/check",
+	"POST /devices/rotations", "POST /links", "POST /projects", "POST /projects/folder", "POST /shutdown", "POST /terminal/check",
 }
 
 // TestAdminRoutesRefuse walks every admin route: below a live harness each

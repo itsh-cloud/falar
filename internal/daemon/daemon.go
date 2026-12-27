@@ -20,6 +20,7 @@ import (
 	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/internal/relay"
 	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/chain"
 	"falar.dev/falar/protocol/devicekey"
 	"golang.org/x/sys/unix"
 )
@@ -50,6 +51,8 @@ var relayDriven = map[string]bool{
 	warnKeyUnavailable: true, warnControlRefused: true, warnFileMismatch: true,
 	warnLinkEndedRelay: true, warnLinkKeyMismatch: true, warnLinkBadRedemption: true,
 	warnLinkBadEnvelope: true, warnLinkDropped: true, warnLinkClock: true, warnLinkGap: true,
+	warnProjectEndedRelay: true, warnProjectKeyMismatch: true, warnProjectBadRedemption: true,
+	warnProjectBadEnvelope: true, warnProjectDropped: true, warnProjectClock: true, warnProjectGap: true,
 }
 
 // config is what a daemon runs with. Zero durations and nil functions take
@@ -64,22 +67,31 @@ type config struct {
 	// linkKeys and linkKeySaver are the link key file's keys and writer.
 	linkKeys     keystore.LinkKeys
 	linkKeySaver linkKeySaver
-	log          *slog.Logger
-	transports   []relay.Transport // nil: the relay client's order
-	now          func() time.Time
-	pidAlive     func(int) bool
-	procs        func(int) (proctab.Proc, error) // nil: proctab.Read
-	executable   func(int) (string, error)       // nil: proctab.Executable
-	waitTimer    func(time.Duration) <-chan time.Time
-	retryBase    time.Duration // first outbox backoff
-	tick         time.Duration // outbox poll interval
-	waitRetry    time.Duration // first chain sync after a Wait verdict
+	// projectKeys and projectKeySaver are those of the project key file.
+	projectKeys     keystore.LinkKeys
+	projectKeySaver linkKeySaver
+	log             *slog.Logger
+	transports      []relay.Transport // nil: the relay client's order
+	now             func() time.Time
+	pidAlive        func(int) bool
+	procs           func(int) (proctab.Proc, error) // nil: proctab.Read
+	executable      func(int) (string, error)       // nil: proctab.Executable
+	waitTimer       func(time.Duration) <-chan time.Time
+	retryBase       time.Duration // first outbox backoff
+	tick            time.Duration // outbox poll interval
+	waitRetry       time.Duration // first chain sync after a Wait verdict
 	// rotateEvery is the encryption key rotation interval.
 	rotateEvery   time.Duration
 	ackEvery      time.Duration // acknowledgement flush interval
 	detectEvery   time.Duration // uptime tick, and the most one tick adds
 	pauseRetry    time.Duration // between the stream tries of a paused device
 	announceDelay time.Duration // from an own link's acceptance to its announcement
+	// projectSyncGap, projectListGap, projectTick and listReadGap pace the
+	// project loops; zero: the constants of those names.
+	projectSyncGap time.Duration
+	projectListGap time.Duration
+	projectTick    time.Duration
+	listReadGap    time.Duration
 
 	// releaseSpread bounds the random delay from a reconnect to the release
 	// of what waits out its own backoff.
@@ -114,6 +126,9 @@ type config struct {
 	hookBudget time.Duration
 	// opCode draws the code of an operation of kind; nil: newOpCode.
 	opCode func(kind string) string
+	// opProjects is what prepared operations use of projects; nil: this
+	// daemon's. Only tests set it.
+	opProjects projectOps
 	// updates looks for new releases; nil: this daemon does not.
 	updates *updates
 }
@@ -161,6 +176,37 @@ type daemon struct {
 	linkKeys  keystore.LinkKeys
 	linkSyncs *dirtySet // links an xlink event asks to sync
 
+	// projMu serialises what is stored of projects and is never held over a
+	// request; projRequests has the lock for that (holdRequests).
+	// projKeyMu guards every load and save of the project key file.
+	projMu     sync.Mutex
+	projKeyMu  sync.Mutex
+	projKeys   keystore.LinkKeys
+	projPicked map[string]uint64 // free sessions picked, with the list they were picked from; under projMu
+	projSyncs  *dirtySet         // projects to read again
+	projLists  *dirtySet         // project/member pairs whose session list is new
+
+	projWake, projListWake, projUpWake, projDropWake chan struct{} // nudge the project loops
+
+	projStateMu  sync.Mutex
+	projStates   map[string]*projectStatements
+	projRead     map[string]relayConn // where each project's statements were last read
+	projSynced   map[string]time.Time
+	projTried    map[string]time.Time     // when askKnown last asked for each project
+	projChain    chain.Hash               // the chain's head at the last sync of the projects
+	projStopped  bool                     // a stop held up a sync
+	projRetries  map[string]projectRetry  // by the key in projSyncs or projLists
+	projTimers   uint64                   // numbers the timers of projRetries
+	projAsked    map[string]time.Time     // until when the relay asked to wait, by request (relayWait)
+	projReads    uint64                   // state reads begun, which numbers them
+	projTaken    map[string]uint64        // the last read taken in of each project
+	projHolds    map[string]strangerHold  // stops of the stream since then
+	projRequests map[string]chan struct{} // the request lock of each project
+	projDue      map[string]bool          // projects with a sync set for later
+	projProved   map[string]relayConn     // where each project's own proof was last posted
+	projConn     relayConn                // the last connection the projects were synced for
+	projWaited   map[string]time.Time     // when each session's falar mcp last waited for a wake; under turnMu
+
 	opMu     sync.Mutex // one prepare at a time, so its limits hold
 	updateMu sync.Mutex // one update notice at a time
 
@@ -181,6 +227,7 @@ type daemon struct {
 	warnLogged   map[string]time.Time // kind or logThrottled message to its last log line
 	waitBackoff  time.Duration        // next delay of a sync after a Wait verdict
 	waitPending  bool                 // a sync after a Wait verdict is scheduled
+	holdPending  bool                 // a sync that ends a stop of the stream is scheduled
 	// raised maps kind and subject to the last record raise made.
 	raised     map[string]raisedWarning
 	lastTick   time.Time // the previous uptime tick
@@ -264,7 +311,19 @@ func newDaemon(cfg config) (*daemon, error) {
 	if cfg.watchNet == nil {
 		cfg.watchNet = watchNetwork
 	}
-	if cfg.keySaver == nil || cfg.linkKeySaver == nil {
+	if cfg.projectSyncGap == 0 {
+		cfg.projectSyncGap = projectSyncGap
+	}
+	if cfg.projectListGap == 0 {
+		cfg.projectListGap = projectListGap
+	}
+	if cfg.projectTick == 0 {
+		cfg.projectTick = projectTick
+	}
+	if cfg.listReadGap == 0 {
+		cfg.listReadGap = listReadGap
+	}
+	if cfg.keySaver == nil || cfg.linkKeySaver == nil || cfg.projectKeySaver == nil {
 		return nil, errors.New("daemon: no key store")
 	}
 	if cfg.log == nil {
@@ -295,6 +354,11 @@ func newDaemon(cfg config) (*daemon, error) {
 		keyRetry: map[devicekey.ID]time.Time{}, files: newFileState(), releases: newReleaser(),
 		pushes: newDirtySet(), wakes: newDirtySet(), mcpPIDs: map[string]map[int]int64{}, turns: map[string]*turn{},
 		wakeWaiters: map[string][]chan WakeAnswer{},
+		projKeys:    cfg.projectKeys, projPicked: map[string]uint64{}, projSyncs: newDirtySet(), projLists: newDirtySet(),
+		projWake: make(chan struct{}, 1), projListWake: make(chan struct{}, 1), projUpWake: make(chan struct{}, 1), projDropWake: make(chan struct{}, 1),
+		projStates: map[string]*projectStatements{}, projRead: map[string]relayConn{}, projSynced: map[string]time.Time{}, projTried: map[string]time.Time{}, projRetries: map[string]projectRetry{},
+		projAsked: map[string]time.Time{}, projDue: map[string]bool{}, projTaken: map[string]uint64{}, projHolds: map[string]strangerHold{}, projRequests: map[string]chan struct{}{}, projProved: map[string]relayConn{},
+		projWaited: map[string]time.Time{},
 	}
 	if err := d.loadPause(); err != nil {
 		return nil, err
@@ -378,6 +442,12 @@ func (d *daemon) run(ctx context.Context) {
 			}
 		})
 	})
+	wg.Go(func() { d.projSyncs.drainEach(ctx, d.syncProjectEvent) })
+	wg.Go(func() { d.projectDropLoop(ctx) })
+	wg.Go(func() { d.listReadLoop(ctx) })
+	wg.Go(func() { d.projectLoop(ctx) })
+	wg.Go(func() { d.projectListLoop(ctx) })
+	wg.Go(func() { d.projectUploadLoop(ctx) })
 	wg.Wait()
 }
 
@@ -415,6 +485,23 @@ func (d *daemon) scheduleWaitSync() {
 	})
 }
 
+// endHoldSoon schedules the chain sync that has a stopped stream start again,
+// always after cfg.waitRetry, unlike scheduleWaitSync.
+func (d *daemon) endHoldSoon() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.holdPending {
+		return
+	}
+	d.holdPending = true
+	d.cfg.afterFunc(d.cfg.waitRetry, func() {
+		d.mu.Lock()
+		d.holdPending = false
+		d.mu.Unlock()
+		d.requestChainSync()
+	})
+}
+
 // requestChainSync asks for a chain sync; requests made while one waits
 // are folded into it.
 func (d *daemon) requestChainSync() {
@@ -436,6 +523,12 @@ func (d *daemon) chainSyncLoop(ctx context.Context) {
 		}
 		if err := d.syncChain(ctx); err != nil && ctx.Err() == nil {
 			d.log.Warn("chain sync failed", "err", err)
+			d.mu.Lock()
+			skipping := d.skipping
+			d.mu.Unlock()
+			if skipping {
+				d.endHoldSoon() // nothing else may ask for a long time
+			}
 		}
 		if !sleepCtx(ctx, chainSyncGap) {
 			return
@@ -475,6 +568,11 @@ func (d *daemon) maintenance(ctx context.Context) {
 	if err := d.syncLinks(ctx); err != nil && ctx.Err() == nil {
 		d.log.Warn("link sync failed", "err", cutForLog(err.Error()))
 	}
+	d.cleanProjectKeys()
+	if err := d.syncProjects(ctx); err != nil && ctx.Err() == nil {
+		d.log.Warn("project sync failed", "err", cutForLog(err.Error()))
+	}
+	d.readListsSoon()
 	var active []devicekey.ID
 	for _, e := range d.chain.State().Devices() {
 		active = append(active, e.ID)
@@ -500,10 +598,12 @@ func (d *daemon) syncChain(ctx context.Context) error {
 	d.retryHeld(ctx)
 	d.flushHeld(ctx)
 	d.checkLateAdd()
+	d.syncProjectsOnChain()
 	d.mu.Lock()
 	skipping, cancel := d.skipping, d.cancelStream
 	d.mu.Unlock()
 	if skipping && cancel != nil && !d.chain.Stops().Any() {
+		d.endHolds()
 		cancel() // the stream loop starts again from the cursor
 	}
 	return nil
@@ -840,6 +940,11 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	pks := keystore.LinkStore{Path: dirs.ProjectKeysFile()}
+	projectKeys, err := pks.Load()
+	if err != nil {
+		return nil, nil, err
+	}
 	st, err := store.Open(dirs.StateDB())
 	if err != nil {
 		return nil, nil, err
@@ -868,7 +973,7 @@ func loadCore(dirs paths.Dirs, log *slog.Logger) (*daemon, *store.Store, error) 
 		log.Warn("cannot read config.json; sessions in bypass mode are not woken, and falar does not look for new releases", "err", err)
 	}
 	d, err := newDaemon(config{dirs: dirs, store: st, relay: rc, creds: creds, keys: keys, keySaver: ks, linkKeys: linkKeys, linkKeySaver: lks,
-		log: log, rotateEvery: rotation,
+		projectKeys: projectKeys, projectKeySaver: pks, log: log, rotateEvery: rotation,
 		wakeBypass: conf.WakeBypassSessions, updates: newUpdates(conf, Version)})
 	if err != nil {
 		_ = st.Close()

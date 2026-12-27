@@ -475,6 +475,11 @@ func TestSendFileRefusesFalarDirs(t *testing.T) {
 	if err := os.Link(a.dirs.LinkKeysFile(), hardLinks); err != nil {
 		t.Fatal(err)
 	}
+	writeFile(t, filepath.Dir(a.dirs.ProjectKeysFile()), filepath.Base(a.dirs.ProjectKeysFile()), []byte("project secrets"))
+	hardProjects := filepath.Join(out, "projects.txt")
+	if err := os.Link(a.dirs.ProjectKeysFile(), hardProjects); err != nil {
+		t.Fatal(err)
+	}
 	rejoin := filepath.Join(a.dirs.Data, "rejoin-1764100000")
 	if err := paths.EnsureDir(rejoin); err != nil {
 		t.Fatal(err)
@@ -494,6 +499,7 @@ func TestSendFileRefusesFalarDirs(t *testing.T) {
 		{writeFile(t, a.dirs.Runtime, "x", []byte("x")), "falar's own directories"},
 		{link, "falar's own directories"},
 		{hard, "falar's own directories"},
+		{hardProjects, "falar's own directories"},
 		{hardLinks, "falar's own directories"},
 		{writeFile(t, rejoin, "keys.json", []byte("old keys")), "falar's own directories"},
 		{out, "not a regular file"},

@@ -486,21 +486,31 @@ func (d *daemon) linkGone(id string) bool {
 	return err == nil && (!ok || l.State == store.LinkEnded)
 }
 
+// openSpooled opens the ciphertext of o.
+func (d *daemon) openSpooled(o store.OutFile) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(d.cfg.dirs.Spool(), o.Spool), os.O_RDONLY|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errSpoolGone
+	}
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Size() != o.Size+filecrypt.Overhead {
+		_ = f.Close()
+		return nil, errSpoolGone
+	}
+	return f, nil
+}
+
 // uploadFile uploads a spooled file, on link when it is set, and returns
 // its blob ID.
 func (d *daemon) uploadFile(ctx context.Context, link string, o store.OutFile) (string, error) {
-	f, err := os.OpenFile(filepath.Join(d.cfg.dirs.Spool(), o.Spool), os.O_RDONLY|unix.O_NOFOLLOW, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", errSpoolGone
-	}
+	f, err := d.openSpooled(o)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
 	size := o.Size + filecrypt.Overhead
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Size() != size {
-		return "", errSpoolGone
-	}
 	if link != "" {
 		created, err := d.relay.PutLinkBlob(ctx, link, f, size)
 		return created.ID, err

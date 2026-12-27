@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -53,6 +54,7 @@ func (d *daemon) ackLoop(ctx context.Context) {
 	tickEvery(ctx, d.cfg.ackEvery, func() {
 		d.flushAcks(ctx)
 		d.flushLinkAcks(ctx)
+		d.flushProjectAcks(ctx)
 	})
 }
 
@@ -360,13 +362,29 @@ func (d *daemon) clearRevoked() {
 
 // sent lists the text messages a session sent, newest first, or the one
 // message r.ID names, with what this device knows of their delivery.
-func (d *daemon) sent(_ context.Context, r SentReq) (SentRes, error) {
+func (d *daemon) sent(ctx context.Context, r SentReq) (SentRes, error) {
 	s, err := d.session(r.Session)
 	if err != nil {
 		return SentRes{}, err
 	}
 	if err := d.store.ExpireSigned(d.now()); err != nil {
 		return SentRes{}, err
+	}
+	limit := r.Limit
+	switch {
+	case limit <= 0:
+		limit = 20
+	case limit > 100:
+		limit = 100
+	}
+	var overProjects []SentMessage
+	if asksProjects(ctx) {
+		if overProjects, err = d.projectSent(s.ID, r.ID, limit); err != nil {
+			return SentRes{}, err
+		}
+		if r.ID != "" && len(overProjects) > 0 {
+			return SentRes{Messages: overProjects}, nil
+		}
 	}
 	var rows []store.SignedRow
 	if r.ID != "" {
@@ -378,17 +396,8 @@ func (d *daemon) sent(_ context.Context, r SentReq) (SentRes, error) {
 			return SentRes{}, userErr(http.StatusNotFound, "this session sent no message with ID %q", r.ID)
 		}
 		rows = append(rows, row)
-	} else {
-		limit := r.Limit
-		switch {
-		case limit <= 0:
-			limit = 20
-		case limit > 100:
-			limit = 100
-		}
-		if rows, err = d.store.Signed(s.ID, limit); err != nil {
-			return SentRes{}, err
-		}
+	} else if rows, err = d.store.Signed(s.ID, limit); err != nil {
+		return SentRes{}, err
 	}
 	res := SentRes{Messages: make([]SentMessage, 0, len(rows))}
 	for _, row := range rows {
@@ -398,6 +407,11 @@ func (d *daemon) sent(_ context.Context, r SentReq) (SentRes, error) {
 			m.Link = d.linkLabel(row.Link)
 		}
 		res.Messages = append(res.Messages, m)
+	}
+	if len(overProjects) > 0 {
+		res.Messages = append(res.Messages, overProjects...)
+		slices.SortStableFunc(res.Messages, func(a, b SentMessage) int { return b.SentAt.Compare(a.SentAt) })
+		res.Messages = res.Messages[:min(len(res.Messages), limit)]
 	}
 	return res, nil
 }

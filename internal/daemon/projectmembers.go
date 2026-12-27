@@ -1,0 +1,1248 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"falar.dev/falar/internal/daemon/store"
+	"falar.dev/falar/internal/relay"
+	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/chain"
+	"falar.dev/falar/protocol/devicekey"
+	"falar.dev/falar/protocol/project"
+)
+
+const (
+	warnProjectMisbehaved = "project_misbehaved"
+	warnProjectBlocked    = "project_blocked"
+	warnProjectFlood      = "project_flood"
+	warnProjectNotRemoved = "project_not_removed"
+)
+
+// projectStatements is what the stored statements of a project say.
+type projectStatements struct {
+	stored []store.ProjectStatement
+	recs   [2][]project.Record
+	sets   [2]project.Set
+	// signers are the keys ever added to each side, its root included.
+	signers [2]map[project.MemberID]ed25519.PublicKey
+	// order is everyone ever on a side in the order they joined, which gives
+	// each machine its number.
+	order [2][]project.MemberID
+	view  []byte
+	top   int64 // the newest statement's Seq
+}
+
+// accepts reports whether side takes envelopes of the member id of the other
+// side and seals to it.
+func (st *projectStatements) accepts(side project.Side, id project.MemberID) bool {
+	return st.sets[side.Other()].Live[id] != nil && !st.sets[side].Blocks[id]
+}
+
+// accepted are the members accepts takes, in the order they joined.
+func (st *projectStatements) accepted(side project.Side) []project.MemberID {
+	return slices.DeleteFunc(slices.Clone(st.order[side.Other()]), func(id project.MemberID) bool { return !st.accepts(side, id) })
+}
+
+// number is the number people know the member id of side by, from 1.
+func (st *projectStatements) number(side project.Side, id project.MemberID) int {
+	return slices.Index(st.order[side], id) + 1
+}
+
+// projectState returns what the stored statements of p say, computed again
+// only after they changed.
+func (d *daemon) projectState(p store.Project) (*projectStatements, error) {
+	d.projStateMu.Lock()
+	defer d.projStateMu.Unlock()
+	if st, ok := d.projStates[p.ID]; ok {
+		return st, nil
+	}
+	stored, err := d.store.ProjectStatements(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	st := &projectStatements{stored: stored}
+	for _, s := range stored {
+		st.recs[s.Side] = append(st.recs[s.Side], s.Record)
+		st.top = max(st.top, s.Seq)
+	}
+	for side, root := range p.Roots {
+		if root == nil {
+			return st, nil // before the redemption is pinned; not kept
+		}
+		st.sets[side] = project.Members(root, p.PID(), project.Side(side), st.recs[side])
+		st.signers[side], st.order[side] = everAdded(root, st.recs[side])
+	}
+	st.view = project.View(st.recs[0], st.recs[1])
+	d.projStates[p.ID] = st
+	return st, nil
+}
+
+// everAdded returns the keys the valid adds in recs lead to from root, and
+// their order. Every machine that knows the same statements orders them the
+// same way.
+func everAdded(root ed25519.PublicKey, recs []project.Record) (map[project.MemberID]ed25519.PublicKey, []project.MemberID) {
+	type joined struct {
+		id project.MemberID
+		at time.Time
+	}
+	first := project.MemberIDOf(root)
+	keys := map[project.MemberID]ed25519.PublicKey{first: root}
+	var js []joined
+	at := map[project.MemberID]int{}
+	for _, r := range recs { // stored ones, which project.Valid returned
+		s, err := project.PeekStatement(r)
+		if err != nil || s.Kind != project.KindAdd || s.Member == first {
+			continue
+		}
+		if i, ok := at[s.Member]; ok {
+			if s.Time.Before(js[i].at) {
+				js[i].at = s.Time
+			}
+			continue
+		}
+		at[s.Member] = len(js)
+		keys[s.Member] = s.Sign
+		js = append(js, joined{s.Member, s.Time})
+	}
+	slices.SortFunc(js, func(a, b joined) int {
+		if c := a.at.Compare(b.at); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.id[:], b.id[:])
+	})
+	order := []project.MemberID{first}
+	for _, j := range js {
+		order = append(order, j.id)
+	}
+	return keys, order
+}
+
+// forgetProject drops what is computed of project id.
+func (d *daemon) forgetProject(id string) {
+	d.projStateMu.Lock()
+	defer d.projStateMu.Unlock()
+	delete(d.projStates, id)
+	delete(d.projRead, id)
+	delete(d.projHolds, id)
+}
+
+// changeStatements changes the stored statements of a project and what is
+// computed of them.
+func (d *daemon) changeStatements(id string, side project.Side, add []project.Record, unposted bool, drop []project.StatementID) error {
+	if len(add)+len(drop) == 0 {
+		return nil
+	}
+	err := d.store.ChangeProjectStatements(id, side, add, unposted, drop)
+	d.forgetStatements(id)
+	return err
+}
+
+// forgetStatements has the statements of project id read again.
+func (d *daemon) forgetStatements(id string) {
+	d.projStateMu.Lock()
+	defer d.projStateMu.Unlock()
+	delete(d.projStates, id)
+}
+
+var errOfferUnverified = errors.New("daemon: the relay served an offer that does not verify for the project")
+
+var errTooManyStatements = errors.New("daemon: a side of a project has too many machines")
+
+// mergeStatements stores what project.Valid keeps of in, statements of side
+// from outside, and returns the new ones. A check like the relay's own could
+// be led to drop a remove by withholding an add.
+func (d *daemon) mergeStatements(p store.Project, side project.Side, in []project.Record) ([]project.Record, error) {
+	st, err := d.projectState(p)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[project.StatementID]bool, len(st.stored))
+	for _, s := range st.stored {
+		have[s.ID] = true
+	}
+	all := slices.Clone(st.recs[side])
+	for _, r := range in {
+		if id := project.StatementIDOf(r); !have[id] {
+			all = append(all, r)
+		}
+	}
+	if len(all) == len(st.recs[side]) {
+		return nil, nil
+	}
+	valid := project.Valid(p.Roots[side], p.PID(), side, all)
+	if len(valid) == 0 {
+		if project.Members(p.Roots[side], p.PID(), side, all).TooMany {
+			return nil, errTooManyStatements
+		}
+		return nil, nil
+	}
+	keep := make(map[project.StatementID]bool, len(valid))
+	var add []project.Record
+	for _, r := range valid {
+		id := project.StatementIDOf(r)
+		keep[id] = true
+		if !have[id] {
+			add = append(add, r)
+		}
+	}
+	var drop []project.StatementID // only of a signer that floods
+	for _, s := range st.stored {
+		if s.Side == side && !keep[s.ID] {
+			drop = append(drop, s.ID)
+		}
+	}
+	return add, d.changeStatements(p.ID, side, add, false, drop)
+}
+
+// takeStatements merges in into p's statements, stores what this machine has
+// to sign for them, and reports whether p goes on. Removes are signed only
+// when in is all the relay has (fetched), since one keeps nothing this
+// machine has not seen. served are the own side's members in that answer. The
+// caller holds projMu.
+func (d *daemon) takeStatements(p store.Project, in [2][]project.Record, served []api.ProjectMember, fetched bool) (bool, error) {
+	before, err := d.projectState(p)
+	if err != nil {
+		return false, err
+	}
+	for side := range in {
+		added, err := d.mergeStatements(p, project.Side(side), in[side])
+		if errors.Is(err, errTooManyStatements) {
+			d.warnProjectEnd(p, warnProjectFlood, endTooMany)
+			d.endProject(p, endTooMany, "too many machines")
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if err := d.alarmBlocks(p, project.Side(side), added); err != nil {
+			return false, err
+		}
+	}
+	st, err := d.projectState(p)
+	if err != nil {
+		return false, err
+	}
+	if st.sets[p.Side].Live[p.Self()] == nil {
+		if p.State == store.ProjectJoining {
+			return false, nil // the relay counts it in, but no add that counts does
+		}
+		d.warnProjectEnd(p, warnProjectRemoved, endRemoved)
+		d.endProject(p, endRemoved, "a statement removed this machine")
+		return false, nil
+	}
+	for id := range st.sets[p.Side.Other()].Flooding {
+		if !st.sets[p.Side].Blocks[id] {
+			d.warn(warnProjectFlood, p.ID+"/"+id.String(), fmt.Sprintf(
+				"project %q: machine %d of the other person signed more changes than falar ever signs; your machines no longer take anything from it", p.Label, st.number(p.Side.Other(), id)))
+			if err := d.signBlock(p, id); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := d.noteLive(p, st); err != nil {
+		return false, err
+	}
+	// Before the removals: the devices say whose member a revocation ends.
+	if err := d.noteOwnDevices(p, st, served); err != nil {
+		return false, err
+	}
+	if fetched {
+		if err := d.removeMachines(p, st); err != nil {
+			return false, err
+		}
+	}
+	if st, err = d.projectState(p); err != nil {
+		return false, err
+	}
+	if err := d.dropGoneMembers(p, st); err != nil {
+		return false, err
+	}
+	if len(st.accepted(p.Side)) == 0 {
+		reason := endNoMachine
+		if len(st.sets[p.Side.Other()].Live) > 0 {
+			reason = endMisbehaved
+		}
+		d.warnProjectEnd(p, warnProjectEnded, reason)
+		d.endProject(p, reason, "no machine of the other side is left")
+		return false, nil
+	}
+	for _, id := range st.accepted(p.Side) {
+		if !before.accepts(p.Side, id) {
+			// The event of its list was dropped if it came before its add.
+			d.projLists.add(p.ID + "/" + id.String())
+		}
+	}
+	return true, nil
+}
+
+// removeMachines signs what the own side needs: removes of the machines the
+// account revoked and of those that flood, and those that cover what others
+// removed.
+func (d *daemon) removeMachines(p store.Project, st *projectStatements) error {
+	targets, err := d.goneMachines(p, st)
+	if err != nil {
+		return err
+	}
+	for id := range st.sets[p.Side].Flooding {
+		if id != p.Self() && !st.sets[p.Side].Removed[id] {
+			name, _ := d.memberName(p, st, id)
+			d.warn(warnProjectFlood, p.ID+"/"+id.String(), fmt.Sprintf(
+				"project %q: %s of your account signed more changes than falar ever signs and was removed from the project; revoke it with falar devices revoke if it is not in your hands",
+				p.Label, name))
+			targets = append(targets, id)
+		}
+	}
+	return d.signRemovals(p, targets...)
+}
+
+// proofWait is how long an own member may be without a valid proof of its
+// device before a revocation counts against it.
+const proofWait = 10 * time.Minute
+
+// noteLive stores when this machine first knew each own member as live. A time
+// ahead of the clock, which was set back since, counts as now.
+func (d *daemon) noteLive(p store.Project, st *projectStatements) error {
+	rows, err := d.store.ProjectMembers(p.ID)
+	if err != nil {
+		return err
+	}
+	now := d.nowSecond()
+	for id := range st.sets[p.Side].Live {
+		row := rows[id]
+		if !row.LiveSince.IsZero() && !row.LiveSince.After(now) {
+			continue
+		}
+		row.Member, row.Side, row.LiveSince = id, p.Side, now
+		if err := d.store.PutProjectMember(p.ID, row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// goneMachines are the live members of the own side that the account's
+// revocations end: those whose proven device is revoked, and, once a device
+// was ever revoked, those without a proof for proofWait, since the relay could
+// hide that way whose member the revoked one is (waitStarts). Only this
+// machine's clock counts: any other time is the relay's or the other person's
+// to choose.
+func (d *daemon) goneMachines(p store.Project, st *projectStatements) ([]project.MemberID, error) {
+	rows, err := d.store.ProjectMembers(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	cs := d.chain.State()
+	live := st.sets[p.Side].Live
+	var unproven, out []project.MemberID // of the first also who is out by now
+	for _, id := range st.order[p.Side] {
+		switch row := rows[id]; {
+		case id == p.Self():
+		case !row.Proven:
+			unproven = append(unproven, id)
+		case live[id] != nil:
+			if _, active := cs.Device(row.Device); !active {
+				out = append(out, id)
+			}
+		}
+	}
+	if len(unproven) == 0 {
+		return out, nil
+	}
+	links, err := d.store.Links()
+	if err != nil || !everRevoked(links) {
+		return out, err
+	}
+	now := d.now()
+	starts := waitStarts(st.recs[p.Side], unproven, func(id project.MemberID) (since time.Time, vouches bool) {
+		row := rows[id]
+		if id != p.Self() && !row.Proven {
+			if row.LiveSince.IsZero() {
+				return now, false // it was out before this machine heard of it
+			}
+			return row.LiveSince, false
+		}
+		_, active := cs.Device(row.Device)
+		return time.Time{}, active || id == p.Self()
+	})
+	for _, id := range unproven {
+		if live[id] == nil {
+			continue
+		}
+		if wait := starts[id].Add(proofWait).Sub(now); wait > 0 {
+			d.syncWhenDue(p.ID, wait)
+			continue
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// waitStarts tells since when each of unproven waits for its proof. A member
+// that nobody who vouches for it added has waited as long as the one that did,
+// which is for ever when that one's device is revoked: a remove keeps what its
+// target added, so a revoked machine could start the wait again and again with
+// new members. about gives for a member without a proof since when it is known,
+// else whether its device is still active.
+func waitStarts(recs []project.Record, unproven []project.MemberID, about func(project.MemberID) (since time.Time, vouches bool)) map[project.MemberID]time.Time {
+	waits := map[project.MemberID]bool{}
+	for _, id := range unproven {
+		waits[id] = true
+	}
+	adders := map[project.MemberID][]project.MemberID{}
+	for _, r := range recs {
+		if s, err := project.PeekStatement(r); err == nil && s.Kind == project.KindAdd && s.By != s.Member {
+			adders[s.Member] = append(adders[s.Member], s.By)
+		}
+	}
+	type answer struct {
+		since   time.Time
+		vouches bool
+	}
+	known := map[project.MemberID]answer{}
+	ask := func(id project.MemberID) (time.Time, bool) {
+		a, ok := known[id]
+		if !ok {
+			a.since, a.vouches = about(id)
+			known[id] = a
+		}
+		return a.since, a.vouches
+	}
+	// Starts only move ahead, from the members somebody vouches for on, so a
+	// circle of adds gains nothing. The loop ends, since each start is one of the
+	// times about gave, and it is asked once for each member.
+	starts := map[project.MemberID]time.Time{}
+	for moved := true; moved; {
+		moved = false
+		for _, id := range unproven {
+			own, _ := ask(id)
+			start := own
+			if by := adders[id]; len(by) > 0 {
+				start = time.Time{}
+				for _, a := range by {
+					since, vouches := ask(a)
+					switch {
+					case vouches:
+						since = own
+					case waits[a]:
+						since = starts[a]
+					}
+					if since.After(start) {
+						start = since
+					}
+				}
+				if start.After(own) {
+					start = own
+				}
+			}
+			if start.After(starts[id]) {
+				starts[id], moved = start, true
+			}
+		}
+	}
+	return starts
+}
+
+// everRevoked reports whether links revoke any device.
+func everRevoked(links []chain.Link) bool {
+	return slices.ContainsFunc(links, func(l chain.Link) bool {
+		b, err := l.Body()
+		return err == nil && b.Type == chain.TypeRevoke
+	})
+}
+
+// syncWhenDue asks for a sync of project id after wait, once at a time.
+func (d *daemon) syncWhenDue(id string, wait time.Duration) {
+	d.projStateMu.Lock()
+	defer d.projStateMu.Unlock()
+	if d.projDue[id] {
+		return
+	}
+	d.projDue[id] = true
+	d.cfg.afterFunc(wait, func() {
+		d.projStateMu.Lock()
+		delete(d.projDue, id)
+		d.projStateMu.Unlock()
+		d.projSyncs.add(id)
+	})
+}
+
+// chainKeys are the signing keys of every device links ever added.
+func chainKeys(links []chain.Link) []ed25519.PublicKey {
+	var out []ed25519.PublicKey
+	for _, l := range links {
+		if b, err := l.Body(); err == nil && b.Device != nil {
+			out = append(out, b.Device.Sign)
+		}
+	}
+	return out
+}
+
+// deviceProof is what a member's join with the signature of its device says.
+type deviceProof int
+
+const (
+	proofNone     deviceProof = iota // there is none for this member
+	proofUnknown                     // no device of the chain signed it
+	proofVerified                    // the device returned did
+)
+
+// proveDevice checks the proof the relay serves for the own member m against
+// the devices ever on the verified chain, whose keys are given.
+func proveDevice(p store.Project, m api.ProjectMember, keys []ed25519.PublicKey) (devicekey.ID, deviceProof) {
+	if m.Join == nil || len(m.DeviceSig) == 0 {
+		return devicekey.ID{}, proofNone
+	}
+	j, err := project.VerifyJoin(*m.Join)
+	if err != nil || j.Project.String() != p.ID || j.Side != p.Side || project.MemberIDOf(j.Sign) != m.ID {
+		return devicekey.ID{}, proofNone
+	}
+	for _, k := range keys {
+		if _, err := project.VerifyJoinDevice(*m.Join, k, m.DeviceSig); err == nil {
+			return devicekey.IDFromSignKey(k), proofVerified
+		}
+	}
+	return devicekey.ID{}, proofUnknown
+}
+
+// signRemovals stores the removes that ending targets takes, or without
+// targets those that cover what others removed: also of a machine that is out
+// already, since only this one's own remove keeps nothing it has not seen.
+func (d *daemon) signRemovals(p store.Project, targets ...project.MemberID) error {
+	st, err := d.projectState(p)
+	if err != nil {
+		return err
+	}
+	rems := project.Removals(p.Roots[p.Side], p.PID(), p.Side, st.recs[p.Side], p.Self(), targets...)
+	if len(rems) == 0 {
+		return nil
+	}
+	signer, err := d.projectSigner(p.ID)
+	if err != nil {
+		return err
+	}
+	recs := make([]project.Record, len(rems))
+	for i, r := range rems {
+		if recs[i], err = project.SignStatement(signer, project.Statement{Project: p.PID(), Side: p.Side, Kind: project.KindRemove,
+			Member: r.Member, Keep: r.Keep, Time: d.nowSecond()}); err != nil {
+			return err
+		}
+	}
+	return d.changeStatements(p.ID, p.Side, recs, true, nil)
+}
+
+// signBlock signs and stores this machine's block of the member id of the
+// other side.
+func (d *daemon) signBlock(p store.Project, id project.MemberID) error {
+	signer, err := d.projectSigner(p.ID)
+	if err != nil {
+		return err
+	}
+	rec, err := project.SignStatement(signer, project.Statement{Project: p.PID(), Side: p.Side, Kind: project.KindBlock, Member: id, Time: d.nowSecond()})
+	if err != nil {
+		return err
+	}
+	return d.changeStatements(p.ID, p.Side, []project.Record{rec}, true, nil)
+}
+
+// blockMember stops accepting the member id of the other side after proof
+// that it broke the rules, which detail states, and tells the relay. The
+// project goes on with the other machines, or ends without any. The caller
+// holds projMu.
+func (d *daemon) blockMember(p store.Project, id project.MemberID, kind, detail string) {
+	st, err := d.projectState(p)
+	if err == nil && !st.accepts(p.Side, id) {
+		return
+	}
+	if err == nil {
+		d.warn(kind, p.ID+"/"+id.String(), fmt.Sprintf(
+			"project %q: %s; your machines no longer take anything from machine %d of the other person, who has to remove it and add it again",
+			p.Label, detail, st.number(p.Side.Other(), id)))
+		if err = d.signBlock(p, id); err == nil {
+			_, err = d.takeStatements(p, [2][]project.Record{}, nil, false)
+		}
+	}
+	if err != nil {
+		d.log.Error("cannot block a machine", "project", p.ID, "err", err)
+		return
+	}
+	d.projSyncs.add(p.ID) // it tells the relay
+}
+
+// alarmBlocks tells the user of blocks in added, statements of side that
+// others signed.
+func (d *daemon) alarmBlocks(p store.Project, side project.Side, added []project.Record) error {
+	for _, r := range added {
+		s, err := project.PeekStatement(r)
+		if err != nil || s.Kind != project.KindBlock {
+			continue
+		}
+		st, err := d.projectState(p)
+		if err != nil {
+			return err
+		}
+		if st.number(side.Other(), s.Member) == 0 {
+			continue // no machine this side knows
+		}
+		text := fmt.Sprintf("project %q: another machine of your account found that machine %d of the other person broke the project's rules, so your machines no longer take anything from it; "+
+			"the other person has to remove it and add it again", p.Label, st.number(side.Other(), s.Member))
+		if side != p.Side {
+			name, ref := d.memberName(p, st, s.Member)
+			remove := "falar project remove"
+			if ref != "" {
+				remove += " " + ref + " --project " + p.ID // a label can hold what a shell expands
+			}
+			text = fmt.Sprintf("project %q: the other person's falar found that %s broke the project's rules and no longer takes anything from it: it probably runs on a restored copy of its data, or its key is in someone else's hands. "+
+				"Remove it with %s, and add it again if it is in your hands", p.Label, name, remove)
+		}
+		d.warn(warnProjectBlocked, p.ID+"/"+s.Member.String(), text)
+	}
+	return nil
+}
+
+// memberName names a machine of the own side for its owner. For one without a
+// proof the device is only the relay's word, so its member ID stands for it,
+// which is also ref, all that a command takes for it.
+func (d *daemon) memberName(p store.Project, st *projectStatements, id project.MemberID) (name, ref string) {
+	if id == p.Self() {
+		return "this machine", ""
+	}
+	if rows, err := d.store.ProjectMembers(p.ID); err == nil {
+		if !rows[id].Proven {
+			return "machine " + id.String() + " of yours", id.String()
+		}
+		if n := d.machineName(rows[id].Device); n != "" {
+			return "machine " + n, ""
+		}
+	}
+	return fmt.Sprintf("machine %d of yours", st.number(p.Side, id)), ""
+}
+
+// dropGoneMembers fails what waits for members of the other side that are
+// no longer accepted.
+func (d *daemon) dropGoneMembers(p store.Project, st *projectStatements) error {
+	waiting, err := d.store.WaitingProjectSent()
+	if err != nil {
+		return err
+	}
+	for _, id := range st.order[p.Side.Other()] {
+		if !st.accepts(p.Side, id) {
+			if err := d.store.DropProjectOutTo(p.ID, id, textMachineGone); err != nil {
+				return err
+			}
+		}
+	}
+	for _, m := range waiting {
+		if m.Project == p.ID {
+			d.sweepSealed(m)
+		}
+	}
+	return nil
+}
+
+// takeProjectMembers takes the members, statements, announcements and joins
+// of ps, the state of the active project p read on connection conn, which holds
+// every statement known here if complete says so.
+func (d *daemon) takeProjectMembers(p store.Project, ps api.ProjectState, conn relayConn, complete bool) (posts bool, err error) {
+	var in [2][]project.Record
+	var joins []api.ProjectOpenJoin
+	for _, s := range ps.Sides {
+		if !s.Side.Valid() {
+			continue
+		}
+		in[s.Side] = append(in[s.Side], s.Statements...)
+		if s.Side == p.Side {
+			joins = s.Joins
+		}
+	}
+	if p.State == store.ProjectJoining {
+		// Until when the offer lasts was the word of the relay's list so far.
+		if ps.Offer == nil {
+			return false, errOfferUnverified
+		}
+		o, err := project.VerifyOffer(*ps.Offer, p.Roots[project.SideInviter])
+		if err != nil || o.Project.String() != p.ID {
+			return false, errOfferUnverified
+		}
+		p.ExpiresAt = o.ExpiresAt
+	}
+	goes, err := d.takeStatements(p, in, membersOf(ps, p.Side), complete)
+	if err != nil || !goes {
+		return false, err
+	}
+	st, err := d.projectState(p)
+	if err != nil {
+		return false, err
+	}
+	if err := d.noteTaken(p.ID, st, in); err != nil {
+		return false, err
+	}
+	if p.State == store.ProjectJoining {
+		p.State, p.Pending = store.ProjectActive, nil
+	}
+	if ps.Paused != api.PausedOwn && ps.Paused != api.PausedOther {
+		ps.Paused = ""
+	}
+	resumed := p.Paused != "" && ps.Paused == ""
+	if resumed {
+		p.FreshKey = true // a key announced before the pause may be too old
+	}
+	p.Paused = ps.Paused
+	if err := d.store.UpdateProject(p, devicekey.KeyID{}); err != nil {
+		return false, err
+	}
+	if err := d.takeProjectAnnouncements(p, st, ps); err != nil {
+		return false, err
+	}
+	d.projStateMu.Lock()
+	first := d.projRead[p.ID] != conn
+	d.projRead[p.ID] = conn
+	d.projStateMu.Unlock()
+	if first || resumed {
+		d.fetchSessionLists(p, st) // the events of new ones may have been missed
+	}
+	wakeUp(d.projWake)
+	wakeUp(d.projListWake)
+
+	if d.blocked() != nil {
+		d.syncAfterStop()
+		return false, nil
+	}
+	if err := d.addMachines(p, st, joins); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// noteTaken records which unposted statements of st the relay holds, which
+// served in.
+func (d *daemon) noteTaken(id string, st *projectStatements, in [2][]project.Record) error {
+	taken := map[project.StatementID]bool{}
+	for _, r := range slices.Concat(in[0], in[1]) {
+		taken[project.StatementIDOf(r)] = true
+	}
+	for _, s := range st.stored {
+		if !s.Unposted || !taken[s.ID] {
+			continue
+		}
+		if err := d.store.StatementPosted(id, s.ID); err != nil {
+			return err
+		}
+		d.forgetStatements(id)
+	}
+	return nil
+}
+
+// noteOwnDevices keeps which device each member of the own side is, as served
+// by the relay. Until its device has signed for it, that is the relay's word
+// and only shown. A member no statement ever added is one the relay made up.
+func (d *daemon) noteOwnDevices(p store.Project, st *projectStatements, members []api.ProjectMember) error {
+	if members == nil {
+		return nil // nothing was read
+	}
+	rows, err := d.store.ProjectMembers(p.ID)
+	if err != nil {
+		return err
+	}
+	served := map[project.MemberID]api.ProjectMember{}
+	for _, m := range members {
+		if st.signers[p.Side][m.ID] == nil {
+			continue
+		}
+		served[m.ID] = m
+		if _, ok := rows[m.ID]; !ok {
+			rows[m.ID] = store.ProjectMember{Member: m.ID, Side: p.Side}
+		}
+	}
+	var keys []ed25519.PublicKey
+	for id, row := range rows {
+		if row.Side != p.Side {
+			continue
+		}
+		m, next := served[id], row
+		next.Online = m.Online
+		if !row.Proven && m.ID == id {
+			if keys == nil {
+				links, err := d.store.Links()
+				if err != nil {
+					return err
+				}
+				keys = chainKeys(links)
+			}
+			next.Device = m.Device
+			switch dev, proof := proveDevice(p, m, keys); proof {
+			case proofVerified:
+				next.Device, next.Proven = dev, true
+			case proofUnknown:
+				d.requestChainSync() // it may have been added a moment ago
+			case proofNone:
+			}
+		}
+		if next.Device != row.Device || next.Proven != row.Proven || next.Online != row.Online {
+			if err := d.store.PutProjectMember(p.ID, next); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// postProof posts the proof that this device is the member that set up its side
+// of project id, when read lacks it, and reports whether the relay has it. A
+// machine that was added has given it with its join.
+func (d *daemon) postProof(ctx context.Context, id string, read projectRead) (bool, error) {
+	p, ok, err := d.store.Project(id)
+	if err != nil || !ok || p.State != store.ProjectActive {
+		return false, err
+	}
+	if p.Self() != project.MemberIDOf(p.Roots[p.Side]) {
+		return true, nil
+	}
+	for _, m := range membersOf(read.state, p.Side) {
+		if m.ID != p.Self() {
+			continue
+		}
+		if _, proof := proveDevice(p, m, []ed25519.PublicKey{d.signer.PublicKey()}); proof == proofVerified {
+			return true, nil
+		}
+	}
+	d.projStateMu.Lock()
+	tried := d.projProved[p.ID] == read.conn
+	d.projStateMu.Unlock()
+	if tried {
+		return false, nil // the relay refused it on this connection
+	}
+	sl, ok := d.currentProjectKeys().Get(p.ID)
+	if !ok {
+		return false, errProjectKeysMissing
+	}
+	enc, err := sl.Current()
+	if err != nil {
+		return false, err
+	}
+	join, err := d.signProjectJoin(devicekey.NewSigner(sl.Seed), enc.Public(), project.Join{Project: p.PID(), Side: p.Side, Files: p.FilesIn, Time: d.nowSecond()})
+	if err != nil {
+		return false, err
+	}
+	err = limitedStep(ctx, func(ctx context.Context) error { return d.relay.JoinProject(ctx, p.ID, join) })
+	d.heedRelay(p.ID+" "+api.ProjectStepJoin, err)
+	if err == nil {
+		return true, nil
+	}
+	if !settledRefusal(err) {
+		return false, err
+	}
+	d.log.Warn("the relay refused the proof of this machine", "project", p.ID, "err", cutForLog(err.Error()))
+	d.projStateMu.Lock()
+	d.projProved[p.ID] = read.conn
+	d.projStateMu.Unlock()
+	return false, nil
+}
+
+// takeProjectAnnouncements keeps the newest key each accepted member of the
+// other side announced. A key the relay shows without an announcement that
+// verifies counts for nothing.
+func (d *daemon) takeProjectAnnouncements(p store.Project, st *projectStatements, ps api.ProjectState) error {
+	rows, err := d.store.ProjectMembers(p.ID)
+	if err != nil {
+		return err
+	}
+	other := p.Side.Other()
+	served := map[project.MemberID]api.ProjectMember{}
+	for _, m := range membersOf(ps, other) {
+		served[m.ID] = m
+	}
+	for _, id := range st.accepted(p.Side) {
+		row, had := rows[id]
+		row.Member, row.Side = id, other
+		m := served[id]
+		changed := !had || row.Online != m.Online
+		row.Online = m.Online
+		if m.Announce != nil {
+			a, err := project.VerifyAnnounce(*m.Announce, st.sets[other].Live[id])
+			switch {
+			case err != nil || a.Project.String() != p.ID || a.Side != other:
+				d.log.Warn("the relay served an announcement that does not verify", "project", p.ID)
+			case a.Seq <= row.Seq:
+			case !keyMatches(m.Enc, a.EncHash):
+				d.warn(warnProjectKeyMismatch, p.ID, fmt.Sprintf("project %q: the relay served a key that does not match its hash; it was ignored", p.Label))
+			default:
+				row.Enc, row.KeySince, row.Files, row.Seq, changed = m.Enc, a.KeySince, a.Files, a.Seq, true
+			}
+		}
+		if changed {
+			if err := d.store.PutProjectMember(p.ID, row); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// addMachines signs the add of each open join that an active device of the
+// verified chain made for this project and side.
+func (d *daemon) addMachines(p store.Project, st *projectStatements, joins []api.ProjectOpenJoin) error {
+	cs := d.chain.State()
+	room := project.MaxMembers - len(st.sets[p.Side].Live)
+	left := project.MaxAdded - (len(st.order[p.Side]) - 1)
+	for _, j := range joins {
+		if room <= 0 || left <= 0 {
+			return nil
+		}
+		dev, ok := cs.Device(j.Device)
+		if !ok || dev.Kind != chain.KindDevice {
+			d.requestChainSync() // it may have been added a moment ago
+			d.askAgain(d.projSyncs, p.ID, 0)
+			continue
+		}
+		join, err := project.VerifyJoinDevice(j.Join, dev.Sign, j.DeviceSig)
+		if err != nil || join.Project.String() != p.ID || join.Side != p.Side || !keyMatches(j.Enc, join.EncHash) {
+			d.log.Warn("the relay served a join that does not verify", "project", p.ID)
+			continue
+		}
+		id := project.MemberIDOf(join.Sign)
+		if st.signers[p.Side][id] != nil || st.signers[p.Side.Other()][id] != nil {
+			continue // a key joins once
+		}
+		signer, err := d.projectSigner(p.ID)
+		if err != nil {
+			return err
+		}
+		rec, err := project.SignStatement(signer, project.Statement{Project: p.PID(), Side: p.Side, Kind: project.KindAdd, Sign: join.Sign, Time: d.nowSecond()})
+		if err != nil {
+			return err
+		}
+		if err := d.store.PutProjectMember(p.ID, store.ProjectMember{Member: id, Side: p.Side, Device: j.Device, Proven: true}); err != nil {
+			return err
+		}
+		if err := d.changeStatements(p.ID, p.Side, []project.Record{rec}, true, nil); err != nil {
+			return err
+		}
+		d.log.Info("adding a machine to a project", "project", p.ID, "device", j.Device.String())
+		room, left = room-1, left-1
+	}
+	return nil
+}
+
+// errStatementsOwed is the outcome of posting statements that the relay does
+// not have after a few rounds. It is made again.
+var errStatementsOwed = errors.New("daemon: the relay does not have every statement of this machine yet")
+
+// owedStatements are the statements of project id the relay has not taken.
+func (d *daemon) owedStatements(id string) ([]store.ProjectStatement, error) {
+	stored, err := d.store.ProjectStatements(id)
+	return slices.DeleteFunc(stored, func(s store.ProjectStatement) bool { return !s.Unposted }), err
+}
+
+// postStatements posts the statements of project id the relay has not taken, in
+// the order they were signed, and nil means that it owes none any more. A
+// machine that left the project keeps its keys until then. The caller holds the
+// request lock and not projMu.
+func (d *daemon) postStatements(ctx context.Context, id string) error {
+	for range 3 {
+		p, ok, err := d.store.Project(id)
+		if err != nil || !ok {
+			return err
+		}
+		owed, err := d.owedStatements(id)
+		if err != nil {
+			return err
+		}
+		if len(owed) == 0 {
+			return d.leftProject(id)
+		}
+		refused, err := d.postOwed(ctx, p, owed)
+		if err != nil {
+			return err
+		}
+		if len(refused) == 0 {
+			continue
+		}
+		if err := d.signAgain(ctx, p, refused); err != nil {
+			return err
+		}
+	}
+	return errStatementsOwed
+}
+
+// leftProject drops the keys of project id if it ended here and nothing is left
+// to sign or post.
+func (d *daemon) leftProject(id string) error {
+	d.projMu.Lock()
+	defer d.projMu.Unlock()
+	p, ok, err := d.store.Project(id)
+	if err != nil || !ok {
+		return err
+	}
+	needed, err := d.projectKeysNeeded(p)
+	if err != nil || needed {
+		return err
+	}
+	if _, held := d.currentProjectKeys().Get(id); held {
+		d.dropProjectKeys(id)
+	}
+	return nil
+}
+
+// projectKeysNeeded reports whether p goes on here, or ended for this machine
+// alone while the relay lacks something it signed, which it may have to sign
+// again.
+func (d *daemon) projectKeysNeeded(p store.Project) (bool, error) {
+	if p.State != store.ProjectEnded || leavePending(p) {
+		return true, nil
+	}
+	if p.EndReason != endLeft && p.EndReason != endRemoved {
+		return false, nil
+	}
+	owed, err := d.owedStatements(p.ID)
+	return len(owed) > 0, err
+}
+
+// postOwed posts owed, the statements of p the relay has not taken, and returns
+// the removes and blocks it refused. The remove of this machine itself goes
+// last and only once none was refused: nothing of it is taken after that.
+func (d *daemon) postOwed(ctx context.Context, p store.Project, owed []store.ProjectStatement) (refused []store.ProjectStatement, err error) {
+	id := p.ID
+	leaves := func(s store.ProjectStatement) bool {
+		b, err := project.PeekStatement(s.Record)
+		return err == nil && b.Kind == project.KindRemove && b.Member == p.Self()
+	}
+	slices.SortStableFunc(owed, func(a, b store.ProjectStatement) int {
+		switch la, lb := leaves(a), leaves(b); {
+		case la == lb:
+			return 0
+		case la:
+			return 1
+		}
+		return -1
+	})
+	for _, s := range owed {
+		if len(refused) > 0 && leaves(s) {
+			break
+		}
+		body, err := project.PeekStatement(s.Record)
+		if err != nil {
+			return nil, err
+		}
+		kept, err := limited(ctx, func(ctx context.Context) (project.Record, error) {
+			return d.relay.PostProjectStatement(ctx, id, s.Record)
+		})
+		d.heedRelay(id+requestStatements, err)
+		code := relay.ErrorCode(err)
+		settle := func() error { return d.statementsPosted(id, s) }
+		switch {
+		case err == nil && sameRecord(&kept, s.Record):
+		case err == nil && body.Kind == project.KindAdd:
+			// Another member was first. Its add takes the place of this one,
+			// so that all machines hold the same statements.
+			settle = func() error { return d.replaceAdd(p, s, kept) }
+		case err == nil: // an earlier one of this machine's; both count
+		case !settledRefusal(err) || refusedPaused(err) || code == api.CodeUnauthorized:
+			return nil, err
+		case code == api.CodeNotFound && d.stillThere(ctx, id):
+			return nil, errStillThere
+		case body.Kind == project.KindAdd:
+			// The join is gone or the side is full, so nobody holds this add.
+			settle = func() error { return d.changeStatements(id, p.Side, nil, false, []project.StatementID{s.ID}) }
+			d.log.Warn("the relay refused the add of a machine", "project", id, "err", cutForLog(err.Error()))
+		case code == api.CodeConflict || code == api.CodeNotFound || code == api.CodeForbidden:
+			refused = append(refused, s)
+			continue // it stays unposted until signAgain settles it
+		default:
+			d.log.Warn("the relay refused a statement", "project", id, "kind", body.Kind, "err", cutForLog(err.Error()))
+		}
+		d.projMu.Lock()
+		err = settle()
+		d.projMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return refused, nil
+}
+
+// statementsPosted records that the relay needs none of ss again.
+func (d *daemon) statementsPosted(id string, ss ...store.ProjectStatement) error {
+	defer d.forgetStatements(id)
+	for _, s := range ss {
+		if err := d.store.StatementPosted(id, s.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// replaceAdd puts kept, the add of the same key that the relay holds, in the
+// place of this machine's own.
+func (d *daemon) replaceAdd(p store.Project, own store.ProjectStatement, kept project.Record) error {
+	st, err := d.projectState(p)
+	if err != nil {
+		return err
+	}
+	mine, err := project.PeekStatement(own.Record)
+	if err != nil {
+		return err
+	}
+	theirs, err := project.PeekStatement(kept)
+	valid := project.Valid(p.Roots[p.Side], p.PID(), p.Side, append(slices.Clone(st.recs[p.Side]), kept))
+	if err != nil || theirs.Kind != project.KindAdd || theirs.Member != mine.Member ||
+		!slices.ContainsFunc(valid, func(r project.Record) bool { return sameRecord(&r, kept) }) {
+		// The adder may be unknown here yet; the next state read shows it.
+		d.projSyncs.add(p.ID)
+		return nil
+	}
+	return d.changeStatements(p.ID, p.Side, []project.Record{kept}, false, []project.StatementID{own.ID})
+}
+
+// signAgain settles the removes and blocks of p the relay refused, and nil means
+// that it did. For a remove that names an add the relay does not know, it reads
+// the statements again and signs those that now keep something else; the
+// refused one stays: both count, and their lists intersect. Nothing is left to
+// do once the project ended, and nothing can be done once this machine is out.
+func (d *daemon) signAgain(ctx context.Context, p store.Project, refused []store.ProjectStatement) error {
+	before, err := d.projectState(p)
+	if err != nil {
+		return err
+	}
+	ps, err := d.stateForStep(ctx, p.ID)
+	gone := relay.ErrorCode(err) == api.CodeNotFound
+	if gone && d.stillThere(ctx, p.ID) {
+		return errStillThere
+	}
+	if err != nil && !gone {
+		return err
+	}
+	d.projMu.Lock()
+	defer d.projMu.Unlock()
+	if p.State != store.ProjectEnded && (gone || ps.State != api.ProjectActive || ps.Offer == nil) {
+		d.projSyncs.add(p.ID) // which ends it here
+	}
+	switch {
+	case gone || ps.State == api.ProjectEnded || ps.End != nil:
+		return d.statementsPosted(p.ID, refused...)
+	case ps.Offer == nil:
+		if err := d.warnNotRemoved(p, refused); err != nil {
+			return err
+		}
+		return d.statementsPosted(p.ID, refused...)
+	case ps.State != api.ProjectActive:
+		return errStatementsOwed
+	}
+	now, err := d.projectState(p)
+	if err != nil {
+		return err
+	}
+	if now.top != before.top {
+		return errProjectMoved
+	}
+	for _, s := range ps.Sides {
+		if s.Side.Valid() {
+			if _, err := d.mergeStatements(p, s.Side, s.Statements); err != nil {
+				return err
+			}
+		}
+	}
+	if targets := removeTargets(refused); len(targets) > 0 {
+		if err := d.signRemovals(p, targets...); err != nil {
+			return err
+		}
+	}
+	return d.statementsPosted(p.ID, refused...)
+}
+
+// removeTargets are the members the removes among ss name.
+func removeTargets(ss []store.ProjectStatement) []project.MemberID {
+	var out []project.MemberID
+	for _, s := range ss {
+		if b, err := project.PeekStatement(s.Record); err == nil && b.Kind == project.KindRemove && !slices.Contains(out, b.Member) {
+			out = append(out, b.Member)
+		}
+	}
+	return out
+}
+
+// warnNotRemoved tells the user which machines are still in p although they
+// were removed here: this one was out before the relay had its removes. One
+// that another machine removed too is out.
+func (d *daemon) warnNotRemoved(p store.Project, refused []store.ProjectStatement) error {
+	st, err := d.projectState(p)
+	if err != nil {
+		return err
+	}
+	for _, id := range removeTargets(refused) {
+		if id == p.Self() || slices.ContainsFunc(st.recs[p.Side], func(r project.Record) bool {
+			b, err := project.PeekStatement(r)
+			return err == nil && b.Kind == project.KindRemove && b.Member == id && b.By != p.Self()
+		}) {
+			continue
+		}
+		d.warn(warnProjectNotRemoved, p.ID+"/"+id.String(), fmt.Sprintf(
+			"project %q: machine %d of yours is still in it, since this machine was removed before the relay took the change that removes it; run falar project remove %s --project %s on another of your machines",
+			p.Label, st.number(p.Side, id), id, p.ID))
+	}
+	return nil
+}
+
+// noticeLimit bounds the notices of one envelope, so that they fit a control
+// envelope with its header, padding of the encoding included.
+const noticeLimit = 56 << 10
+
+// projectNotices is what the member with row has to be told: the removes and
+// blocks this machine learned since that member last had an equal view, each
+// with the adds that prove its signer. A receiver keeps only what it can
+// prove, so each part proves itself, or the parts before it prove it.
+func projectNotices(p store.Project, st *projectStatements, row store.ProjectMember) [][]project.Record {
+	type part struct {
+		rules, adds []project.Record
+		size        int
+	}
+	var parts []*part
+	told := map[string]bool{}
+	// room returns the last part, or a new one when n more records of size
+	// bytes do not fit it.
+	room := func(n, size int) *part {
+		if len(parts) > 0 {
+			last := parts[len(parts)-1]
+			if len(last.rules)+len(last.adds)+n <= project.MaxNotices && last.size+size <= noticeLimit {
+				return last
+			}
+		}
+		parts = append(parts, &part{})
+		return parts[len(parts)-1]
+	}
+	for _, s := range st.stored {
+		if s.Seq <= max(row.EqualSeq, row.ToldSeq) {
+			continue
+		}
+		b, err := project.PeekStatement(s.Record)
+		if err != nil || b.Kind == project.KindAdd {
+			continue
+		}
+		path, _ := project.PathTo(p.Roots[s.Side], p.PID(), s.Side, st.recs[s.Side], b.By)
+		path = slices.DeleteFunc(slices.Clone(path), func(a project.Record) bool { return told[string(a.Sig)] })
+		need := recordSize(s.Record)
+		for _, a := range path {
+			need += recordSize(a)
+		}
+		room(1+len(path), need)
+		for _, a := range path {
+			told[string(a.Sig)] = true
+			to := room(1, recordSize(a))
+			to.adds, to.size = append(to.adds, a), to.size+recordSize(a)
+		}
+		to := room(1, recordSize(s.Record))
+		to.rules, to.size = append(to.rules, s.Record), to.size+recordSize(s.Record)
+	}
+	out := make([][]project.Record, len(parts))
+	for i, pt := range parts {
+		out[i] = append(pt.rules, pt.adds...)
+	}
+	return out
+}
+
+func recordSize(r project.Record) int { return (len(r.Body)+len(r.Sig))*4/3 + 64 }
