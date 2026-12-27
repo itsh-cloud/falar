@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"falar.dev/falar/internal/daemon/store"
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/filecrypt"
 )
@@ -550,6 +551,41 @@ func TestWakeInStop(t *testing.T) {
 	if x.woke() {
 		t.Fatal("a Codex session was woken in a stop")
 	}
+}
+
+// TestWakeAfterReadInTurn: a message is read in the turn its wake started,
+// and the next one arrives before the check at the end of that turn reads
+// the unread rows. It has its own wake.
+func TestWakeAfterReadInTurn(t *testing.T) {
+	var arrive atomic.Pointer[func()]
+	tn, rig := wakeNet(t, false, func(c *config) {
+		c.beforeWakeRows = func(string) {
+			if f := arrive.Swap(nil); f != nil {
+				(*f)()
+			}
+		}
+	}, "alpha", "beta")
+	a, b := tn.nodes[0], tn.nodes[1]
+	x := newCodex(a, thread1)
+	x.send(HookUserPromptSubmit)
+	x.idle()
+	a.deliverIn(x.falar, "s-b", b.id, "one")
+	eventually(t, "the first wake", func() bool { return rig.runCount() == 1 })
+	x.noticeTurn()
+	if res, err := a.d.read(asking, ReadReq{Session: x.falar}); err != nil || len(res.Messages) != 1 {
+		t.Fatalf("read: %+v %v", res, err)
+	}
+	rig.clk.add(maxWakeGap)
+	next := func() {
+		in := store.Incoming{ID: randomHex(16), ToSession: x.falar, FromSession: "s-b", FromDevice: b.id,
+			SentAt: sentAt, ReceivedAt: a.d.nowSecond(), Text: "two"}
+		if ok, err := a.d.store.StoreIn(in); err != nil || !ok {
+			t.Errorf("store a message: %v %v", ok, err)
+		}
+	}
+	arrive.Store(&next)
+	x.idle()
+	eventually(t, "the second wake", func() bool { return rig.runCount() == 2 })
 }
 
 // TestWakeStopDuringCheck raises a stop between checkWake's first stop

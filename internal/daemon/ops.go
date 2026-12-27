@@ -29,11 +29,23 @@ const (
 	OpDeviceApprove = "device_approve"
 	OpDeviceRevoke  = "device_revoke"
 	OpWithdraw      = "withdraw"
+
+	OpProjectInvite = "project_invite"
+	OpProjectRedeem = "project_redeem"
+	OpProjectAccept = "project_accept"
+	OpProjectAdd    = "project_add"
+	OpProjectScope  = "project_scope"
+	OpProjectEnd    = "project_end"
 )
 
 // OpWaitsAfterCancel reports whether an operation of kind goes on waiting
 // when the user closes its dialog without an answer. Any other is declined.
-func OpWaitsAfterCancel(kind string) bool { return strings.HasPrefix(kind, "link_") }
+func OpWaitsAfterCancel(kind string) bool {
+	return strings.HasPrefix(kind, "link_") || IsProjectOp(kind)
+}
+
+// IsProjectOp reports whether kind is an operation on a project link.
+func IsProjectOp(kind string) bool { return strings.HasPrefix(kind, "project_") }
 
 // PathOps prepares an operation on daemon.sock. OpPath names one operation
 // for the other routes.
@@ -74,13 +86,18 @@ const (
 // redemption, Link, a link's label, for a change of that link, and Files
 // and Wake as this side's inbound scope. A scope left out is off for a
 // redemption and stays as it is for a scope change; the stored operation
-// has both.
+// has both. Project is a project's label, or its ID for one to add this
+// machine to, and Folder, one of the ProjectFolder choices, what an invite, a
+// redemption or an add covers of the session's directory.
 type OpParams struct {
 	Label  string `json:"label,omitempty"`
 	Link   string `json:"link,omitempty"`
 	Files  *bool  `json:"files,omitempty"`
 	Wake   *bool  `json:"wake,omitempty"`
 	Device string `json:"device,omitempty"`
+
+	Project string `json:"project,omitempty"`
+	Folder  string `json:"folder,omitempty"`
 }
 
 // OpPrepare is daemon POST /ops.
@@ -104,7 +121,8 @@ type OpPrepared struct {
 // mcp of the preparing session collected in a dialog of its harness.
 // Label, when empty, takes the proposed one. Step, Accepted, Name and
 // Email are for device approvals and withdrawals. SAS is the code Accepted
-// is about.
+// is about. Folder is the one of the view's Folders the user chose, for the
+// project kinds that show any.
 type OpConfirm struct {
 	Digest      string `json:"digest"`
 	Dialog      bool   `json:"dialog"`
@@ -118,6 +136,8 @@ type OpConfirm struct {
 	SAS         string `json:"sas,omitempty"`
 	Name        string `json:"name"`
 	Email       string `json:"email"`
+
+	Folder *ProjectFolder `json:"folder,omitempty"`
 }
 
 // OpResult answers a confirm with what the handler of its kind answers.
@@ -129,6 +149,9 @@ type OpResult struct {
 	Revoked   *Revoked       `json:"revoked,omitempty"`
 	Withdrawn *api.Withdrawn `json:"withdrawn,omitempty"`
 	Aborted   bool           `json:"aborted,omitempty"`
+
+	Project       *ProjectInfo   `json:"project,omitempty"`
+	ProjectInvite *ProjectInvite `json:"project_invite,omitempty"`
 }
 
 // OpDecline is POST /ops/{id}/decline on either socket. Stop also stops
@@ -159,6 +182,8 @@ var opNouns = map[string]string{
 	OpLinkInvite: "link invite", OpLinkRedeem: "link redemption", OpLinkAccept: "link acceptance",
 	OpLinkScope: "link scope change", OpLinkRevoke: "link revocation",
 	OpDeviceApprove: "device approval", OpDeviceRevoke: "device revocation", OpWithdraw: "withdrawal",
+	OpProjectInvite: "project invite", OpProjectRedeem: "project redemption", OpProjectAccept: "project acceptance",
+	OpProjectAdd: "project entry", OpProjectScope: "project scope change", OpProjectEnd: "end of a project link",
 }
 
 // hourlyOps are the kinds a session may prepare once an hour, with the
@@ -173,6 +198,7 @@ var (
 	errNoOp          = userErr(http.StatusNotFound, "%s", TextNoOp)
 	errOpChanged     = userErr(http.StatusConflict, "%s", TextOpChanged)
 	errOpNotShown    = userErr(http.StatusConflict, "the facts shown are not this operation's; nothing was changed")
+	errNotProjectOp  = userErr(http.StatusBadRequest, "only an operation on a project link names a project or a folder")
 	errOpLabel       = userErr(http.StatusBadRequest, `a proposed label has 1 to %d letters, digits, spaces, ".", "_" or "-"`, maxProposedLabel)
 )
 
@@ -195,7 +221,7 @@ const opSymbols = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 const opSymbolCount = 4
 
 // newOpCode draws a code for an operation of kind: a letter for what it
-// changes (link, device or withdrawal) and random symbols.
+// changes (link, device, project or withdrawal) and random symbols.
 func newOpCode(kind string) string {
 	letter := "L"
 	switch kind {
@@ -203,6 +229,10 @@ func newOpCode(kind string) string {
 		letter = "D"
 	case OpWithdraw:
 		letter = "W"
+	default:
+		if IsProjectOp(kind) {
+			letter = "P"
+		}
 	}
 	b := make([]byte, opSymbolCount)
 	_, _ = rand.Read(b) // never fails
@@ -216,7 +246,7 @@ func newOpCode(kind string) string {
 func ParseOpCode(s string) (string, error) {
 	code := strings.ToUpper(strings.TrimSpace(s))
 	letter, symbols, ok := strings.Cut(code, "-")
-	if !ok || len(letter) != 1 || !strings.Contains("LDW", letter) || len(symbols) != opSymbolCount ||
+	if !ok || len(letter) != 1 || !strings.Contains("LDPW", letter) || len(symbols) != opSymbolCount ||
 		strings.Trim(symbols, opSymbols) != "" {
 		return "", errors.New("not a code: it is a letter, a dash and 4 letters or digits, such as L-K7Q2")
 	}
@@ -337,6 +367,9 @@ func (d *daemon) newOp(ctx context.Context, s store.Session, r OpPrepare, now ti
 	if err := d.checkOpBudget(s.ID, r.Kind, now); err != nil {
 		return store.Op{}, err
 	}
+	if !IsProjectOp(r.Kind) && (r.Params.Project != "" || r.Params.Folder != "") {
+		return store.Op{}, errNotProjectOp
+	}
 	id, err := newSessionID()
 	if err != nil {
 		return store.Op{}, err
@@ -349,8 +382,15 @@ func (d *daemon) newOp(ctx context.Context, s store.Session, r OpPrepare, now ti
 			return store.Op{}, err
 		}
 		o.Pairing, o.Joiner = p.ID, p.JoinerDevice.String()
-	} else if params, err = d.checkOp(s, r.Kind, r.Params, now); err != nil {
-		return store.Op{}, err
+	} else {
+		if IsProjectOp(r.Kind) {
+			params, err = d.checkProjectOp(ctx, s, r.Kind, r.Params, now)
+		} else {
+			params, err = d.checkOp(s, r.Kind, r.Params, now)
+		}
+		if err != nil {
+			return store.Op{}, err
+		}
 	}
 	if o.Params, err = json.Marshal(params); err != nil {
 		return store.Op{}, err
@@ -399,7 +439,7 @@ func (d *daemon) checkOpBudget(session, kind string, now time.Time) error {
 }
 
 // checkOp checks the operation kind with p for session s and returns the
-// parameters its kind uses.
+// parameters its kind uses. checkProjectOp does so for the project kinds.
 func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time) (OpParams, error) {
 	switch kind {
 	case OpLinkInvite, OpLinkRedeem, OpLinkAccept, OpLinkScope:
@@ -449,7 +489,7 @@ func (d *daemon) checkOp(s store.Session, kind string, p OpParams, now time.Time
 	case OpWithdraw:
 		return OpParams{}, nil // its facts are read next, which needs a login
 	}
-	return OpParams{}, userErr(http.StatusBadRequest, "unknown kind of operation %q", kind)
+	return OpParams{}, errOpKind(kind)
 }
 
 func valueOr(p *bool, or bool) bool {
@@ -504,6 +544,9 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 	if err != nil {
 		return OpResult{}, err
 	}
+	if r.Folder != nil && !IsProjectOp(o.Kind) {
+		return OpResult{}, errNotProjectOp
+	}
 	if r.Dialog {
 		if o.Kind == OpWithdraw { // the user gives it in a terminal only
 			return OpResult{}, userErr(http.StatusForbidden, "%s", TextRefused)
@@ -533,8 +576,11 @@ func (d *daemon) confirmOp(ctx context.Context, peer Cred, id string, r OpConfir
 	case o.Kind == OpDeviceApprove:
 		return d.startApproval(ctx, o, r.Dialog)
 	}
-	if o.Kind == OpLinkScope && (r.Files != *f.params.Files || r.Wake != *f.params.Wake) {
+	if (o.Kind == OpLinkScope || o.Kind == OpProjectScope) && (r.Files != *f.params.Files || r.Wake != *f.params.Wake) {
 		return OpResult{}, errOpNotShown // the user was shown the proposal
+	}
+	if err := checkProjectConfirm(o.Kind, f, r); err != nil {
+		return OpResult{}, err
 	}
 	if o.Kind == OpWithdraw {
 		// Checked before the operation is used up, since a session can
@@ -584,6 +630,9 @@ func (d *daemon) opWaits(ctx context.Context, peer Cred, id string, r OpWaitingR
 
 // runOp runs a taken operation of kind with what the user entered.
 func (d *daemon) runOp(ctx context.Context, kind string, f opFacts, r OpConfirm) (OpResult, error) {
+	if IsProjectOp(kind) {
+		return d.runProjectOp(ctx, kind, f, r)
+	}
 	label := cmp.Or(r.Label, f.params.Label)
 	switch kind {
 	case OpLinkInvite:

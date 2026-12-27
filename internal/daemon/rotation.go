@@ -105,6 +105,7 @@ func (d *daemon) pruneLoop(ctx context.Context) {
 	prune := func() {
 		d.pruneKeys()
 		d.pruneLinkKeys()
+		d.pruneProjectKeys()
 	}
 	prune()
 	tickEvery(ctx, rotationCheckEvery(d.cfg.rotateEvery), prune)
@@ -124,6 +125,7 @@ func (d *daemon) rotationTick(ctx context.Context) {
 	d.rotateMu.Lock()
 	defer d.rotateMu.Unlock()
 	d.rotateLinks(ctx)
+	d.rotateProjects(ctx)
 	e, ok := d.chain.State().Device(d.self)
 	if !ok {
 		return

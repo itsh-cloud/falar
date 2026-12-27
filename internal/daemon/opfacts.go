@@ -26,7 +26,8 @@ type OpFact struct {
 // values of Chosen were chosen by an agent or a peer, so whoever shows
 // them quotes and attributes them. No value is escaped yet. The holder is
 // the session that holds the link, for the kinds that name one. Digest
-// goes back in the confirm request.
+// goes back in the confirm request. Folders are the ones the user can choose
+// from, for the project kinds that ask for one.
 type OpView struct {
 	ID          string    `json:"id"`
 	Code        string    `json:"code"`
@@ -43,6 +44,8 @@ type OpView struct {
 	Proposed    OpParams  `json:"proposed"`
 	Step        int       `json:"step"`
 	Digest      string    `json:"digest"`
+
+	Folders []ProjectFolder `json:"folders,omitempty"`
 }
 
 // Facts whose value a form depends on.
@@ -54,6 +57,14 @@ const (
 	FactWaiting    = "Devices waiting"                                 // a count
 	FactEnrolled   = "Stays active, added through its enrollment keys" // one per device
 	FactThisDevice = "This device"                                     // yes or no
+
+	FactProject       = "Project" // its label
+	FactProjectID     = "Project ID"
+	FactProjectFolder = "Folder"
+	FactOwnMachines   = "Machines of yours in it" // a count
+	// FactJoining is there while this machine only waits to join the project,
+	// so that an end is no more than the end of the wait.
+	FactJoining = "This machine"
 )
 
 // Fact is the value v gives for label, or "".
@@ -79,18 +90,32 @@ func (v OpView) ScopeLines() (files, wake string, ok bool) {
 		}
 		return onOff(now) + ", will be " + onOff(next)
 	}
-	return "Files from the other side: " + change(filesNow == "yes", *v.Proposed.Files),
-		"Messages wake the session: " + change(wakeNow == "on", *v.Proposed.Wake), true
+	from, woken := "Files from the other side: ", "Messages wake the session: "
+	if IsProjectOp(v.Kind) {
+		from, woken = "Files from the other person: ", "Messages wake sessions here: "
+	}
+	return from + change(filesNow == "yes", *v.Proposed.Files),
+		woken + change(wakeNow == "on", *v.Proposed.Wake), true
 }
 
 var opTitles = map[string]string{
 	OpLinkInvite: "Create a link invite", OpLinkRedeem: "Redeem a link invite", OpLinkAccept: "Accept a link",
 	OpLinkScope: "Change a link's scope", OpLinkRevoke: "End a link",
 	OpDeviceApprove: "Approve a new device", OpDeviceRevoke: "Revoke a device", OpWithdraw: "Withdraw from contract",
+	OpProjectInvite: "Create a project invite", OpProjectRedeem: "Redeem a project invite", OpProjectAccept: "Accept a project link",
+	OpProjectAdd: "Add this machine to a project", OpProjectScope: "Change what a project may do on this machine", OpProjectEnd: "End a project link",
 }
 
 // OpTitle names what an operation of kind does, in fixed words.
 func OpTitle(kind string) string { return opTitles[kind] }
+
+// Title names what the operation v shows does, in fixed words.
+func (v OpView) Title() string {
+	if v.Kind == OpProjectEnd && v.Fact(FactJoining) != "" {
+		return "Stop waiting to join a project"
+	}
+	return OpTitle(v.Kind)
+}
 
 // opFacts is what an operation rests on, read from the daemon's state now,
 // or for a pairing and the account from the relay. Link is the zero link
@@ -106,6 +131,10 @@ type opFacts struct {
 	device   DeviceInfo
 	enrolled []string
 	account  api.Account
+	// project is the one a project operation names, and folders what one
+	// that sets a project up in the session's directory can cover.
+	project ProjectInfo
+	folders []ProjectFolder
 }
 
 // unreadFacts is a failure to ask the relay for a fact. It says nothing
@@ -115,8 +144,8 @@ type unreadFacts struct{ error }
 func (e unreadFacts) Unwrap() error { return e.error }
 
 // readOpFacts reads the facts of o. A user error other than unreadFacts
-// means o cannot run as it was prepared: its session ended or no longer
-// holds its link, or its pairing or device is gone.
+// means o cannot run as it was prepared: its session ended, no longer holds
+// its link or takes part in its project, or its pairing or device is gone.
 func (d *daemon) readOpFacts(ctx context.Context, o store.Op) (opFacts, error) {
 	p, err := opParams(o)
 	if err != nil {
@@ -137,6 +166,10 @@ func (d *daemon) readOpFacts(ctx context.Context, o store.Op) (opFacts, error) {
 	case OpWithdraw:
 		if f.account, err = d.accountInfo(ctx); err != nil {
 			err = unreadFacts{err}
+		}
+	default:
+		if IsProjectOp(o.Kind) {
+			err = d.projectFacts(ctx, o, &f)
 		}
 	}
 	return f, err
@@ -166,9 +199,13 @@ func (f opFacts) digest(kind string) string {
 		ThisDevice bool         `json:"this_device"`
 		Enrolled   []string     `json:"enrolled"`
 		Account    api.Account  `json:"account"`
+
+		// Left out for every other kind, whose digests stay as they were.
+		Project *projectDigest `json:"project,omitempty"`
 	}{kind, f.session.ID, f.session.Name, f.session.Dir, f.link.ID, f.link.Label, f.link.State,
 		f.link.SessionName, f.link.Workdir, f.link.FilesIn, f.link.Wake,
-		f.pairing.ID, f.pairing.JoinerDevice, f.device.ID, f.device.Name, f.device.Self, f.enrolled, f.account}) // nothing that can fail to encode
+		f.pairing.ID, f.pairing.JoinerDevice, f.device.ID, f.device.Name, f.device.Self, f.enrolled, f.account,
+		f.projectDigest(kind)}) // nothing that can fail to encode
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -285,7 +322,11 @@ func (d *daemon) viewOp(ctx context.Context, o store.Op) (OpView, error) {
 		fact("Contract", "falar account "+f.account.ID+" at "+RelayHost(d.cfg.creds.Relay))
 		fact("Receipt", cmp.Or(f.account.Email, "none stored"))
 	}
-	if o.Kind == OpLinkRedeem || o.Kind == OpLinkScope {
+	if IsProjectOp(o.Kind) {
+		v.projectView(f, fact)
+	}
+	switch o.Kind {
+	case OpLinkRedeem, OpLinkScope, OpProjectRedeem, OpProjectAdd, OpProjectScope:
 		fact("Files in your agent proposed", yesNo(valueOr(f.params.Files, false)))
 		fact("Wake your agent proposed", onOff(valueOr(f.params.Wake, false)))
 	}

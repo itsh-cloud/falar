@@ -121,6 +121,9 @@ type Register struct {
 	SelfBound        bool   `json:"self_bound,omitempty"`
 	HarnessStart     int64  `json:"-"`
 	MCPStart         int64  `json:"-"`
+	// Projects is set by QueryProjects: the falar mcp knows project
+	// messages.
+	Projects bool `json:"-"`
 }
 
 // HookEvent is daemon POST /hooks/event: one harness hook, as falar hook
@@ -196,12 +199,15 @@ type Peer struct {
 
 // SendReq is daemon POST /send. To is a session ID or a session name;
 // Link, instead of To, is the label or ID of a link the sending session
-// holds. Files are absolute paths of files to send with the text, at most
-// envelope.MaxFiles; with files the text may be empty.
+// holds. Project, beside To, is the label or ID of a project the sending
+// session is in, and To then a session of the other person by name or ID,
+// ProjectToFree or ProjectToAll. Files are absolute paths of files to send
+// with the text, at most envelope.MaxFiles; with files the text may be empty.
 type SendReq struct {
 	FromSession string   `json:"from_session"`
 	To          string   `json:"to"`
 	Link        string   `json:"link,omitempty"`
+	Project     string   `json:"project,omitempty"`
 	Text        string   `json:"text"`
 	Files       []string `json:"files,omitempty"`
 }
@@ -209,11 +215,13 @@ type SendReq struct {
 // SendRes answers a send. Queued reports that the relay does not hold the
 // message yet; Status says why: it waits in the outbox, or for a usable
 // key of its recipient. A send with files, and a send queued behind one,
-// answers queued at once.
+// answers queued at once. SentTo names the sessions a send over a project
+// goes to.
 type SendRes struct {
-	ID     string `json:"id"`
-	Queued bool   `json:"queued"`
-	Status string `json:"status"`
+	ID     string   `json:"id"`
+	Queued bool     `json:"queued"`
+	Status string   `json:"status"`
+	SentTo []string `json:"sent_to,omitempty"`
 }
 
 // Send statuses.
@@ -245,10 +253,17 @@ type ReadRes struct {
 // signed header, FromMachine from the verified chain, and FromSessionName
 // from the session list only when it maps FromSession to FromDevice. A
 // message over a link has Link, this side's label for it, and none of the
-// From fields.
+// From fields. One over a project, sent only when asked with QueryProjects,
+// has Project, this side's label for it, How, one of the ProjectHow values,
+// and for ProjectHowAll in Others how many other sessions got it; its
+// FromSession is the ID made for the project and FromSessionName the other
+// side's text.
 type InMessage struct {
 	ID              string       `json:"id"`
 	Link            string       `json:"link,omitempty"`
+	Project         string       `json:"project,omitempty"`
+	How             string       `json:"how,omitempty"`
+	Others          int          `json:"others,omitempty"`
 	FromSession     string       `json:"from_session"`
 	FromSessionName string       `json:"from_session_name,omitempty"`
 	FromDevice      devicekey.ID `json:"from_device,omitzero"`
@@ -283,10 +298,18 @@ type SentRes struct {
 // SentMessage is a text message a session sent. Status is held, queued,
 // uploading, sent, delivered, read, expired, refused or failed; Error says
 // why a send failed. A send over a link has Link, the link's label, and no
-// To fields.
+// To fields. One over a project, sent only when asked with QueryProjects, has
+// Project, its label, How, and in SentTo the sessions it went to, of which
+// Delivered and Read count those that have it and those that read it.
+// Status is then that of the copy that got least far.
 type SentMessage struct {
 	ID          string       `json:"id"`
 	Link        string       `json:"link,omitempty"`
+	Project     string       `json:"project,omitempty"`
+	How         string       `json:"how,omitempty"`
+	SentTo      []string     `json:"sent_to,omitempty"`
+	Delivered   int          `json:"delivered,omitempty"`
+	Read        int          `json:"read,omitempty"`
 	ToSession   string       `json:"to_session"`
 	ToDevice    devicekey.ID `json:"to_device,omitzero"`
 	SentAt      time.Time    `json:"sent_at"`
@@ -674,7 +697,7 @@ var ownOpRoutes = map[string]bool{
 }
 
 func (sv *server) adminRoutes() []adminRoute {
-	return []adminRoute{
+	return append(sv.projectAdminRoutes(), []adminRoute{
 		{"GET /devices", "lists what every device sees", route(sv, func(d *daemon, _ context.Context, _ struct{}) ([]DeviceInfo, error) {
 			return d.devices()
 		})},
@@ -753,7 +776,7 @@ func (sv *server) adminRoutes() []adminRoute {
 			}
 			sv.shutdown()
 		}},
-	}
+	}...)
 }
 
 // ownMCPKey marks the context of a request userOnly let in only because it
@@ -831,7 +854,7 @@ func (sv *server) handler(admin bool) http.Handler {
 		}
 		writeLocal(w, http.StatusOK, st)
 	})
-	mux.HandleFunc("POST /sessions/register", routePeer(sv, (*daemon).registerPeer))
+	mux.HandleFunc("POST /sessions/register", mayAskProjects(routePeer(sv, (*daemon).registerPeer)))
 	mux.HandleFunc("POST "+PathHookEvent, routePeer(sv, (*daemon).hookPeer))
 	mux.HandleFunc("POST "+PathSessionsWake, route(sv, (*daemon).wakeWait))
 	mux.HandleFunc("GET /peers", func(w http.ResponseWriter, r *http.Request) {
@@ -847,12 +870,14 @@ func (sv *server) handler(admin bool) http.Handler {
 		})(w, r)
 	})
 	mux.HandleFunc("POST /send", route(sv, (*daemon).send))
-	mux.HandleFunc("POST /read", route(sv, (*daemon).read))
-	mux.HandleFunc("POST /wait", route(sv, (*daemon).wait))
+	mux.HandleFunc("POST /read", mayAskProjects(route(sv, (*daemon).read)))
+	mux.HandleFunc("POST /wait", mayAskProjects(route(sv, (*daemon).wait)))
 	mux.HandleFunc("POST /rename", route(sv, (*daemon).rename))
-	mux.HandleFunc("POST /unread", route(sv, (*daemon).unread))
-	mux.HandleFunc("POST /sent", route(sv, (*daemon).sent))
+	mux.HandleFunc("POST /unread", mayAskProjects(route(sv, (*daemon).unread)))
+	mux.HandleFunc("POST /sent", mayAskProjects(route(sv, (*daemon).sent)))
 	mux.HandleFunc("POST "+PathLinks, route(sv, (*daemon).links))
+	mux.HandleFunc("POST "+PathProjects, route(sv, (*daemon).sessionProjects))
+	mux.HandleFunc("POST "+PathProjectHide, route(sv, (*daemon).hideSession))
 	mux.HandleFunc("POST "+PathOps, routePeer(sv, (*daemon).prepareOp))
 	mux.HandleFunc("POST "+PathOps+"/{id}/"+OpStepDecline, routePeerID(sv, (*daemon).declineOp))
 	mux.HandleFunc("POST "+PathOps+"/{id}/"+OpStepWaiting, routePeerID(sv, (*daemon).opWaits))

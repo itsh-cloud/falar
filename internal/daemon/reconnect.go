@@ -65,13 +65,15 @@ type fileKey struct {
 // a release never meets a post of the same row.
 type releaser struct {
 	out   ownWaits[string]  // outbox and link outbox rows, by message ID
+	proj  ownWaits[string]  // project outbox rows, by message ID
 	files ownWaits[fileKey] // downloads
 	// reports holds the sessions whose report got no answer.
 	reports ownWaits[string]
 
 	// Each channel hands one loop the time of the connect: what was tried
 	// before it is due.
-	outbox, uploads, fetches chan time.Time
+	outbox, uploads, fetches              chan time.Time
+	projOutbox, projUploads, projSessions chan time.Time
 
 	mu        sync.Mutex
 	pending   bool
@@ -80,7 +82,15 @@ type releaser struct {
 }
 
 func newReleaser() *releaser {
-	return &releaser{outbox: make(chan time.Time, 1), uploads: make(chan time.Time, 1), fetches: make(chan time.Time, 1)}
+	r := &releaser{}
+	for _, ch := range r.loops() {
+		*ch = make(chan time.Time, 1)
+	}
+	return r
+}
+
+func (r *releaser) loops() []*chan time.Time {
+	return []*chan time.Time{&r.outbox, &r.uploads, &r.fetches, &r.projOutbox, &r.projUploads, &r.projSessions}
 }
 
 // releaseSoon runs on each connect of the stream.
@@ -102,12 +112,13 @@ func (d *daemon) releaseSoon() {
 		for _, id := range r.reports.take(at) {
 			d.pushes.add(id)
 		}
-		for _, ch := range []chan time.Time{r.outbox, r.uploads, r.fetches} {
+		d.releaseAsks(at)
+		for _, ch := range r.loops() {
 			select {
-			case <-ch: // an older release its loop had no time for
+			case <-*ch: // an older release its loop had no time for
 			default:
 			}
-			ch <- at
+			*ch <- at
 		}
 	})
 }
@@ -117,6 +128,26 @@ func (d *daemon) releaseSoon() {
 func (d *daemon) releaseOutbox(at time.Time) {
 	if err := d.store.MarkDue(d.releases.out.take(at), d.now()); err != nil {
 		d.log.Error("cannot reschedule the waiting messages", "err", err)
+	}
+}
+
+// releaseProjectOutbox is releaseOutbox for the project envelopes.
+func (d *daemon) releaseProjectOutbox(at time.Time) {
+	for _, id := range d.releases.proj.take(at) {
+		if err := d.store.ReleaseProjectOut(id, d.now()); err != nil {
+			d.log.Error("cannot reschedule a project envelope", "id", id, "err", err)
+		}
+	}
+}
+
+// releaseLists is releaseOutbox for the session lists of sent whose last try
+// failed.
+func releaseLists(sent map[string]sentList, at time.Time) {
+	for key, l := range sent {
+		if !l.from.IsZero() && l.from.Before(at) {
+			l.gap, l.from = time.Time{}, time.Time{}
+			sent[key] = l
+		}
 	}
 }
 

@@ -136,6 +136,7 @@ func (d *daemon) endPause() {
 	for _, l := range links {
 		d.linkSyncs.add(l.ID)
 	}
+	d.syncProjectsSoon()
 	d.dropPeers()
 	d.requestChainSync()
 	d.requestAnnounce()

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -66,6 +67,7 @@ func (d *daemon) registerPeer(ctx context.Context, peer Cred, r Register) (Local
 	}
 	r.HarnessPID, r.HarnessStart = harness.PID, harness.Start
 	r.MCPPID, r.MCPStart = self.PID, self.Start
+	r.Projects = asksProjects(ctx)
 	return d.register(ctx, r)
 }
 
@@ -182,7 +184,7 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 		if ok {
 			wasActive := s.Status == api.StatusActive
 			s.LastActive, s.Status = d.nowSecond(), api.StatusActive
-			s.MCPPID, s.MCPStart = r.MCPPID, r.MCPStart
+			s.MCPPID, s.MCPStart, s.Projects = r.MCPPID, r.MCPStart, r.Projects
 			fillDir(&s, r.Workdir)
 			return s, !wasActive, d.store.UpsertSession(s)
 		}
@@ -199,7 +201,7 @@ func (d *daemon) register(ctx context.Context, r Register) (LocalSession, error)
 				return s, false, err
 			}
 		}
-		s.MCPPID, s.MCPStart = r.MCPPID, r.MCPStart
+		s.MCPPID, s.MCPStart, s.Projects = r.MCPPID, r.MCPStart, r.Projects
 		return s, true, d.store.UpsertSession(s)
 	}()
 	if err == nil && byThread && pid > 0 {
@@ -399,6 +401,8 @@ func (d *daemon) reclaim(harness, hid string, pid int, start int64, workdir stri
 		}
 	}
 	s.HarnessPID, s.HarnessStart, s.PermissionMode, s.HookSeenAt = pid, start, modeUnknown, time.Time{}
+	// What the falar mcp of the earlier process knew says nothing of the next.
+	s.MCPPID, s.MCPStart, s.Projects = 0, 0, false
 	s.EndedAt, s.UserEnded, s.Status, s.LastActive = time.Time{}, false, api.StatusActive, d.nowSecond()
 	fillDir(&s, workdir)
 	// A revival in another directory is a session of that directory, so a
@@ -653,6 +657,69 @@ func (ds *dirtySet) drain(ctx context.Context, fn func(context.Context, string))
 		ds.ids = map[string]bool{}
 		ds.mu.Unlock()
 		for id := range ids {
+			fn(ctx, id)
+		}
+	}
+}
+
+// drainEach is drain with a goroutine for each ID, so that a slow one holds up
+// no other. An ID added while its run is under way gets another one after it.
+func (ds *dirtySet) drainEach(ctx context.Context, fn func(context.Context, string)) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	var mu sync.Mutex
+	again := map[string]bool{} // has every ID under way
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ds.wake:
+		}
+		ds.mu.Lock()
+		ids := ds.ids
+		ds.ids = map[string]bool{}
+		ds.mu.Unlock()
+		for id := range ids {
+			mu.Lock()
+			_, busy := again[id]
+			again[id] = busy
+			mu.Unlock()
+			if busy {
+				continue
+			}
+			wg.Go(func() {
+				fn(ctx, id)
+				mu.Lock()
+				more := again[id]
+				delete(again, id)
+				mu.Unlock()
+				if more {
+					ds.add(id)
+				}
+			})
+		}
+	}
+}
+
+// drainBy is drain with the added ID that pick chooses first each time.
+func (ds *dirtySet) drainBy(ctx context.Context, pick func(ids map[string]bool) string, fn func(context.Context, string)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ds.wake:
+		}
+		for ctx.Err() == nil {
+			ds.mu.Lock()
+			ids := maps.Clone(ds.ids)
+			ds.mu.Unlock()
+			if len(ids) == 0 {
+				break
+			}
+			id := pick(ids)
+			ds.mu.Lock()
+			delete(ds.ids, id)
+			ds.mu.Unlock()
 			fn(ctx, id)
 		}
 	}

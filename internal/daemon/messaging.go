@@ -65,6 +65,9 @@ func (d *daemon) send(ctx context.Context, r SendReq) (SendRes, error) {
 	if err != nil {
 		return SendRes{}, err
 	}
+	if r.Project != "" { // first: such a send never goes to a session of the own account
+		return d.sendProject(ctx, r, from)
+	}
 	if r.Link != "" && r.To != "" {
 		return SendRes{}, userErr(http.StatusBadRequest, "name the recipient with to or with link, not both")
 	}
@@ -445,7 +448,12 @@ func (d *daemon) handleEvent(ctx context.Context, s *relay.Stream, ev api.Event)
 		d.dropPeers()
 	case api.EventLink:
 		d.linkSyncs.add(ev.LinkID)
+	case api.EventProject:
+		d.projectEvent(ev.ProjectID)
+	case api.EventProjectSessions:
+		d.projLists.add(ev.ProjectID + "/" + ev.Member.String())
 	case api.EventReady:
+		d.syncProjectsOnConn(true)
 		// The relay's queue head is below the stored cursor, as after a
 		// relay restore: the stream starts again from 0, and the seen set
 		// drops the copies of stored envelopes (section 14.8).
@@ -462,14 +470,17 @@ func (d *daemon) onMessage(ctx context.Context, s *relay.Stream, ev api.Event) {
 	d.mu.Lock()
 	skipping := d.skipping
 	d.mu.Unlock()
-	if skipping || ev.Envelope == nil && ev.LinkEnvelope == nil {
+	if skipping || ev.Envelope == nil && ev.LinkEnvelope == nil && ev.ProjectEnvelope == nil {
 		return
 	}
 	d.recvMu.Lock()
 	var consumed bool
-	if ev.LinkEnvelope != nil {
+	switch {
+	case ev.LinkEnvelope != nil:
 		consumed = d.receiveLink(ctx, ev.LinkID, *ev.LinkEnvelope)
-	} else {
+	case ev.ProjectEnvelope != nil:
+		consumed = d.receiveProject(ctx, ev.ProjectID, *ev.ProjectEnvelope)
+	default:
 		consumed = d.receive(ctx, *ev.Envelope)
 	}
 	d.recvMu.Unlock()
@@ -715,7 +726,8 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 	}
 	d.readMu.Lock()
 	defer d.readMu.Unlock()
-	ms, err := d.store.Unread(s.ID, limit)
+	keys := d.askedInboxKeys(ctx, s.ID)
+	ms, err := d.store.Unread(s.ID, limit, keys...)
 	if err != nil {
 		return ReadRes{}, err
 	}
@@ -731,15 +743,19 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 			}
 		}
 		st := d.chain.State()
+		listed := map[string][]listedSession{}
 		rows := make([]int64, len(ms))
 		for i, m := range ms {
 			im := InMessage{ID: m.ID, FromSession: m.FromSession, FromDevice: m.FromDevice, Text: m.Text, SentAt: m.SentAt}
 			for _, f := range m.Files {
 				im.Files = append(im.Files, InFile{Name: f.Name, Size: f.Size, Path: f.Path, Error: f.Error})
 			}
-			if m.Link != "" {
+			switch {
+			case m.Project != "":
+				d.inProjectMessage(&im, m, listed)
+			case m.Link != "":
 				im.Link = d.linkLabel(m.Link)
-			} else {
+			default:
 				if e, ok := st.Device(m.FromDevice); ok {
 					im.FromMachine = e.Name
 				}
@@ -758,21 +774,21 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 			return ReadRes{}, err
 		}
 	}
-	if res.Unread, err = d.store.UnreadCount(s.ID); err != nil {
+	if res.Unread, err = d.store.UnreadCount(s.ID, keys...); err != nil {
 		return ReadRes{}, err
 	}
 	return res, nil
 }
 
 // unread counts the unread messages of a session.
-func (d *daemon) unread(_ context.Context, r UnreadReq) (UnreadRes, error) {
+func (d *daemon) unread(ctx context.Context, r UnreadReq) (UnreadRes, error) {
 	if _, err := d.session(r.Session); err != nil {
 		return UnreadRes{}, err
 	}
 	if d.chain.Stops().Any() {
 		return UnreadRes{}, nil
 	}
-	n, err := d.store.UnreadCount(r.Session)
+	n, err := d.store.UnreadCount(r.Session, d.askedInboxKeys(ctx, r.Session)...)
 	return UnreadRes{Unread: n}, err
 }
 
@@ -780,7 +796,14 @@ func (d *daemon) unread(_ context.Context, r UnreadReq) (UnreadRes, error) {
 // from local state: the machine from the verified chain, the name from the
 // cached session list, however old, so a hook never waits on the relay.
 func (d *daemon) unreadHeaders(session string) ([]header, error) {
-	hs, err := d.store.UnreadHeaders(session)
+	s, err := d.session(session)
+	if errors.Is(err, errUnknownSession) || errors.Is(err, errUserEnded) {
+		return nil, nil // it ended while its hook ran
+	}
+	if err != nil {
+		return nil, err
+	}
+	hs, err := d.store.UnreadHeaders(session, d.inboxKeys(s)...)
 	if err != nil || len(hs) == 0 {
 		return nil, err
 	}
@@ -795,6 +818,11 @@ func (d *daemon) unreadHeaders(session string) ([]header, error) {
 	for i, h := range hs {
 		if h.Link != "" {
 			out[i] = header{row: h.Row, id: h.ID, link: d.linkLabel(h.Link), sentAt: h.SentAt, bytes: h.Bytes, files: h.Files}
+			continue
+		}
+		if h.Project != "" {
+			out[i] = header{row: h.Row, id: h.ID, project: d.projectLabel(h.Project), how: h.How, others: h.Others,
+				sentAt: h.SentAt, bytes: h.Bytes, files: h.Files}
 			continue
 		}
 		out[i] = header{row: h.Row, id: h.ID, session: h.FromSession, machine: h.FromDevice.String(),
@@ -832,7 +860,7 @@ func (d *daemon) wait(ctx context.Context, r WaitReq) (ReadRes, error) {
 waiting:
 	for {
 		ch := d.arrival()
-		n, err := d.store.UnreadCount(r.Session)
+		n, err := d.store.UnreadCount(r.Session, d.askedInboxKeys(ctx, r.Session)...)
 		if err != nil {
 			return ReadRes{}, err
 		}

@@ -696,7 +696,7 @@ func TestEvidenceAlarmListedFirst(t *testing.T) {
 	if len(st.Warnings) != statusWarnings || st.Warnings[0].Kind != warnAckConflict || st.MoreWarnings != 6 {
 		t.Fatalf("%d warnings, first %+v, %d more", len(st.Warnings), st.Warnings[0], st.MoreWarnings)
 	}
-	for _, kind := range []string{warnAckConflict, warnBadControl, "key_squatted"} {
+	for _, kind := range []string{warnAckConflict, warnBadControl, "key_squatted", warnProjectMisbehaved, warnProjectUnknownKey, warnProjectAckConflict} {
 		if !slices.Contains(store.EvidenceKinds, kind) {
 			t.Fatalf("%s is not an evidence alarm", kind)
 		}

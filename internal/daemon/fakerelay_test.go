@@ -76,6 +76,7 @@ type fakeRelay struct {
 	controlHook  func(from devicekey.ID, e envelope.Envelope) *sendAnswer // control envelopes
 	ackHook      func(dev devicekey.ID, upTo uint64)
 	sessionsHook func([]api.Session) []api.Session
+	chainFails   int                // so many reads of the chain are refused
 	sessionsCut  int                // how many more lists break off halfway
 	putHook      func(api.Session)  // runs before a session update is stored
 	rawBody      map[string][]byte  // GET path to a raw answer body
@@ -95,6 +96,7 @@ type fakeRelay struct {
 	getKeyHook   func(devicekey.EncHash) (devicekey.EncPublic, *sendAnswer)
 	blobs        *fakeBlobs
 	xl           *fakeLinks // shared by the relays of linked test accounts
+	projects     *fakeProjects
 
 	email        string         // the account's stored address
 	withdrawals  []api.Withdraw // withdrawals received, in order
@@ -129,7 +131,7 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 		links: slices.Clone(links), state: st, sessions: map[string]api.Session{},
 		queues: map[devicekey.ID][]api.Event{}, heads: map[devicekey.ID]uint64{}, sentIDs: map[string]bool{},
 		events: map[devicekey.ID][]api.Event{}, acked: map[devicekey.ID]uint64{}, pairings: map[string]*fakePairing{},
-		keys: map[devicekey.EncHash]uploadedKey{}, controls: map[devicekey.ID]int{}, blobs: newFakeBlobs(), xl: newFakeLinks(),
+		keys: map[devicekey.EncHash]uploadedKey{}, controls: map[devicekey.ID]int{}, blobs: newFakeBlobs(), xl: newFakeLinks(), projects: newFakeProjects(),
 		paused: map[devicekey.ID]bool{}, refused: map[string]int{},
 	}
 	mux := http.NewServeMux()
@@ -153,6 +155,7 @@ func newFakeRelay(t *testing.T, account string, links []chain.Link) *fakeRelay {
 	mux.HandleFunc("POST "+api.PathWithdraw, f.auth(f.postWithdraw))
 	f.planRoutes(mux)
 	f.linkRoutes(mux)
+	f.projectRoutes(mux)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -247,6 +250,11 @@ func (f *fakeRelay) getChain(w http.ResponseWriter, r *http.Request, _ devicekey
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.gets++
+	if f.chainFails > 0 {
+		f.chainFails--
+		writeRelayError(w, api.CodeUnavailable, 0)
+		return
+	}
 	p := api.ChainPage{Seq: f.state.Seq(), Head: f.state.Head()}
 	if from < uint64(len(f.links)) {
 		p.Links = slices.Clone(f.links[from:])
@@ -925,6 +933,7 @@ type node struct {
 	keyMu    sync.Mutex
 	saveHook func() error // runs after a save is stored; an error reports it failed
 	linkKeys keystore.LinkKeys
+	projKeys keystore.LinkKeys
 }
 
 // nodeLinkKeys is a node's link key file, kept in the node.
@@ -1083,6 +1092,8 @@ func (n *node) start() {
 	cfg := config{
 		dirs: n.dirs, store: s, relay: rc, keys: n.storedKeys(), keySaver: nodeKeys{n},
 		linkKeys: n.storedLinkKeys(), linkKeySaver: nodeLinkKeys{n},
+		projectKeys: n.storedProjectKeys(), projectKeySaver: nodeProjectKeys{n},
+		projectSyncGap: 20 * time.Millisecond, projectListGap: 50 * time.Millisecond, projectTick: 30 * time.Millisecond, listReadGap: time.Millisecond,
 		creds:      paths.Credentials{Relay: n.net.relay.srv.URL, Account: n.net.account, DeviceID: n.id, DeviceToken: n.token},
 		log:        slog.New(slog.NewTextHandler(n.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		transports: []relay.Transport{relay.TransportSSE},

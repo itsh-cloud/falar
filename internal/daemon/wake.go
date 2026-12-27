@@ -121,7 +121,7 @@ func (d *daemon) checkWake(session string) {
 	if d.cfg.beforeWakeRows != nil {
 		d.cfg.beforeWakeRows(session)
 	}
-	rows, err := d.store.WakeableUnreadRows(session)
+	rows, err := d.store.WakeableUnreadRows(session, d.inboxKeys(s)...)
 	if err != nil {
 		d.log.Error("cannot read unread messages", "err", err)
 		return
@@ -163,6 +163,7 @@ func (d *daemon) checkWake(session string) {
 	t.outstanding = true
 	t.streak++
 	t.nextAllowed = now.Add(wakeGap(t.streak))
+	wakeUp(d.projListWake)
 	if codex {
 		go d.codexWake(s, t, len(rows))
 		return

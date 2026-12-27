@@ -264,7 +264,7 @@ func (c *Client) WakeWait(ctx context.Context, w daemon.WakeWait) (daemon.WakeAn
 }
 
 func (c *Client) Register(ctx context.Context, r daemon.Register) (daemon.LocalSession, error) {
-	return call[daemon.LocalSession](ctx, c, http.MethodPost, "/sessions/register", r)
+	return call[daemon.LocalSession](ctx, c, http.MethodPost, projects("/sessions/register"), r)
 }
 
 // PeersLastSeen lists the account's sessions with each one's last contact;
@@ -278,22 +278,22 @@ func (c *Client) Send(ctx context.Context, r daemon.SendReq) (daemon.SendRes, er
 }
 
 func (c *Client) Read(ctx context.Context, r daemon.ReadReq) (daemon.ReadRes, error) {
-	return call[daemon.ReadRes](ctx, c, http.MethodPost, "/read", r)
+	return call[daemon.ReadRes](ctx, c, http.MethodPost, projects("/read"), r)
 }
 
 func (c *Client) Wait(ctx context.Context, r daemon.WaitReq) (daemon.ReadRes, error) {
-	return call[daemon.ReadRes](ctx, c, http.MethodPost, "/wait", r)
+	return call[daemon.ReadRes](ctx, c, http.MethodPost, projects("/wait"), r)
 }
 
 // Sent lists the text messages a session sent, or the one r.ID names, with
 // their delivery status.
 func (c *Client) Sent(ctx context.Context, r daemon.SentReq) (daemon.SentRes, error) {
-	return call[daemon.SentRes](ctx, c, http.MethodPost, "/sent", r)
+	return call[daemon.SentRes](ctx, c, http.MethodPost, projects("/sent"), r)
 }
 
 // Unread counts the unread messages of a session.
 func (c *Client) Unread(ctx context.Context, session string) (int, error) {
-	out, err := call[daemon.UnreadRes](ctx, c, http.MethodPost, "/unread", daemon.UnreadReq{Session: session})
+	out, err := call[daemon.UnreadRes](ctx, c, http.MethodPost, projects("/unread"), daemon.UnreadReq{Session: session})
 	return out.Unread, err
 }
 
