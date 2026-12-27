@@ -140,6 +140,11 @@ func (f *fakeRelay) pending(after uint64) (evs []api.Event, head uint64, changed
 }
 
 func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Every transport has to name the feature, or project events never come.
+	if !api.HasFeature(r.Header, api.FeatureProjects) {
+		writeError(w, api.Error{Code: api.CodeBadRequest})
+		return
+	}
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer fdt_") {
 		writeError(w, api.Error{Code: api.CodeUnauthorized})
 		return

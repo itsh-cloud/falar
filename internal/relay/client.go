@@ -250,8 +250,10 @@ func (c *Client) newRequest(ctx context.Context, method, path string, q url.Valu
 	return req, nil
 }
 
-// setAuth adds the device token to h, when the client has one.
+// setAuth adds the device token to h, when the client has one, and the
+// optional parts of the protocol this client understands.
 func (c *Client) setAuth(h http.Header) {
+	h.Set(api.HeaderFeatures, api.FeatureProjects)
 	if c.token != "" {
 		h.Set("Authorization", "Bearer "+c.token)
 	}
