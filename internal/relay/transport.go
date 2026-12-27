@@ -82,6 +82,25 @@ func timedOut(ctx context.Context) bool {
 	return errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, errStalled)
 }
 
+// dropQuiet closes the connections that received nothing within d.
+func (t *transport) dropQuiet(d time.Duration) {
+	if t == nil {
+		return
+	}
+	since := time.Since(epoch) - d
+	var dead []*conn
+	t.mu.Lock()
+	for c := range t.conns {
+		if c.lastRead() < since {
+			dead = append(dead, c)
+		}
+	}
+	t.mu.Unlock()
+	for _, c := range dead {
+		_ = c.Close()
+	}
+}
+
 // conn is a dialled connection that knows when it last received anything.
 type conn struct {
 	net.Conn

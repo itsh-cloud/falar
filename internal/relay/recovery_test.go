@@ -8,10 +8,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"falar.dev/falar/protocol/api"
 	"falar.dev/falar/protocol/envelope"
@@ -262,4 +265,195 @@ func TestSlowAnswerKeepsConnection(t *testing.T) {
 	if n := f.conns(); n != 1 {
 		t.Fatalf("%d connections, want the first one kept", n)
 	}
+}
+
+func drain(t *testing.T, c *Client, order ...Transport) *Stream {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := c.Stream(ctx, 0, order)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range s.Events() {
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return s
+}
+
+// transports lists the transports of the fake relay's connections.
+func (f *fakeRelay) transports() []string {
+	var out []string
+	for _, c := range f.connLog() {
+		out = append(out, strings.Fields(c)[0])
+	}
+	return out
+}
+
+func TestSilentStreamDialsSameTransport(t *testing.T) {
+	for _, tr := range []Transport{TransportWS, TransportSSE} {
+		t.Run(string(tr), func(t *testing.T) {
+			t.Parallel()
+			r := newFakeRelay()
+			if tr == TransportSSE {
+				r.setMode(TransportWS, modeRefuse)
+			}
+			f, c := flakyClient(t, sendsHandler(r))
+			s := drain(t, c)
+			eventually(t, "the stream", func() bool { return s.Transport() == tr })
+			if err := post(c); err != nil {
+				t.Fatal(err)
+			}
+			before := len(r.transports())
+			f.cut(false)
+			start := time.Now()
+			for len(r.transports()) == before {
+				if time.Since(start) > 20*time.Second {
+					t.Fatal("the stream did not come back")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			took := time.Since(start)
+			t.Logf("back on %s after %v (in use: %v)", tr, took, scale*took)
+			eventually(t, "the stream again", func() bool { return s.Transport() == tr })
+			if got := r.transports()[before:]; !slices.Equal(got, []string{string(tr)}) {
+				t.Fatalf("connections after the cut %v, want %s once", got, tr)
+			}
+		})
+	}
+}
+
+// swallowWS passes the first frame of each WebSocket and swallows the rest.
+func swallowWS(relay http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != api.PathStream {
+			relay.ServeHTTP(w, r)
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = ws.CloseNow() }()
+		if ws.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ready","seq":0}`)) == nil {
+			_, _, _ = ws.Read(r.Context())
+		}
+	})
+}
+
+func TestSwallowingProxyDemotes(t *testing.T) {
+	t.Parallel()
+	r := newFakeRelay()
+	var mu sync.Mutex
+	dials := 0
+	h := swallowWS(r)
+	_, c := flakyClient(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == api.PathStream {
+			mu.Lock()
+			dials++
+			mu.Unlock()
+		}
+		h.ServeHTTP(w, req)
+	}))
+	count := func() int { mu.Lock(); defer mu.Unlock(); return dials }
+	c.timing.silence, c.timing.upgrade = 500*time.Millisecond, 2*time.Second
+	s := drain(t, c)
+	eventually(t, "the fallback", func() bool { return s.Transport() == TransportSSE })
+	if n := count(); n != 2 {
+		t.Fatalf("%d WebSockets before the fallback, want 2", n)
+	}
+	// The next try of the better transport is given up at the first silence.
+	eventually(t, "a third WebSocket", func() bool { return count() == 3 })
+	eventually(t, "the fallback again", func() bool { return s.Transport() == TransportSSE })
+	if n := count(); n != 3 {
+		t.Fatalf("%d WebSockets, want 3", n)
+	}
+}
+
+func TestSilencesAgain(t *testing.T) {
+	const short, middle, long = 20 * time.Second, 3 * time.Minute, time.Hour
+	for _, c := range []struct {
+		lived []time.Duration
+		want  []bool
+	}{
+		{[]time.Duration{short, short, short}, []bool{true, false, false}},
+		{[]time.Duration{middle, middle, middle}, []bool{true, true, false}},
+		{[]time.Duration{middle, short}, []bool{true, false}},
+		{[]time.Duration{long, long, long, long}, []bool{true, true, true, true}},
+		{[]time.Duration{short, short, long, middle}, []bool{true, false, true, true}},
+	} {
+		var n silences
+		for i, lived := range c.lived {
+			if got := n.again(lived, defaultTiming); got != c.want[i] {
+				t.Errorf("%v: silence %d dialled again: %v", c.lived, i+1, got)
+			}
+		}
+	}
+}
+
+// TestRepeatedCuts pushes messages while the network comes and goes. The
+// stream resumes after the last acknowledged one, so each arrives, in order.
+func TestRepeatedCuts(t *testing.T) {
+	t.Parallel()
+	r := newFakeRelay()
+	f, c := flakyClient(t, r)
+	c.timing.silence = 300 * time.Millisecond
+	s := startStreamOn(t, c)
+	const total = 40
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			f.up()
+			if i < total/4 {
+				for n := 1; n <= 4; n++ {
+					r.push(testEnvelope(4*i + n))
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+			if i < total/4 {
+				f.cut(true)
+				time.Sleep(300 * time.Millisecond)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	last := uint64(0)
+	timeout := time.After(60 * time.Second)
+	for last < total {
+		select {
+		case ev, ok := <-s.Events():
+			if !ok {
+				t.Fatal(s.Err())
+			}
+			if ev.Type != api.EventMessage || ev.Seq <= last {
+				continue // a copy of one not acknowledged in time
+			}
+			if ev.Seq != last+1 {
+				t.Fatalf("message %d after %d", ev.Seq, last)
+			}
+			last = ev.Seq
+			s.Ack(last)
+		case <-timeout:
+			t.Fatalf("message %d of %d after a minute", last, total)
+		}
+	}
+}
+
+func startStreamOn(t *testing.T, c *Client) *Stream {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := c.Stream(ctx, 0, nil)
+	t.Cleanup(func() {
+		cancel()
+		for range s.Events() {
+		}
+	})
+	return s
 }
