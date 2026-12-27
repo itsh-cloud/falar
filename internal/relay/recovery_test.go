@@ -28,6 +28,7 @@ func scaledTiming() timing {
 	t := defaultTiming
 	t.connect /= scale
 	t.silence /= scale
+	t.check /= scale
 	t.backoffMin /= scale
 	t.backoffMax /= scale
 	t.pollGap /= scale
@@ -389,6 +390,80 @@ func TestSilencesAgain(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestRecheck(t *testing.T) {
+	t.Run("a dead connection is reopened", func(t *testing.T) {
+		t.Parallel()
+		r := newFakeRelay()
+		f, c := flakyClient(t, r)
+		c.timing.silence = time.Hour
+		s := drain(t, c)
+		eventually(t, "the stream", func() bool { return s.Transport() == TransportWS })
+		f.cut(false)
+		start := time.Now()
+		s.Recheck()
+		eventually(t, "a new WebSocket", func() bool { return slices.Equal(r.transports(), []string{"ws", "ws"}) })
+		t.Logf("reopened after %v (in use: %v)", time.Since(start), scale*time.Since(start))
+	})
+	t.Run("a live connection stays", func(t *testing.T) {
+		t.Parallel()
+		r := newFakeRelay()
+		_, c := flakyClient(t, r)
+		// The consumer takes the first event late, and nothing reads until
+		// then: a ping without an answer proves nothing.
+		ctx, cancel := context.WithCancel(context.Background())
+		s := c.Stream(ctx, 0, nil)
+		eventually(t, "the stream", func() bool { return s.Transport() == TransportWS })
+		s.Recheck()
+		time.Sleep(3 * c.timing.check)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for range s.Events() {
+			}
+		}()
+		for range 5 {
+			s.Recheck()
+			time.Sleep(c.timing.check / 2)
+		}
+		if got := r.transports(); !slices.Equal(got, []string{"ws"}) {
+			t.Errorf("connections %v, want the first one kept", got)
+		}
+		cancel()
+		<-done
+	})
+	t.Run("a backoff ends", func(t *testing.T) {
+		t.Parallel()
+		r := newFakeRelay()
+		r.downRounds = 1
+		_, c := flakyClient(t, r)
+		c.timing.backoffMin, c.timing.backoffMax = time.Hour, time.Hour
+		s := drain(t, c)
+		eventually(t, "a failed round", func() bool { return len(r.transports()) == 3 })
+		time.Sleep(100 * time.Millisecond)
+		s.Recheck()
+		eventually(t, "the stream", func() bool { return s.Transport() == TransportWS })
+		if got := r.transports(); len(got) != 4 {
+			t.Fatalf("connections %v, want one more", got)
+		}
+	})
+	t.Run("retry_after stays", func(t *testing.T) {
+		t.Parallel()
+		r := newFakeRelay()
+		r.setMode(TransportWS, modeRateLimited)
+		_, c := flakyClient(t, r)
+		start := time.Now()
+		s := drain(t, c)
+		eventually(t, "the refusal", func() bool { return len(r.transports()) == 1 })
+		for s.Transport() == "" && time.Since(start) < 10*time.Second {
+			s.Recheck()
+			time.Sleep(20 * time.Millisecond)
+		}
+		if took := time.Since(start); took < time.Second {
+			t.Fatalf("connected after %v, before the second the relay asked for", took)
+		}
+	})
 }
 
 // TestRepeatedCuts pushes messages while the network comes and goes. The

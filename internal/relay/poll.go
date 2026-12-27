@@ -47,7 +47,7 @@ func (s *Stream) runPoll(ctx context.Context, after uint64) (alive bool, err err
 		}
 		if !alive {
 			alive = true
-			s.setTransport(TransportPoll)
+			s.setTransport(TransportPoll, nil)
 		}
 		for _, ev := range p.Events {
 			if err := s.deliver(ctx, ev); err != nil {

@@ -51,7 +51,7 @@ func (s *Stream) runSSE(ctx context.Context, after uint64) (alive bool, err erro
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != sseType {
 		return false, errNotEventStream
 	}
-	s.setTransport(TransportSSE)
+	s.setTransport(TransportSSE, nil)
 
 	waitAcker := s.startAcker(ctx, cancel, s.c.Ack)
 	defer func() {

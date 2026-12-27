@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -14,6 +16,25 @@ import (
 )
 
 var errBinaryFrame = errors.New("relay: binary WebSocket frame")
+
+// pingWS reports whether conn answers a ping within limit. Only a reader sees
+// the answer, so a ping counts as lost only when one read waited all along;
+// after a frame, or while the consumer takes an event, it asks again.
+func pingWS(ctx context.Context, conn *websocket.Conn, reading *atomic.Int64, limit time.Duration) bool {
+	for {
+		began := int64(time.Since(epoch))
+		pctx, cancel := context.WithTimeout(ctx, limit)
+		err := conn.Ping(pctx)
+		late := pctx.Err() != nil
+		cancel()
+		if err == nil || !late || ctx.Err() != nil {
+			return true // or closed, which its reader notices
+		}
+		if since := reading.Load(); since != 0 && since <= began {
+			return false
+		}
+	}
+}
 
 // runWS reads events from GET /v1/stream: one Event per text message, Ack
 // text messages back.
@@ -44,7 +65,8 @@ func (s *Stream) runWS(ctx context.Context, after uint64) (alive bool, err error
 	}
 	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(api.MaxFrame)
-	s.setTransport(TransportWS)
+	var reading atomic.Int64 // when the current read began, since epoch; 0 outside one
+	s.setTransport(TransportWS, func(ctx context.Context) bool { return pingWS(ctx, conn, &reading, t.check) })
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	waitAcker := s.startAcker(ctx, cancel, func(ctx context.Context, upTo uint64) error {
@@ -63,7 +85,9 @@ func (s *Stream) runWS(ctx context.Context, after uint64) (alive bool, err error
 		// The silence limit runs only while waiting for a frame, not while
 		// the consumer takes an event.
 		rctx, rcancel := context.WithTimeout(ctx, t.silence)
+		reading.Store(int64(time.Since(epoch)))
 		typ, b, err := conn.Read(rctx)
+		reading.Store(0)
 		silent := errors.Is(rctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		rcancel()
 		switch {
