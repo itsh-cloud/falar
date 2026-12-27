@@ -43,7 +43,7 @@ func (c *Client) putBlob(ctx context.Context, path string, r io.Reader, size int
 		req.Body = io.NopCloser(r)
 	}
 	req.Header.Set("Content-Type", api.BlobContentType)
-	if err := c.do(c.long, req, path, api.MaxSmallBody, &out); err != nil {
+	if err := c.do(c.blobs, req, path, api.MaxSmallBody, &out); err != nil {
 		return out, err
 	}
 	if !api.ValidID(out.ID) {
@@ -68,7 +68,7 @@ func (c *Client) getBlob(ctx context.Context, path string, max int64) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.long.Do(req)
+	resp, err := c.blobs.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("relay: GET %s: %w", path, err)
 	}

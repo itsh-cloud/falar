@@ -59,7 +59,13 @@ type Client struct {
 	hc *http.Client
 	// long is hc without an overall timeout, for streams and long polls,
 	// which are bounded by their own deadlines.
-	long    *http.Client
+	long *http.Client
+	// blobs carries the blob transfers. New gives them connections of their
+	// own, whose pings wait longer.
+	blobs *http.Client
+	// tr is the transport of hc and long, nil when New was given a client
+	// with another one.
+	tr      *transport
 	timing  timing
 	dropped atomic.Int64
 	// answered is when the relay last answered, in unix nanoseconds.
@@ -69,7 +75,8 @@ type Client struct {
 
 // New returns a client for the relay at base, authenticating with token
 // (empty before login). base must be https, or http to a loopback IP
-// literal for tests and local relays. hc may be nil.
+// literal for tests and local relays. With a nil hc the client has
+// transports of its own, which drop connections that died without closing.
 func New(base, token string, hc *http.Client) (*Client, error) {
 	u, err := url.Parse(base)
 	if err != nil {
@@ -81,16 +88,24 @@ func New(base, token string, hc *http.Client) (*Client, error) {
 	if token != "" && !api.ValidDeviceToken(token) {
 		return nil, ErrBadToken
 	}
+	var blobs *http.Client
 	if hc == nil {
-		hc = &http.Client{Timeout: defaultRequestTimeout}
+		std := http.DefaultTransport.(*http.Transport)
+		hc = &http.Client{Timeout: defaultRequestTimeout, Transport: newTransport(std, pingIdle, pingTimeout)}
+		blobs = &http.Client{Transport: newTransport(std, blobPingIdle, blobPingTimeout)}
 	}
 	short := *hc
 	short.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	long := short
 	long.Timeout = 0
+	if blobs == nil {
+		blobs = &long
+	}
+	blobs.CheckRedirect = short.CheckRedirect
+	tr, _ := hc.Transport.(*transport)
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	u.RawPath = ""
-	return &Client{base: *u, token: token, hc: &short, long: &long, timing: defaultTiming}, nil
+	return &Client{base: *u, token: token, hc: &short, long: &long, blobs: blobs, tr: tr, timing: defaultTiming}, nil
 }
 
 // OnPaused has f called on each answer to a request that says this device is
