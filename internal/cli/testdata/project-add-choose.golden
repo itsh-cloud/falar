@@ -1,0 +1,11 @@
+Which project is this folder?
+  1  shop-api (9625c037), folder shop-api
+  2  label not known here yet (c958f36a)
+Type its number (Enter changes nothing): Project "shop-api"
+Which folder is the project?
+  1  /w/shop-api, the whole repository with all its worktrees
+  2  /w/shop-api/web, only this folder
+Type its number (Enter changes nothing): The folder of project "shop-api" is named "shop-api" on your other machine, and "web" here.
+Label for this project on this machine, shown to your agents (Enter for "shop-api"): Accept files over this project on this machine? [y/N] Let messages over this project wake idle sessions on this machine? [y/N] The other person will see the names of your sessions in this folder (a session is named after its folder unless your agent renames it), whether each one is working, idle or away and since when, whether a message can wake it, and how many of your machines take part.
+Add this machine to project "shop-api"? [y/N] None of your machines in the project is online. This one joins by itself as soon as one is.
+falar project shows when it is in.

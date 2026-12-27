@@ -1,0 +1,351 @@
+{
+  "projects": [
+    {
+      "id": "3f9a6c1207b84d5e9a0b1c2d3e4f5a6b",
+      "label": "mara",
+      "state": "active",
+      "paused": null,
+      "role": "inviter",
+      "folder": "/home/ada/shop-api",
+      "covers": "repository",
+      "folder_name": null,
+      "problem": null,
+      "files_in": false,
+      "files_out": true,
+      "wake_enabled": true,
+      "unread": 2,
+      "expires_at": null,
+      "ended_reason": null,
+      "machines": [
+        {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "device_id": "le5by7rccacqaaaaaaaaaaaaaa",
+          "name": "laptop",
+          "this_device": true,
+          "online": true,
+          "unproven": false
+        },
+        {
+          "id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "device_id": "cjc36curgmeaaaaaaaaaaaaaaa",
+          "name": "desk",
+          "this_device": false,
+          "online": true,
+          "unproven": false
+        },
+        {
+          "id": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+          "device_id": "o4yqyaaaaaaaaaaaaaaaaaaaaa",
+          "name": "old desk",
+          "this_device": false,
+          "online": false,
+          "unproven": false
+        }
+      ],
+      "other_machines": 2,
+      "other_online": 1,
+      "sessions": [
+        {
+          "id": "08ef09e766867516fb06839466484667",
+          "name": "laptop/issue-42-login",
+          "status": "active",
+          "hidden": false,
+          "needs_restart": false
+        },
+        {
+          "id": "dacf84ce0b6e4f6a8c2d1e9f7a3b5c40",
+          "name": "laptop/notes",
+          "status": "idle",
+          "hidden": true,
+          "needs_restart": false
+        },
+        {
+          "id": "ac397e40c1d2e3f405162738495a6b7c",
+          "name": "laptop/review",
+          "status": "idle",
+          "hidden": false,
+          "needs_restart": true
+        }
+      ],
+      "other_sessions": [
+        {
+          "id": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5",
+          "name": "coordinator",
+          "status": "idle",
+          "since_at": "2026-12-20T22:06:00Z",
+          "can_wake": true
+        },
+        {
+          "id": "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6",
+          "name": "issue-51-api",
+          "status": "active",
+          "since_at": "2026-12-20T22:38:00Z",
+          "can_wake": false
+        },
+        {
+          "id": "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7",
+          "name": "tests",
+          "status": "offline",
+          "since_at": "2026-12-18T20:40:00Z",
+          "can_wake": false
+        }
+      ]
+    },
+    {
+      "id": "41d07be2c9f84a63b5d1e2f3a4b5c6d7",
+      "label": "globex",
+      "state": "paused",
+      "paused": "own",
+      "role": "redeemer",
+      "folder": "/home/ada/globex/web",
+      "covers": "folder",
+      "folder_name": null,
+      "problem": "the folder is gone or was moved",
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": null,
+      "ended_reason": null,
+      "machines": [
+        {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "device_id": "le5by7rccacqaaaaaaaaaaaaaa",
+          "name": "laptop",
+          "this_device": true,
+          "online": true,
+          "unproven": false
+        },
+        {
+          "id": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+          "device_id": "cjc36curgmeaaaaaaaaaaaaaaa",
+          "name": "desk",
+          "this_device": false,
+          "online": true,
+          "unproven": false
+        }
+      ],
+      "other_machines": 1,
+      "other_online": 0,
+      "sessions": [],
+      "other_sessions": []
+    },
+    {
+      "id": "52e18cf3da095b74c6e2f3a4b5c6d7e8",
+      "label": "initech",
+      "state": "paused",
+      "paused": "other",
+      "role": "inviter",
+      "folder": "/home/ada/initech",
+      "covers": "repository",
+      "folder_name": null,
+      "problem": null,
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": null,
+      "ended_reason": null,
+      "machines": [
+        {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "device_id": "le5by7rccacqaaaaaaaaaaaaaa",
+          "name": "laptop",
+          "this_device": true,
+          "online": true,
+          "unproven": false
+        }
+      ],
+      "other_machines": 1,
+      "other_online": 1,
+      "sessions": [],
+      "other_sessions": []
+    },
+    {
+      "id": "63f29d04eb1a6c85d7f3a4b5c6d7e8f9",
+      "label": "acme",
+      "state": "invited",
+      "paused": null,
+      "role": "inviter",
+      "folder": "/home/ada/acme",
+      "covers": "repository",
+      "folder_name": null,
+      "problem": null,
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": "2026-12-26T09:30:00Z",
+      "ended_reason": null,
+      "machines": [
+        {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "device_id": "le5by7rccacqaaaaaaaaaaaaaa",
+          "name": "laptop",
+          "this_device": true,
+          "online": true,
+          "unproven": false
+        }
+      ],
+      "other_machines": 0,
+      "other_online": 0,
+      "sessions": [],
+      "other_sessions": []
+    },
+    {
+      "id": "7403ae15fc2b7d96e804b5c6d7e8f90a",
+      "label": "hooli",
+      "state": "redeemed",
+      "paused": null,
+      "role": "inviter",
+      "folder": "/home/ada/hooli",
+      "covers": "repository",
+      "folder_name": null,
+      "problem": null,
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": "2026-12-26T09:30:00Z",
+      "ended_reason": null,
+      "machines": [
+        {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "device_id": "le5by7rccacqaaaaaaaaaaaaaa",
+          "name": "laptop",
+          "this_device": true,
+          "online": true,
+          "unproven": false
+        }
+      ],
+      "other_machines": 0,
+      "other_online": 0,
+      "sessions": [],
+      "other_sessions": []
+    },
+    {
+      "id": "8514bf260d3c8ea7f915c6d7e8f90a1b",
+      "label": "piper",
+      "state": "redeemed",
+      "paused": null,
+      "role": "redeemer",
+      "folder": "/home/ada/piper",
+      "covers": "repository",
+      "folder_name": null,
+      "problem": null,
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": "2026-12-26T09:30:00Z",
+      "ended_reason": null,
+      "machines": [
+        {
+          "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "device_id": "le5by7rccacqaaaaaaaaaaaaaa",
+          "name": "laptop",
+          "this_device": true,
+          "online": true,
+          "unproven": false
+        }
+      ],
+      "other_machines": 0,
+      "other_online": 0,
+      "sessions": [],
+      "other_sessions": []
+    },
+    {
+      "id": "9625c0371e4d9fb80a26d7e8f90a1b2c",
+      "label": "shop-api",
+      "state": "available",
+      "paused": null,
+      "role": "inviter",
+      "folder": null,
+      "covers": null,
+      "folder_name": "shop-api",
+      "problem": null,
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": null,
+      "ended_reason": null,
+      "machines": [
+        {
+          "id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "device_id": "cjc36curgmeaaaaaaaaaaaaaaa",
+          "name": "desk",
+          "this_device": false,
+          "online": true,
+          "unproven": false
+        },
+        {
+          "id": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+          "device_id": "o4yqyaaaaaaaaaaaaaaaaaaaaa",
+          "name": "old desk",
+          "this_device": false,
+          "online": false,
+          "unproven": false
+        }
+      ],
+      "other_machines": 0,
+      "other_online": 0,
+      "sessions": [],
+      "other_sessions": []
+    },
+    {
+      "id": "a736d1482f5ea0c91b37e8f90a1b2c3d",
+      "label": null,
+      "state": "joining",
+      "paused": null,
+      "role": "inviter",
+      "folder": null,
+      "covers": null,
+      "folder_name": null,
+      "problem": null,
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": null,
+      "ended_reason": null,
+      "machines": [
+        {
+          "id": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+          "device_id": "o4yqyaaaaaaaaaaaaaaaaaaaaa",
+          "name": "old desk",
+          "this_device": false,
+          "online": false,
+          "unproven": false
+        }
+      ],
+      "other_machines": 0,
+      "other_online": 0,
+      "sessions": [],
+      "other_sessions": []
+    },
+    {
+      "id": "d0a6147f528bd3fc4e60",
+      "label": null,
+      "state": "elsewhere",
+      "paused": null,
+      "role": "inviter",
+      "folder": null,
+      "covers": null,
+      "folder_name": null,
+      "problem": null,
+      "files_in": false,
+      "files_out": false,
+      "wake_enabled": false,
+      "unread": 0,
+      "expires_at": null,
+      "ended_reason": null,
+      "machines": [],
+      "other_machines": 0,
+      "other_online": 0,
+      "sessions": [],
+      "other_sessions": []
+    }
+  ],
+  "hidden_ended": 1
+}

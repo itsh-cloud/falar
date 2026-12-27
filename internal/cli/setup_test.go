@@ -1050,12 +1050,12 @@ func TestDenyRulesCoverPrivateFiles(t *testing.T) {
 	d := h.dirs
 	var private []string
 	add := func(dir string) {
-		for _, f := range []string{"keys/keys.json", "keys/links.json", "keys/.keys-1.tmp", "state.db", "state.db-wal", "state.db-shm", "credentials.json"} {
+		for _, f := range []string{"keys/keys.json", "keys/links.json", "keys/projects.json", "keys/.keys-1.tmp", "state.db", "state.db-wal", "state.db-shm", "credentials.json"} {
 			private = append(private, filepath.Join(dir, f))
 		}
 	}
 	add(d.Data)
-	private = append(private, d.KeysFile(), d.LinkKeysFile(), d.StateDB(), d.CredentialsFile(), d.DaemonSocket(), d.AdminSocket())
+	private = append(private, d.KeysFile(), d.LinkKeysFile(), d.ProjectKeysFile(), d.StateDB(), d.CredentialsFile(), d.DaemonSocket(), d.AdminSocket())
 	aside, err := newDataDir(d.Data, daemon.RejoinDirPrefix)
 	if err != nil {
 		t.Fatal(err)

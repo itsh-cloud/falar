@@ -120,6 +120,83 @@ func init() {
 		{path: "link revoke", name: "link revoke LINK", group: groupSessions, summary: "End a link for both sides",
 			minArgs: 1, maxArgs: 1,
 			run: func(c *CLI, ctx context.Context, p parsed) error { return c.linkRevoke(ctx, p.pos[0]) }},
+		{path: "project list", name: "project [list] [--all]", group: groupSessions, summary: "List the projects linked with other people",
+			usage: []string{"project [list] [--all] [--json]"},
+			details: "List the account's project links, each with its folder, your machines, your sessions in it on\n" +
+				"this machine and the other person's sessions. A session or folder that takes no part says why.\n" +
+				"A project this machine is not in is listed with the command that adds it.",
+			flags: []flagSpec{{"--all", "", "Also list ended projects"}, jsonFlag},
+			run: func(c *CLI, ctx context.Context, p parsed) error {
+				return c.listProjects(ctx, p.has("--all"), p.has("--json"))
+			}},
+		{path: "project show", name: "project show PROJECT", group: groupSessions, summary: "Show one project",
+			details: "Show one project in full. An invite nobody has redeemed yet shows only on the terminal, and so\n" +
+				"does the fingerprint of a project you redeemed until it is accepted, for you to read out to\n" +
+				"the person who sent the invite.",
+			usage: []string{"project show PROJECT [--json]"}, flags: []flagSpec{jsonFlag}, minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error {
+				return c.showProject(ctx, p.pos[0], p.has("--json"))
+			}},
+		{path: "project invite", group: groupSessions, summary: "Invite another person to link this folder's project",
+			details: "Create a one-time invite that links the project in the current folder with another person's.\n" +
+				"In a git repository you choose between all of it, with its worktrees, and the current folder.\n" +
+				"Every session in it then takes part. Everything is asked and shown on the terminal.",
+			run: func(c *CLI, ctx context.Context, _ parsed) error { return c.projectInvite(ctx) }},
+		{path: "project redeem", group: groupSessions, summary: "Link this folder's project with an invite you received",
+			details: "Link the project in the current folder with the one an invite is for. The invite, the label\n" +
+				"and what this machine accepts are asked on the terminal, which then shows the fingerprint to\n" +
+				"read out to the person who sent the invite.",
+			run: func(c *CLI, ctx context.Context, _ parsed) error { return c.projectRedeem(ctx) }},
+		{path: "project accept", name: "project accept [PROJECT]", group: groupSessions, summary: "Accept a redeemed project by its fingerprint",
+			details: "Accept PROJECT once the other person has redeemed your invite. Ask them for the fingerprint\n" +
+				"their terminal showed, over a second channel such as a call; it is typed on the terminal.\n" +
+				"PROJECT may be left out: with several waiting, you choose one.",
+			maxArgs: 1,
+			run:     func(c *CLI, ctx context.Context, p parsed) error { return c.projectAccept(ctx, p.first()) }},
+		{path: "project add", name: "project add [PROJECT]", group: groupSessions, summary: "Add this machine to a project of your account",
+			details: "Add this machine to PROJECT, a project link that others of your machines are in. Run it in the\n" +
+				"project's folder on this machine. The other person does not have to do anything. One of your\n" +
+				"machines in the project has to be online for it, and until then this one waits.\n" +
+				"PROJECT may be left out: with several to choose from, you are asked.",
+			maxArgs: 1,
+			run:     func(c *CLI, ctx context.Context, p parsed) error { return c.projectAdd(ctx, p.first()) }},
+		{path: "project scope", name: "project scope PROJECT FLAGS", group: groupSessions,
+			summary: "Change what this machine accepts: --files on|off, --wake on|off",
+			usage:   []string{"project scope PROJECT [--files on|off] [--wake on|off]"},
+			details: "Change what this machine accepts over a project. Give at least one flag; the other setting\n" +
+				"stays. Your other machines have settings of their own.",
+			flags: []flagSpec{
+				{"--files", "on|off", "Accept files over the project"},
+				{"--wake", "on|off", "Let messages over the project wake idle sessions"},
+			},
+			minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.projectScope(ctx, p) }},
+		{path: "project hide", name: "project hide SESSION", group: groupSessions, summary: "Take a session out of its projects",
+			details: "Take SESSION, a live session on this device, out of all its projects. The other person no\n" +
+				"longer sees it, and it neither gets nor sends project messages.",
+			minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.projectHide(ctx, p.pos[0]) }},
+		{path: "project unhide", name: "project unhide SESSION", group: groupSessions, summary: "Let a hidden session take part again",
+			minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.projectUnhide(ctx, p.pos[0]) }},
+		{path: "project remove", name: "project remove MACHINE", group: groupSessions, summary: "Remove one of your machines from a project",
+			usage: []string{"project remove MACHINE [--project PROJECT]"},
+			details: "Remove MACHINE, one of your own, from a project. The project goes on with your other machines.\n" +
+				"A lost machine has to be removed from the account, with falar devices revoke: as long as it is\n" +
+				"in the account, it can join again. MACHINE is a name, an ID or an ID prefix, as DEVICE is.",
+			flags:   []flagSpec{{"--project", "PROJECT", "The project, when the machine is in several"}},
+			minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error {
+				return c.projectRemove(ctx, p.pos[0], p.flags["--project"])
+			}},
+		{path: "project keep", name: "project keep PROJECT", group: groupSessions, summary: "Choose the project that stays active if the plan allows fewer",
+			details: "Choose the project link that stays active first when the account has more than its plan\n" +
+				"allows. After it the oldest ones stay, and the others are paused.",
+			minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.projectKeep(ctx, p.pos[0]) }},
+		{path: "project end", name: "project end PROJECT", group: groupSessions, summary: "End a project link for both of you",
+			minArgs: 1, maxArgs: 1,
+			run: func(c *CLI, ctx context.Context, p parsed) error { return c.projectEnd(ctx, p.pos[0]) }},
 
 		{path: "devices list", name: "devices [list]", group: groupDevices, summary: "List the account's devices and those waiting to join",
 			usage: []string{"devices [list] [--json]"}, flags: []flagSpec{jsonFlag},
@@ -253,7 +330,7 @@ func init() {
 }
 
 // listAliases are the groups whose bare word runs their list command.
-var listAliases = map[string]string{"devices": "devices list", "link": "link list"}
+var listAliases = map[string]string{"devices": "devices list", "link": "link list", "project": "project list"}
 
 func (cmd *command) display() string {
 	if cmd.name != "" {
@@ -319,6 +396,14 @@ type parsed struct {
 	flags map[string]string
 }
 
+// first is the first positional argument, or "" without one.
+func (p parsed) first() string {
+	if len(p.pos) == 0 {
+		return ""
+	}
+	return p.pos[0]
+}
+
 func (p parsed) has(flag string) bool {
 	_, ok := p.flags[flag]
 	return ok
@@ -370,8 +455,8 @@ func usageText() string {
 		b.WriteString("\n" + g + "\n")
 		b.WriteString(overview(func(cmd *command) bool { return cmd.group == g }))
 	}
-	b.WriteString("\nDEVICE, LINK and SESSION take a name or label, a full ID, or a unique ID prefix\n" +
-		"of 4 or more characters. Lists and detail views take --json.\n" +
+	b.WriteString("\nDEVICE, LINK, PROJECT and SESSION take a name or label, a full ID, or a unique ID\n" +
+		"prefix of 4 or more characters. Lists and detail views take --json.\n" +
 		"Run \"falar help COMMAND\" for a command's flags.\n")
 	return b.String()
 }

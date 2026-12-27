@@ -1,0 +1,86 @@
+Project         mara
+ID              3f9a6c12
+State           active
+Folder          /home/ada/shop-api, the whole repository with all its worktrees
+Your machines   laptop (this machine), desk (online), old desk (away)
+Their machines  2, 1 online
+Unread          2 messages
+
+YOUR SESSIONS HERE     STATUS   NOTE
+laptop/issue-42-login  working
+laptop/notes           idle     hidden: falar project unhide laptop/notes undoes it
+laptop/review          idle     takes no part until you restart it: it still runs an older falar
+
+THEIR SESSIONS  STATUS   SINCE             CAN WAKE
+coordinator     idle     34 min ago        yes
+issue-51-api    working  2 min ago         no
+tests           away     2026-12-18 20:40  no
+
+Project         globex
+ID              41d07be2
+State           paused
+                your account has more project links than its plan allows, so no session can send or get messages
+                falar project keep globex puts this one first, falar plan upgrade allows more
+Folder          /home/ada/globex/web, only this folder
+Problem         the folder is gone or was moved
+Your machines   laptop (this machine), desk (online)
+Their machines  1, none online
+Your sessions   none open in this folder on this machine
+Their sessions  none
+
+Project         initech
+ID              52e18cf3
+State           paused
+                the other person's account has more project links than its plan allows, so no session can send or get messages
+                only they can change that; falar project keep gives its place to another of your projects
+Folder          /home/ada/initech, the whole repository with all its worktrees
+Your machines   laptop (this machine)
+Their machines  1, 1 online
+Your sessions   none open in this folder on this machine
+Their sessions  none
+
+Project        acme
+ID             63f29d04
+State          invited
+               nobody has redeemed the invite yet
+               falar project show acme shows it again
+Expires        2026-12-26 09:30
+Folder         /home/ada/acme, the whole repository with all its worktrees
+Your machines  laptop (this machine)
+
+Project        hooli
+ID             7403ae15
+State          redeemed
+               waits for you: falar project accept hooli
+Expires        2026-12-26 09:30
+Folder         /home/ada/hooli, the whole repository with all its worktrees
+Your machines  laptop (this machine)
+
+Project        piper
+ID             8514bf26
+State          redeemed
+               waits until the other person accepts it
+               falar project show piper shows the fingerprint to read out to them
+Expires        2026-12-26 09:30
+Folder         /home/ada/piper, the whole repository with all its worktrees
+Your machines  laptop (this machine)
+
+Project        shop-api
+ID             9625c037
+State          available
+               this machine is not in it
+               to add it, run falar project add shop-api in the project's folder here
+Folder         named shop-api on your other machine
+Your machines  desk (online), old desk (away)
+
+Project        its label is not known here yet
+ID             a736d148
+State          joining
+               this machine joins as soon as another of your machines in the project is online
+Your machines  old desk (away)
+
+Project  its label is not known here yet
+ID       d0a6147f
+State    being set up on another of your machines, finish it there
+
+1 ended project hidden; falar project list --all shows it

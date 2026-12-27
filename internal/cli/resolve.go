@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -43,6 +45,9 @@ var (
 	kindDevice  = kind{one: "device", many: "devices", name: "name", minPrefix: daemon.MinDevicePrefix, isID: isDeviceID}
 	kindWaiting = kind{one: "waiting device", many: "waiting devices", minPrefix: daemon.MinWaitingPrefix, isID: isDeviceID}
 	kindLink    = kind{one: "link", many: "links", name: "label", minPrefix: minPrefix, isID: isLinkID}
+	kindProject = kind{one: "project", many: "projects", name: "label", minPrefix: minPrefix, isID: isLinkID}
+	kindMachine = kind{one: "machine of yours in a project", many: "machines of yours in a project", name: "name",
+		minPrefix: daemon.MinDevicePrefix, isID: isDeviceID}
 	kindSession = kind{one: "live session on this device", many: "live sessions on this device", name: "name", minPrefix: minPrefix,
 		isID: api.ValidID}
 )
@@ -195,6 +200,64 @@ func resolveLink(arg string, links []daemon.LinkInfo) (daemon.LinkInfo, error) {
 		return daemon.LinkInfo{}, err
 	}
 	return links[i], nil
+}
+
+// resolveProject returns the project arg names; only one that has not ended
+// is named by its label.
+func resolveProject(arg string, list []daemon.ProjectInfo) (daemon.ProjectInfo, error) {
+	items := make([]candidate, len(list))
+	for i, p := range list {
+		items[i] = candidate{id: p.ID, name: p.Label, named: p.Label != "" && p.State != daemon.ProjectEnded}
+	}
+	i, err := resolve(arg, kindProject, items)
+	if err != nil {
+		return daemon.ProjectInfo{}, err
+	}
+	return list[i], nil
+}
+
+// machineKey identifies an own machine across projects: its device ID or, for
+// one without a device or a proof of it, its member ID.
+func machineKey(m daemon.ProjectMachine) string {
+	if m.Unproven || m.Device == (devicekey.ID{}) {
+		return m.Member
+	}
+	return m.Device.String()
+}
+
+// resolveMachine returns the machine arg names by its name, its device ID
+// or its member ID. A machine that is in ms several times counts once.
+func resolveMachine(arg string, ms []daemon.ProjectMachine) (daemon.ProjectMachine, error) {
+	var once []daemon.ProjectMachine
+	var items []candidate
+	for _, m := range ms {
+		if m.Member == arg {
+			return m, nil
+		}
+		key := machineKey(m)
+		if !slices.ContainsFunc(items, func(c candidate) bool { return c.id == key }) {
+			once = append(once, m)
+			name := m.Name
+			if m.Revoked {
+				name = revokedMachine
+			}
+			items = append(items, candidate{id: key, name: name, named: m.Name != "" && !m.Unproven})
+		}
+	}
+	i, err := resolve(arg, kindMachine, items)
+	if err != nil {
+		var unproven []string
+		for _, m := range ms {
+			if m.Unproven && (sameName(m.Name, arg) || len(arg) >= kindMachine.minPrefix && strings.HasPrefix(m.Device.String(), arg)) {
+				unproven = append(unproven, m.Member)
+			}
+		}
+		if len(unproven) > 0 {
+			err = errors.New(daemon.TextUnprovenMachine(arg, unproven))
+		}
+		return daemon.ProjectMachine{}, err
+	}
+	return once[i], nil
 }
 
 // resolveSession returns the live session of this device arg names.

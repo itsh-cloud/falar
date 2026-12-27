@@ -125,6 +125,8 @@ type fakeAdmin struct {
 	asking     []string // sessions allowed to ask again
 	// invites answers LinkInviteAgain by link ID.
 	invites map[string]daemon.LinkInvite
+
+	fakeProjects
 }
 
 // opAnswer is a confirmation of the operation id.

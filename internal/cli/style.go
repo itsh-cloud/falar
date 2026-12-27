@@ -124,6 +124,11 @@ var (
 		daemon.LinkActive: roleOK, daemon.LinkInvited: roleWarn, daemon.LinkRedeeming: roleWarn,
 		daemon.LinkRedeemed: roleWarn, daemon.LinkEnded: roleDim,
 	}
+	projectStates = map[string]role{
+		daemon.ProjectActive: roleOK, daemon.ProjectInvited: roleWarn, daemon.ProjectRedeeming: roleWarn,
+		daemon.ProjectRedeemed: roleWarn, daemon.ProjectAvailable: roleWarn, daemon.ProjectJoining: roleWarn,
+		daemon.ProjectPaused: roleWarn, daemon.ProjectEnded: roleDim,
+	}
 )
 
 // stateCell is a state in its role from roles; an unknown one unstyled.

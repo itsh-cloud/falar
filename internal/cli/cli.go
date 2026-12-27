@@ -72,6 +72,20 @@ type adminAPI interface {
 	DeclineOp(context.Context, string, daemon.OpDecline) error
 	LinkInviteAgain(context.Context, string) (daemon.LinkInvite, error)
 	AllowAsking(context.Context, string) error
+	Projects(context.Context) ([]daemon.ProjectInfo, error)
+	ProjectFolders(context.Context, string) ([]daemon.ProjectFolder, error)
+	ProjectInvite(context.Context, daemon.ProjectInviteReq) (daemon.ProjectInvite, error)
+	ProjectInviteAgain(context.Context, string) (daemon.ProjectInvite, error)
+	ProjectRedeem(context.Context, daemon.ProjectRedeemReq) (daemon.ProjectInfo, error)
+	ProjectFingerprint(context.Context, string) (daemon.ProjectFingerprint, error)
+	ProjectAccept(context.Context, string, daemon.ProjectAcceptReq) (daemon.ProjectInfo, error)
+	ProjectAdd(context.Context, daemon.ProjectAddReq) (daemon.ProjectInfo, error)
+	ProjectScope(context.Context, string, daemon.ProjectScope) (daemon.ProjectInfo, error)
+	ProjectRemove(context.Context, string, string, bool) (daemon.ProjectInfo, error)
+	ProjectKeep(context.Context, string) (daemon.ProjectInfo, error)
+	ProjectEnd(context.Context, string, bool) (daemon.ProjectInfo, error)
+	HideFromProjects(context.Context, string) error
+	ShowInProjects(context.Context, string) error
 }
 
 // daemonAPI is the part of the daemon socket the CLI uses.

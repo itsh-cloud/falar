@@ -1,0 +1,13 @@
+Plan:  Free
+
+LIMIT                               USED  ALLOWED
+Machines                               2        2
+Project links                          3        1
+Size of a file                             10 MiB
+File uploads this month (UTC)  120.5 MiB    1 GiB
+Files waiting on the relay         3 MiB  100 MiB
+
+The account has more project links than its plan allows, so some are paused. falar project shows which, falar project keep chooses the one that stays active first.
+
+Pro costs 7 EUR a month or 70 EUR a year, VAT included: 10 machines, 20 project links, files of up to 25 MiB, 25 GiB of uploads a month, 1 GiB of files waiting.
+falar plan upgrade buys it.

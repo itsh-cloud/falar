@@ -47,7 +47,7 @@ func TestHelpTexts(t *testing.T) {
 		}
 		texts[cmd.path] = cmd.helpText()
 	}
-	for _, g := range []string{"devices", "link"} {
+	for _, g := range []string{"devices", "link", "project"} {
 		texts["group "+g] = groupHelp(g)
 	}
 	for name, text := range texts {
@@ -61,6 +61,8 @@ func TestHelpTexts(t *testing.T) {
 	checkGolden(t, "help-login", commandAt("login").helpText())
 	checkGolden(t, "help-link-scope", commandAt("link scope").helpText())
 	checkGolden(t, "help-devices", groupHelp("devices"))
+	checkGolden(t, "help-project", groupHelp("project"))
+	checkGolden(t, "help-project-remove", commandAt("project remove").helpText())
 	checkGolden(t, "help-plan-upgrade", commandAt("plan upgrade").helpText())
 }
 

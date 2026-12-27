@@ -1,0 +1,21 @@
+Project         mara
+ID              3f9a6c1207b84d5e9a0b1c2d3e4f5a6b
+State           active
+Folder          /home/ada/shop-api, the whole repository with all its worktrees
+Your machines   laptop (this machine), desk (online), old desk (away)
+Their machines  2, 1 online
+Role            you sent the invite
+Files in        no: this machine takes text only
+Files out       yes: the other person takes files
+Wake            on: their messages wake idle sessions on this machine
+Unread          2 messages
+
+YOUR SESSIONS HERE     ID                                STATUS   NOTE
+laptop/issue-42-login  08ef09e766867516fb06839466484667  working
+laptop/notes           dacf84ce0b6e4f6a8c2d1e9f7a3b5c40  idle     hidden: falar project unhide laptop/notes undoes it
+laptop/review          ac397e40c1d2e3f405162738495a6b7c  idle     takes no part until you restart it: it still runs an older falar
+
+THEIR SESSIONS  ID                                STATUS   SINCE             CAN WAKE
+coordinator     d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5  idle     34 min ago        yes
+issue-51-api    e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6  working  2 min ago         no
+tests           f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7  away     2026-12-18 20:40  no

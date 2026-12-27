@@ -1,0 +1,7 @@
+Usage: falar project remove MACHINE [--project PROJECT]
+
+Remove MACHINE, one of your own, from a project. The project goes on with your other machines.
+A lost machine has to be removed from the account, with falar devices revoke: as long as it is
+in the account, it can join again. MACHINE is a name, an ID or an ID prefix, as DEVICE is.
+
+  --project PROJECT  The project, when the machine is in several
