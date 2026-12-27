@@ -241,6 +241,9 @@ func (s *Stream) setTransport(t Transport, probe func(context.Context) bool) {
 		}
 	}
 	s.mu.Unlock()
+	if t != "" && s.c.onConnected != nil {
+		s.c.onConnected()
+	}
 }
 
 // Recheck tells the stream that the network may have changed. It returns at

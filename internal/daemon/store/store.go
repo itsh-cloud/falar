@@ -937,6 +937,23 @@ func (s *Store) MarkRetry(id string, next time.Time) error {
 	return s.exec("UPDATE outbox SET attempts = attempts + 1, next_try = ? WHERE id = ?", unix(next), id)
 }
 
+// MarkDue makes the envelopes ids of both outboxes due at now.
+func (s *Store) MarkDue(ids []string, now time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.Update(func(tx *Tx) error {
+		for _, id := range ids {
+			for _, table := range []string{"outbox", "xlink_outbox"} {
+				if _, err := tx.tx.Exec("UPDATE "+table+" SET next_try = min(next_try, ?) WHERE id = ?", unix(now), id); err != nil {
+					return fmt.Errorf("store: %w", err)
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // HeldEnvelope is an envelope from a sender the verified chain does not
 // know yet, kept until a sync can tell.
 type HeldEnvelope struct {
@@ -2024,6 +2041,11 @@ func (s *Store) PendingFiles(now time.Time) ([]PendingFile, error) {
 func (s *Store) RetryFile(row int64, idx int, next time.Time) error {
 	return s.exec("UPDATE inbox_files SET attempts = attempts + 1, next_try = ? WHERE row = ? AND idx = ? AND state = 'pending'",
 		unix(next), row, idx)
+}
+
+// MarkFileDue makes the pending file idx of inbox row due at now.
+func (s *Store) MarkFileDue(row int64, idx int, now time.Time) error {
+	return s.exec("UPDATE inbox_files SET next_try = min(next_try, ?) WHERE row = ? AND idx = ? AND state = 'pending'", unix(now), row, idx)
 }
 
 // SetLocalName records the name a landing of file idx of inbox row is

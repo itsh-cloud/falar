@@ -71,6 +71,8 @@ type Client struct {
 	// answered is when the relay last answered, in unix nanoseconds.
 	answered atomic.Int64
 	onPaused func()
+	// onConnected is called each time a stream connects.
+	onConnected func()
 }
 
 // New returns a client for the relay at base, authenticating with token
@@ -112,6 +114,11 @@ func New(base, token string, hc *http.Client) (*Client, error) {
 // paused. The stream reports its own in Err. It is set before the first
 // request.
 func (c *Client) OnPaused(f func()) { c.onPaused = f }
+
+// OnConnected has f called each time a stream of this client connects,
+// after every gap again. f must not block. It is set before the first
+// stream.
+func (c *Client) OnConnected(f func()) { c.onConnected = f }
 
 // LastAnswer returns when the relay last answered anything: an HTTP answer
 // of any status, or a stream frame. It is zero before the first answer.
