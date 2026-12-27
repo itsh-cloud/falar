@@ -72,8 +72,13 @@ type fakeProjects struct {
 	sent  []project.Header // of the envelopes taken, in order
 	ids   map[string]bool
 	blobs map[string]fakeBlob
-	cut   bool // file transfers break off halfway
-	old   bool // a relay without project links
+	// forged has the members whose name a test signed a text in. Control
+	// envelopes for them get lost: they never sent the text, so its
+	// acknowledgement would have them block the machine it comes from, which
+	// can end the project.
+	forged map[project.MemberID]bool
+	cut    bool // file transfers break off halfway
+	old    bool // a relay without project links
 	// hang holds up a request about project id for as long as it runs.
 	hang func(step string, dev devicekey.ID, id string)
 }
@@ -473,7 +478,9 @@ func (f *fakeRelay) projectPost(ps *fakeProjects, w http.ResponseWriter, r *http
 		if !ps.ids[p.id+h.ID] {
 			ps.ids[p.id+h.ID] = true
 			ps.sent = append(ps.sent, h)
-			to.relay.projectQueue(to.dev, p.id, in.Envelope)
+			if h.Kind != project.KindControl || !ps.forged[h.To] {
+				to.relay.projectQueue(to.dev, p.id, in.Envelope)
+			}
 		}
 		writeJSON(w, api.Sent{ID: h.ID})
 		return
