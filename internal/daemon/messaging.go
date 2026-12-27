@@ -352,11 +352,11 @@ func (d *daemon) postOut(ctx context.Context, o store.Outgoing) bool {
 	return false
 }
 
-// postOwn is post, and once more after a report of the sending session when
-// the relay answers bad_request. The relay answers so when it does not know
-// that session: its report may still be under way, or the relay dropped the
-// session while this device was offline for a week. A report that cannot be
-// made now is the result, so the message waits instead of being refused.
+// postOwn is post. When the relay answers bad_request, it reports the sending
+// session and posts once more: the relay may not know the session, since its
+// report is still under way or the relay deleted it after a week offline. When
+// the report fails for now, its error is returned, so the message waits and
+// does not count as refused.
 func (d *daemon) postOwn(ctx context.Context, id string, e envelope.Envelope) error {
 	ctx, cancel := context.WithTimeout(ctx, ownTimeout)
 	defer cancel()

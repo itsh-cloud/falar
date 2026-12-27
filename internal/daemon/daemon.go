@@ -81,8 +81,8 @@ type config struct {
 	pauseRetry    time.Duration // between the stream tries of a paused device
 	announceDelay time.Duration // from an own link's acceptance to its announcement
 
-	// releaseSpread is the most a reconnect waits before what waits out its
-	// own backoff is due.
+	// releaseSpread bounds the random delay from a reconnect to the release
+	// of what waits out its own backoff.
 	releaseSpread time.Duration
 	// watchNet calls its function after a change of network until its
 	// context ends; nil: watchNetwork.

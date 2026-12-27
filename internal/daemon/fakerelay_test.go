@@ -76,7 +76,7 @@ type fakeRelay struct {
 	controlHook  func(from devicekey.ID, e envelope.Envelope) *sendAnswer // control envelopes
 	ackHook      func(dev devicekey.ID, upTo uint64)
 	sessionsHook func([]api.Session) []api.Session
-	sessionsCut  int                // so many lists break off halfway
+	sessionsCut  int                // how many more lists break off halfway
 	putHook      func(api.Session)  // runs before a session update is stored
 	rawBody      map[string][]byte  // GET path to a raw answer body
 	readyDelay   time.Duration      // before each stream's ready

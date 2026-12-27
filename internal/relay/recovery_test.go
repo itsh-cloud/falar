@@ -24,7 +24,7 @@ import (
 	"falar.dev/falar/protocol/envelope"
 )
 
-// scale is how much faster than in use these tests run.
+// scale is what these tests divide the real limits by.
 const scale = 10
 
 // scaledTiming returns the real limits, scaled.
@@ -263,7 +263,7 @@ func TestSendsRecoverFromSilentConnection(t *testing.T) {
 		}
 	}
 	took := time.Since(start)
-	t.Logf("a send got through after %v (in use: %v), %d failed", took, scale*took, failed)
+	t.Logf("a send got through after %v (unscaled: %v), %d failed", took, scale*took, failed)
 }
 
 // Each of the two ways out of a dead HTTP/2 connection works alone.
@@ -480,7 +480,7 @@ func TestSilentStreamDialsSameTransport(t *testing.T) {
 			start := time.Now()
 			within(t, 20*time.Second, "the stream to come back", func() bool { return len(r.transports()) > before })
 			took := time.Since(start)
-			t.Logf("back on %s after %v (in use: %v)", tr, took, scale*took)
+			t.Logf("back on %s after %v (unscaled: %v)", tr, took, scale*took)
 			eventually(t, "the stream again", func() bool { return s.Transport() == tr })
 			if got := r.transports()[before:]; !slices.Equal(got, []string{string(tr)}) {
 				t.Fatalf("connections after the cut %v, want %s once", got, tr)
@@ -560,7 +560,7 @@ func TestRecheck(t *testing.T) {
 		start := time.Now()
 		s.Recheck()
 		eventually(t, "a new WebSocket", func() bool { return slices.Equal(r.transports(), []string{"ws", "ws"}) })
-		t.Logf("reopened after %v (in use: %v)", time.Since(start), scale*time.Since(start))
+		t.Logf("reopened after %v (unscaled: %v)", time.Since(start), scale*time.Since(start))
 	})
 	t.Run("a live connection stays", func(t *testing.T) {
 		t.Parallel()
@@ -637,7 +637,7 @@ func TestTunnel(t *testing.T) {
 			}
 			connected := len(f.dialLog())
 			f.lose()
-			// Four minutes in use: by then a doubled backoff is at a minute.
+			// Four minutes unscaled: by then a doubled backoff is at a minute.
 			time.Sleep(24*time.Second + more*time.Millisecond)
 			if s.Transport() != "" {
 				t.Fatal("still connected without an uplink")
@@ -657,7 +657,7 @@ func TestTunnel(t *testing.T) {
 				t.Fatal(err)
 			}
 			took := time.Since(start)
-			t.Logf("sent %v after the uplink came back (in use: %v)", took, scale*took)
+			t.Logf("sent %v after the uplink came back (unscaled: %v)", took, scale*took)
 			if took > goal {
 				t.Errorf("took %v, want at most %v", took, goal)
 			}

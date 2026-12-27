@@ -60,8 +60,8 @@ type Client struct {
 	// long is hc without an overall timeout, for streams and long polls,
 	// which are bounded by their own deadlines.
 	long *http.Client
-	// blobs is long for the blob transfers. New gives them connections of
-	// their own, whose pings wait longer.
+	// blobs is long for the blob transfers. Unless New was given a client,
+	// they have connections of their own, whose pings wait longer.
 	blobs *http.Client
 	// tr is the transport of hc and long, nil when New was given a client
 	// with another one.

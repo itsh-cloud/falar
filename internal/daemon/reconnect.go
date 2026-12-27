@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	// releaseSpread is the most a reconnected device waits before it sends
+	// releaseSpread bounds the random delay before a reconnected device sends
 	// what waited: a relay that restarts gets its devices back all at once.
 	releaseSpread = 3 * time.Second
 	// releaseGap is the least time between two releases, so a stream that
@@ -40,7 +40,7 @@ func (w *ownWaits[K]) set(id K, own bool, began time.Time) {
 }
 
 // take returns the IDs whose attempt began before at and forgets them. One
-// that failed only after at counts too: it was dialled without a network.
+// that failed only after at counts too: it began before the network was back.
 func (w *ownWaits[K]) take(at time.Time) []K {
 	w.mu.Lock()
 	defer w.mu.Unlock()
