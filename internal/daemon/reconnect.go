@@ -16,9 +16,9 @@ const (
 )
 
 // ownWaits holds what waits out this device's own backoff, as opposed to a
-// wait the relay asked for, with the time the failed attempt began. It is
-// kept in memory only: after a restart nothing tells the two apart, and
-// every stored wait is kept.
+// wait the relay asked for, with the time the failed attempt began (for a
+// file, see fileBackoff). It is kept in memory only: after a restart nothing
+// tells the two apart, and every stored wait is kept.
 type ownWaits[K comparable] struct {
 	mu    sync.Mutex
 	began map[K]time.Time
@@ -132,7 +132,7 @@ func (d *daemon) releaseFetches(at time.Time) {
 // releaseUploads is releaseOutbox for the uploads in retry.
 func releaseUploads(retry map[string]fileRetry, at time.Time) {
 	for id, r := range retry {
-		if !r.asked && r.began.Before(at) {
+		if r.from.Before(at) {
 			r.next = time.Time{}
 			retry[id] = r
 		}

@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -189,7 +192,88 @@ func TestReconnectReleases(t *testing.T) {
 				t.Fatalf("%d tries, want none before retry_after", got-tries)
 			}
 		})
+		if strings.HasSuffix(name, "messages") {
+			continue // they wait out the retry_after alone
+		}
+		t.Run(name+" after a short retry_after", func(t *testing.T) {
+			t.Parallel()
+			var r refusals
+			tn, n, through := start(t, &r, 1)
+			eventually(t, "the refusal", func() bool { return r.tries.Load() == tries })
+			r.open.Store(true)
+			time.Sleep(1500 * time.Millisecond)
+			if r.tries.Load() != tries {
+				t.Fatal("a try before the reconnect")
+			}
+			reconnect(t, tn, n)
+			within(t, fileRetryBase/2, "the file", through)
+		})
 	}
+}
+
+// TestReconnectSparesCutTransfer cuts a transfer halfway: the relay counted
+// it, so the next one waits out its backoff in spite of a reconnect. The
+// wait counts from the end of the transfer, which ran longer than it.
+func TestReconnectSparesCutTransfer(t *testing.T) {
+	for _, name := range []string{"upload", "download"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var clk testClock
+			tn, a, sa, b, sb := newPair(t, func(c *config) { slowRetries(c); withClock(&clk)(c) })
+			n, blobs := a, tn.relay.blobs
+			var r refusals
+			r.open.Store(true) // it only counts
+			transfer := func() { clk.add(2 * fileRetryBase); r.refused() }
+			if name == "download" {
+				n = b
+				blobs.setHooks(nil, func(ct []byte) ([]byte, *sendAnswer) { transfer(); return ct, nil })
+				blobs.cutGets.Store(true)
+			} else {
+				blobs.setHooks(func() *sendAnswer { transfer(); return nil }, nil)
+				blobs.cutPuts.Store(true)
+			}
+			sendFiles(t, a, sa.ID, sb.ID, "", writeFile(t, t.TempDir(), "f.txt", []byte(strings.Repeat("f", 1000))))
+			eventually(t, "the transfer", func() bool { return r.tries.Load() == 1 })
+			time.Sleep(time.Second) // several passes of the loop
+			if got := r.tries.Load(); got != 1 {
+				t.Fatalf("%d transfers before the reconnect, want the second one to wait", got)
+			}
+			blobs.cutGets.Store(false)
+			blobs.cutPuts.Store(false)
+			reconnect(t, tn, n)
+			time.Sleep(time.Second)
+			if got := r.tries.Load(); got != 1 {
+				t.Fatalf("%d transfers, want the second one to wait", got)
+			}
+		})
+	}
+}
+
+// An upload that found no network goes out on the reconnect.
+func TestReconnectReleasesUndialledUpload(t *testing.T) {
+	t.Parallel()
+	var down atomic.Bool
+	tn, a, sa, b, sb := newPair(t, func(c *config) {
+		slowRetries(c)
+		rc, err := relay.New(c.creds.Relay, c.creds.DeviceToken, &http.Client{Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if down.Load() {
+					return nil, errors.New("no route to host")
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.relay = rc
+	})
+	a.knows(sb.ID)
+	down.Store(true)
+	tn.relay.srv.CloseClientConnections()
+	sendFiles(t, a, sa.ID, sb.ID, "", writeFile(t, t.TempDir(), "f.txt", []byte("f")))
+	time.Sleep(time.Second)
+	down.Store(false)
+	within(t, 25*time.Second, "the file", func() bool { return b.unread(sb.ID) == 1 })
 }
 
 // longWaits reports whether n stores a wait of more than half an hour.

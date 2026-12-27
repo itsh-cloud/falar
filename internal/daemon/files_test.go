@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,8 @@ type fakeBlobs struct {
 	// getHook may block, replace the served bytes or refuse a download.
 	getHook func(b []byte) ([]byte, *sendAnswer)
 	putGate chan struct{} // while set, uploads wait for it to close
+	// While set, a transfer breaks off in the middle of the file.
+	cutPuts, cutGets atomic.Bool
 }
 
 func newFakeBlobs() *fakeBlobs { return &fakeBlobs{data: map[string][]byte{}} }
@@ -53,6 +56,10 @@ func (b *fakeBlobs) put(w http.ResponseWriter, r *http.Request, _ devicekey.ID) 
 			writeRelayError(w, ans.code, ans.retryAfter)
 			return
 		}
+	}
+	if b.cutPuts.Load() {
+		_, _ = io.CopyN(io.Discard, r.Body, r.ContentLength/2)
+		panic(http.ErrAbortHandler)
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil || int64(len(body)) != r.ContentLength {
@@ -96,6 +103,12 @@ func (b *fakeBlobs) get(w http.ResponseWriter, r *http.Request, _ devicekey.ID) 
 		}
 	}
 	w.Header().Set("Content-Type", api.BlobContentType)
+	if b.cutGets.Load() {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write(body[:len(body)/2])
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	}
 	_, _ = w.Write(body)
 }
 

@@ -255,7 +255,7 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 		d.failFile(ctx, p, "the relay no longer holds the file", false)
 		return
 	default:
-		d.retryFile(p, now, began, err)
+		d.retryFile(p, began, err, errors.Is(err, relay.ErrTransferCut))
 		return
 	}
 	plain, err := filecrypt.Decrypt(ct, p.Ref)
@@ -273,7 +273,7 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 		d.failFile(ctx, p, "the message names no valid session", true)
 		return
 	case err != nil:
-		d.retryFile(p, now, began, err)
+		d.retryFile(p, began, err, true)
 		return
 	}
 	err, cerr := d.store.LandFile(p.Row, p.Idx, name, path)
@@ -300,10 +300,12 @@ func (d *daemon) fileReader(p store.PendingFile) {
 	}
 }
 
-func (d *daemon) retryFile(p store.PendingFile, now, began time.Time, err error) {
-	next := ceilSecond(now.Add(fileBackoff(p.Attempts+1, err)))
-	d.releases.files.set(fileKey{p.Row, p.Idx}, !relayAsked(err), began)
-	if err := d.store.RetryFile(p.Row, p.Idx, next); err != nil {
+// retryFile schedules the next try of p after one that began at began. moved
+// says whether bytes of the file arrived.
+func (d *daemon) retryFile(p store.PendingFile, began time.Time, err error, moved bool) {
+	wait, from := fileBackoff(p.Attempts+1, err, began, moved)
+	d.releases.files.set(fileKey{p.Row, p.Idx}, true, from)
+	if err := d.store.RetryFile(p.Row, p.Idx, ceilSecond(d.now().Add(wait))); err != nil {
 		d.log.Error("cannot reschedule a file", "err", err)
 	}
 	d.logThrottled("cannot fetch a received file", errors.New(cutForLog(err.Error())))
