@@ -22,7 +22,7 @@ var errBinaryFrame = errors.New("relay: binary WebSocket frame")
 // after a frame, or while the consumer takes an event, it asks again.
 func pingWS(ctx context.Context, conn *websocket.Conn, reading *atomic.Int64, limit time.Duration) bool {
 	for {
-		began := int64(time.Since(epoch))
+		began := sinceEpoch()
 		pctx, cancel := context.WithTimeout(ctx, limit)
 		err := conn.Ping(pctx)
 		late := pctx.Err() != nil
@@ -65,7 +65,7 @@ func (s *Stream) runWS(ctx context.Context, after uint64) (alive bool, err error
 	}
 	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(api.MaxFrame)
-	var reading atomic.Int64 // when the current read began, since epoch; 0 outside one
+	var reading atomic.Int64 // sinceEpoch of the current read's start; 0 outside one
 	s.setTransport(TransportWS, func(ctx context.Context) bool { return pingWS(ctx, conn, &reading, t.check) })
 
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -85,7 +85,7 @@ func (s *Stream) runWS(ctx context.Context, after uint64) (alive bool, err error
 		// The silence limit runs only while waiting for a frame, not while
 		// the consumer takes an event.
 		rctx, rcancel := context.WithTimeout(ctx, t.silence)
-		reading.Store(int64(time.Since(epoch)))
+		reading.Store(sinceEpoch())
 		typ, b, err := conn.Read(rctx)
 		reading.Store(0)
 		silent := errors.Is(rctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil

@@ -2,14 +2,18 @@ package relay
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"falar.dev/falar/protocol/api"
@@ -233,24 +237,26 @@ func (s *Stream) Transport() Transport {
 func (s *Stream) setTransport(t Transport, probe func(context.Context) bool) {
 	s.mu.Lock()
 	s.transport, s.probe = t, probe
-	if t != "" {
-		select {
-		case <-s.connected:
-		default:
-			close(s.connected)
-		}
-	}
 	s.mu.Unlock()
-	if t != "" && s.c.onConnected != nil {
+	if t == "" {
+		return
+	}
+	select {
+	case <-s.connected:
+	default:
+		close(s.connected)
+	}
+	if s.c.onConnected != nil {
 		s.c.onConnected()
 	}
 }
 
 // Recheck tells the stream that the network may have changed. It returns at
 // once. An open WebSocket is pinged and dialled again when no answer comes;
-// SSE and polls are watched by the pings of their HTTP/2 connection. With
-// nothing open, the stream dials now instead of waiting out its backoff,
-// but never cuts short a wait the relay asked for.
+// SSE and polls are left to the pings of their HTTP/2 connection; over
+// HTTP/1.1 only the silence limit ends a dead one. With nothing open, the
+// stream dials now instead of waiting out its backoff, but never cuts short
+// a wait the relay asked for.
 func (s *Stream) Recheck() {
 	select {
 	case s.recheck <- struct{}{}:
@@ -274,12 +280,14 @@ func (s *Stream) watchRechecks(ctx context.Context, cancel context.CancelCauseFu
 			s.mu.Lock()
 			open, probe := s.transport != "", s.probe
 			s.mu.Unlock()
-			if open && (probe == nil || probe(ctx)) {
-				continue
-			}
 			if open {
+				began := time.Now()
+				if probe == nil || probe(ctx) {
+					continue
+				}
 				// The requests' connections went the same way.
-				s.c.tr.dropQuiet(s.c.timing.check)
+				s.c.tr.dropSince(began)
+				s.c.blobs.CloseIdleConnections()
 			}
 			cancel(errRecheck)
 			return
@@ -294,6 +302,48 @@ func (s *Stream) resumeAfter() uint64 {
 	return s.acked
 }
 
+// attempt runs one connection of transport tr. It is cut short when nothing
+// is dialled in time, at upgradeAt unless that is zero, and when a Recheck
+// finds it dead: cause says which. dialled reports whether it reached a
+// server at all.
+func (s *Stream) attempt(ctx context.Context, tr Transport, upgradeAt time.Time) (alive, dialled bool, cause, err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	// WebSocket and SSE limit their dial themselves; a poll would take the
+	// whole silence limit for it.
+	var reached atomic.Bool
+	dialLimit := time.AfterFunc(s.c.timing.connect, func() {
+		if !reached.Load() {
+			cancel(errStalled)
+		}
+	})
+	defer dialLimit.Stop()
+	if !upgradeAt.IsZero() {
+		upgrade := time.AfterFunc(time.Until(upgradeAt), func() { cancel(errUpgrade) })
+		defer upgrade.Stop()
+	}
+	s.mu.Lock()
+	s.shown, s.open = 0, false
+	s.mu.Unlock()
+	select {
+	case <-s.recheck: // this attempt is the check
+	default:
+	}
+	waitRechecks := s.watchRechecks(ctx, cancel)
+	alive, err = s.runOnce(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				reached.Store(true)
+			}
+		},
+		GotConn: func(httptrace.GotConnInfo) { reached.Store(true) },
+	}), tr, s.resumeAfter())
+	cause = context.Cause(ctx)
+	cancel(nil)
+	waitRechecks()
+	s.setTransport("", nil)
+	return alive, reached.Load(), cause, err
+}
+
 func (s *Stream) run(ctx context.Context, order []Transport) {
 	t := s.c.timing
 	// A round tries the transports from preferred on. A transport is
@@ -304,31 +354,14 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 	backoff := t.backoffMin
 	var fellBack, lastReset time.Time
 	silent := make([]silences, len(order))
+	answer := s.c.LastAnswer() // the last one before this round
 	for {
-		rctx, cancel := context.WithCancelCause(ctx)
-		var upgrade *time.Timer
+		var upgradeAt time.Time
 		if idx > 0 {
-			upgrade = time.AfterFunc(time.Until(fellBack.Add(t.upgrade)), func() { cancel(errUpgrade) })
+			upgradeAt = fellBack.Add(t.upgrade)
 		}
-		s.mu.Lock()
-		s.shown, s.open = 0, false
-		s.mu.Unlock()
-		select {
-		case <-s.recheck: // this attempt is the check
-		default:
-		}
-		waitRechecks := s.watchRechecks(rctx, cancel)
 		began := time.Now()
-		alive, err := s.runOnce(rctx, order[idx], s.resumeAfter())
-		if upgrade != nil {
-			upgrade.Stop()
-		}
-		upgraded := errors.Is(context.Cause(rctx), errUpgrade)
-		rechecked := errors.Is(context.Cause(rctx), errRecheck)
-		cancel(nil)
-		waitRechecks()
-		s.setTransport("", nil)
-
+		alive, dialled, cause, err := s.attempt(ctx, order[idx], upgradeAt)
 		if ctx.Err() != nil {
 			s.stop(ctx.Err())
 			return
@@ -341,19 +374,21 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 			backoff = t.backoffMin
 			preferred = idx
 		}
-		var ae *APIError
-		if alive && errors.Is(err, errStalled) {
+		stalled := errors.Is(err, errStalled)
+		if alive && stalled {
 			// SSE and polls must not start on what is dead as well.
 			s.c.tr.dropQuiet(t.silence)
 			s.c.long.CloseIdleConnections()
+			s.c.blobs.CloseIdleConnections()
 			if silent[idx].again(time.Since(began)-t.silence, t) {
 				continue
 			}
 		}
+		var ae *APIError
 		var wait time.Duration
 		recheck := s.recheck // ends the wait
 		switch {
-		case upgraded:
+		case errors.Is(cause, errUpgrade):
 			idx = 0
 			continue
 		case errors.Is(err, errReset):
@@ -369,35 +404,49 @@ func (s *Stream) run(ctx context.Context, order []Transport) {
 		case errors.As(err, &ae) && ae.RetryAfter > 0:
 			// A rate limit or overload is waited out on the same transport.
 			wait, recheck = ae.RetryAfter, nil
-		case rechecked:
+		case errors.Is(cause, errRecheck):
 			idx, backoff = preferred, t.backoffMin
 			continue
-		case alive && !errors.Is(err, errStalled):
+		case alive && !stalled:
 			// A connection that worked and dropped is reopened.
 			wait = t.jitter(backoff)
-		case idx+1 < len(order):
+		case idx+1 < len(order) && dialled && !foreignTLS(err):
 			if idx == 0 {
 				fellBack = time.Now()
 			}
 			idx++
 			continue
 		default:
+			// An attempt without a connection ends the round too: the other
+			// transports would dial the same address in vain. Where dials
+			// succeed and then hang, the round tries every transport.
 			idx = preferred
 			wait = t.jitter(backoff)
 			backoff = min(2*backoff, t.backoffMax)
+			// The long waits protect a relay that answers with errors.
+			// Without any answer they protect nobody.
+			if s.c.LastAnswer().Equal(answer) {
+				wait = min(wait, t.jitter(t.unanswered()))
+				backoff = min(backoff, t.unanswered())
+			}
 		}
-		timer := time.NewTimer(wait)
 		select {
-		case <-timer.C:
+		case <-time.After(wait):
 		case <-recheck:
-			timer.Stop()
 			backoff = t.backoffMin
 		case <-ctx.Done():
-			timer.Stop()
 			s.stop(ctx.Err())
 			return
 		}
+		answer = s.c.LastAnswer()
 	}
+}
+
+// foreignTLS reports whether err shows a server that is not the relay, such
+// as a captive portal: its certificate does not verify, or it speaks no TLS.
+func foreignTLS(err error) bool {
+	var cert *tls.CertificateVerificationError
+	return errors.As(err, &cert) || errors.Is(err, http.ErrSchemeMismatch)
 }
 
 func (s *Stream) stop(err error) {
@@ -550,6 +599,10 @@ func causeOr(ctx context.Context, err error) error {
 	}
 	return err
 }
+
+// unanswered is the longest backoff while nothing answers: 5 s with the
+// default limits, so at most 10 s between two rounds.
+func (t timing) unanswered() time.Duration { return t.backoffMax / 12 }
 
 // jitter returns a delay from d up to 2d, at most backoffMax.
 func (t timing) jitter(d time.Duration) time.Duration {
