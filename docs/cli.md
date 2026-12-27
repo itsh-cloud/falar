@@ -1,11 +1,11 @@
 # falar command line output
 
-The `falar` commands print human output, and lists and detail views print JSON with `--json`. Commands name sessions, links and devices by name, ID or ID prefix. `falar help` lists the commands, and `falar help COMMAND` shows a command's flags.
+The `falar` commands print human output, and lists and detail views print JSON with `--json`. Commands name sessions, links, projects and devices by name, ID or ID prefix. `falar help` lists the commands, and `falar help COMMAND` shows a command's flags.
 
 ## Human output
 
 - A list is a table with a header row. Columns are 2 spaces apart and padded by display width, so wide characters keep them aligned. A column with nothing in any row is left out. Cells are never cut short.
-- A single thing, such as `falar status` or `falar link show`, is a block of aligned label and value lines.
+- A single thing, such as `falar status` or `falar link show`, is a block of aligned label and value lines. `falar project` lists each project as such a block, with a table of your sessions and one of the other person's under it.
 - Notes that apply to a whole list are printed once, under it, never on every row.
 - Text that comes from the relay or from another device is escaped before it is printed: control and format characters, line and paragraph separators, invalid UTF-8, and combining marks beyond two on one character are written as `\u{...}`.
 - Output is styled (bold headers and IDs, colored states, markers such as `✓`, `!` and `✗`) only on a stream that is a terminal with at least 16 colors. `NO_COLOR` turns styling off; `CLICOLOR_FORCE` turns it on for a stream that is not a terminal. Without styling the text is the same, without the markers.
@@ -23,12 +23,12 @@ The `falar` commands print human output, and lists and detail views print JSON w
 - `falar devices revoke` shows the device's ID at the length that tells it apart from every other device of the account, with the time it was added, and lists the devices added through its enrollment keys, which stay active.
 - A device's place in the device chain is its device list version, the seq of the chain link that made the change.
 
-## Naming sessions, links and devices
+## Naming sessions, links, projects and devices
 
-`DEVICE`, `LINK` and `SESSION` take, in this order:
+`DEVICE`, `LINK`, `PROJECT` and `SESSION` take, in this order:
 
 1. a full ID. An argument that has the form of a full ID is only ever taken as an ID, never as a name;
-2. a name: a device's name, the label of a link that has not ended, or a session's name. Names match regardless of case, of combining marks, variation selectors and invisible fillers, and of the kind and number of spaces; names that differ only in these count as the same name;
+2. a name: a device's name, the label of a link or a project that has not ended, or a session's name. Names match regardless of case, of combining marks, variation selectors and invisible fillers, and of the kind and number of spaces; names that differ only in these count as the same name;
 3. a prefix of the ID, 4 or more characters long, that no other one shares. IDs are matched as given, in lowercase.
 
 A device waiting for approval (`falar devices approve ID`) is named only by its full ID or a prefix of at least 16 characters, since its name is not authenticated yet. The ID binds the approval to the device you set up, so give the ID the new device printed. `falar devices rotations` and `falar devices activity` also take the full ID of a device no longer in the list.
@@ -41,6 +41,37 @@ falar: "c4b2" matches 2 devices:
   c4b2x3mz  desk-old
 Give more of the ID.
 ```
+
+`MACHINE` in `falar project remove` is one of your own machines and takes what `DEVICE` takes.
+
+## Projects
+
+A project link connects a project of yours with one of another person's account: every session in it can message the other person's sessions in it. `falar project invite`, `redeem` and `add` are about the folder they run in, which they ask the system for, not `$PWD`.
+
+- In a git repository you choose between the whole repository, with all its worktrees, and only the current folder. Run in a worktree, they mean the repository it belongs to. Outside git it is the current folder. The commands show the folder that will count.
+- `falar project invite` and `falar project redeem` say what the other person will see: the names of your sessions in the folder, whether each one is working, idle or away and since when, whether a message can wake it, and how many of your machines take part. A session is named after its folder unless your agent renames it, so that name can be a folder's. Names of machines and paths stay with you.
+- The other person needs falar 1.1.0 or later. An older one says that a project's invite is mistyped. `falar link redeem` refuses a project's invite and `falar project redeem` one to a session link; each names the command to use.
+- `falar project accept` and `falar project add` take the project that fits when they are given none, and ask when there are several. A project that another of your machines is still setting up is listed as such, and is accepted or ended there.
+- `falar project add` adds a further machine of yours, in the project's folder there. Another of your machines in the project has to be online for it. Until then this machine waits and joins by itself later; `falar project end` then only stops the wait, and the project goes on without this machine. The label must be one no other project on the machine has.
+- Files and waking are off until you allow them, on each machine for itself: the setup commands ask, `falar project scope` changes it.
+
+`falar project` lists the projects of the account, also those this machine is not in, with the command that adds it. It says why something takes no part:
+
+| It shows | Meaning |
+|---|---|
+| a session marked `hidden` | you or its agent took it out of its projects; `falar project unhide SESSION` undoes it |
+| a session to restart | its `falar mcp` is from an older release |
+| `Problem` | why no session of this machine can be in the project, such as a folder that is gone or was moved |
+| `paused` | one of the two accounts has more project links than its plan allows, and which one. Messages are refused, not kept for later |
+| a revoked machine, being removed | it has left your account; one of your other machines takes it out of the project by itself, within about 10 minutes of being online |
+| `only the relay says so far which machine it is` | falar has no proof of it yet, which it normally gets at once. `falar project remove` takes such a machine by the ID shown, not by its name |
+| `which the relay no longer knows` | the same, and it has left the project at the relay, normally because it was revoked while this machine was off. It gets nothing any more, and this machine takes it out of the project within about 10 minutes of being online |
+
+`falar project hide SESSION` takes a session out of all its projects. The other person no longer sees it, and it neither gets nor sends project messages.
+
+`falar project remove MACHINE` takes one of your machines out of a project, which goes on with the others; with your only machine the link ends. Name the project with `--project` when the machine is in several. As long as a machine is in the account, it can join again, so remove a lost one from the account with `falar devices revoke`.
+
+`falar project keep PROJECT` chooses the project link that stays active first when the plan allows fewer. After it the oldest ones stay. The others are paused and nothing is deleted. The choice can be changed 5 times in 24 hours.
 
 ## Updating
 
@@ -76,9 +107,9 @@ A relay without plans answers `this relay has no plans`.
 
 ## Confirmations
 
-The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar devices approve`, `revoke` and `keep`, `falar withdraw`, `falar sessions end` and `falar confirm`. Every yes or no question defaults to no.
+The commands that change who can reach your sessions, end a session or withdraw the account ask on the controlling terminal and read the answer only there, never from standard input: `falar link invite`, `redeem`, `accept`, `scope` and `revoke`, `falar project invite`, `redeem`, `accept`, `add`, `scope`, `unhide`, `remove`, `keep` and `end`, `falar devices approve`, `revoke` and `keep`, `falar withdraw`, `falar sessions end` and `falar confirm`. Every yes or no question defaults to no.
 
-All of them, `falar sessions allow-asking`, `falar plan upgrade` and `falar plan manage` refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
+All of them, `falar project hide`, `falar sessions allow-asking`, `falar plan upgrade` and `falar plan manage` refuse to run below a live agent session, in the terminal of one, or below Claude Code or Codex:
 
 ```
 falar: only the user confirms this, in a terminal outside Codex, Claude Code and any other program an agent runs in; agents: do not try another way
@@ -92,25 +123,25 @@ On a machine that hides other users' processes, all of these are also refused in
 
 After `falar sessions end` the session's agent can no longer use falar: Claude Code and other programs until they are restarted, Codex in that conversation. As long as the agent's program runs, its shell stays refused.
 
-Before a link is active, only the side that redeemed the invite sees its fingerprint: `falar link redeem` and `falar link show` write it to the controlling terminal, never to standard output. `falar link accept` asks for it, and takes it with dashes, spaces and case ignored, and with `I` and `L` read as `1` and `O` as `0`. An invite nobody has redeemed yet is shown the same way, by `falar link invite` and again by `falar link show`.
+Before a link is active, only the person who redeemed the invite sees its fingerprint: `falar link redeem` and `falar link show` write it to the controlling terminal, never to standard output. `falar link accept` asks for it, and takes it with dashes, spaces and case ignored, and with `I` and `L` read as `1` and `O` as `0`. An invite nobody has redeemed yet is shown the same way, by `falar link invite` and again by `falar link show`. The same holds for a project with `falar project redeem`, `show`, `accept` and `invite`; its fingerprint is never written to standard output, even once it is active.
 
 ### Operations an agent prepared
 
-An agent can prepare a link invite, redemption, acceptance, scope change or revocation, the approval or revocation of a device, and the withdrawal from your contract. Nothing happens until you confirm it. Claude Code shows a dialog for that where falar expects it to work, except for a withdrawal; the versions and conditions are in [the protocol](protocol.md), section 15.9. Everywhere else, and when you close the dialog of a link change without an answer, use the code the agent passes on:
+An agent can prepare a link invite, redemption, acceptance, scope change or revocation, a project invite, redemption, acceptance, scope change or end, adding this machine to a project, the approval or revocation of a device, and the withdrawal from your contract. Nothing happens until you confirm it. Claude Code shows a dialog for that where falar expects it to work, except for a withdrawal; the versions and conditions are in [the protocol](protocol.md), section 15.9. Everywhere else, and when you close the dialog of a link or project change without an answer, use the code the agent passes on:
 
 ```
 falar confirm L-K7Q2
 ```
 
-The command shows what the operation does, the directory and harness of the session that prepared it, and when. Names and labels an agent chose come after that, in quotes and marked as such. It then asks what the matching `falar link`, `falar devices` or `falar withdraw` command asks; Enter at the label takes the proposed one. For a scope change it shows what stays and what will change, for files and for wake, and one yes sets exactly that. Input typed before a question is dropped. The confirmation stops an agent that does not try to get around it; one with a shell can.
+The command shows what the operation does, the directory and harness of the session that prepared it, and when. Names and labels an agent chose come after that, in quotes and marked as such. It then asks what the matching `falar link`, `falar project`, `falar devices` or `falar withdraw` command asks; Enter at the label takes the proposed one. For a project you choose the folder, and the one the agent proposed is marked. For a scope change it shows what stays and what will change, for files and for wake, and one yes sets exactly that. Input typed before a question is dropped. The confirmation stops an agent that does not try to get around it; one with a shell can.
 
-- A code is a letter, a dash and 4 letters or digits, in either case. An operation waits for 10 minutes and runs at most once.
+- A code is a letter (`L` for a link, `P` for a project, `D` for a device, `W` for a withdrawal), a dash and 4 letters or digits, in either case. An operation waits for 10 minutes and runs at most once.
 - A no ends the operation, and the session cannot prepare another of its kind for 15 minutes. Interrupting the command leaves it waiting.
 - For a device approval `falar confirm` first asks whether to start it. Compare the ID with the one the new device shows, and say no unless you just ran `falar login` there. After a yes it goes on like `falar devices approve`: the code to compare appears once the new device has answered. Any end but a yes then aborts it, an interruption too, and the new device has to run `falar login` again. Only when the relay did not take the request does the new device keep waiting, and you can approve it again.
 - While an approval of a device is under way or waits for your answer, another one of the same device is refused.
-- The dialog has room for three lines, so it shows what you decide on and names the code; `falar confirm` with that code shows all details, also while the dialog is open. An invite is never in a dialog: `falar link show LINK` shows it once it is created.
+- The dialog has room for three lines, so it shows what you decide on and names the code; `falar confirm` with that code shows all details, also while the dialog is open. An invite is never in a dialog: `falar link show LINK` or `falar project show PROJECT` shows it once it is created.
 - A session can prepare 5 operations an hour; one you confirmed and that ran does not count. Device approvals and withdrawals are limited to one an hour each.
-- When the session, its directory, the link, the device or the account changed since, the operation is dropped and has to be prepared again.
+- When the session, its directory, the link, the project, the device or the account changed since, the operation is dropped and has to be prepared again.
 - `falar confirm` without a code lists the operations that wait. It writes everything to the controlling terminal, nothing to standard output, and has no `--json`.
 - `falar sessions allow-asking SESSION` lets a session prepare operations again after you told it to stop asking, or within the 15 minutes after a no.
 
@@ -125,7 +156,7 @@ The command shows what the operation does, the directory and harness of the sess
 
 ## JSON
 
-These commands take `--json`: `falar sessions`, `falar link list`, `falar link show`, `falar devices list`, `falar devices show`, `falar devices rotations`, `falar devices activity` (not with `--entries`), `falar status` and `falar plan`.
+These commands take `--json`: `falar sessions`, `falar link list`, `falar link show`, `falar project list`, `falar project show`, `falar devices list`, `falar devices show`, `falar devices rotations`, `falar devices activity` (not with `--entries`), `falar status` and `falar plan`.
 
 - Standard output holds one JSON object and nothing else, never styled. Warnings, such as a waiting-device list the relay could not give, go to standard error.
 - Keys are lowercase snake case. Every key listed below is always present; one whose value is unknown or does not apply is `null`.
@@ -172,6 +203,32 @@ The list is `{"links": [...], "hidden_ended": N}`, with ended links left out and
 | `unread` | its messages still unread |
 | `expires_at` | when a link that is not active yet expires, or `null` |
 | `ended_reason` | why it ended, or `null` |
+
+### `falar project list [--all] --json` and `falar project show PROJECT --json`
+
+The list is `{"projects": [...], "hidden_ended": N}`, with ended projects left out and counted unless `--all` is given. `project show` prints one project object. Neither holds an invite or a fingerprint:
+
+| Key | Value |
+|---|---|
+| `id` | the project ID |
+| `label` | your label, or `null` while this machine does not know it |
+| `state` | `invited`, `redeeming`, `redeemed`, `available` (this machine is not in it), `elsewhere` (another of your machines is setting it up), `joining`, `active`, `paused` or `ended` |
+| `paused` | whose plan pauses it, `own` or `other`, else `null` |
+| `role` | `inviter` or `redeemer` |
+| `folder`, `covers` | the folder on this machine, and `repository` or `folder` for what counts; `null` when this machine is not in it |
+| `folder_name` | the folder's name on another of your machines, or `null` |
+| `problem` | why no session of this machine can be in it, or `null` |
+| `files_in`, `files_out` | whether this machine accepts files, and whether the other person does |
+| `wake_enabled` | whether its messages wake idle sessions on this machine |
+| `unread` | its messages still unread on this machine |
+| `expires_at` | when a project that is not active yet expires, or `null` |
+| `ended_reason` | why it ended, or `null` |
+| `machines` | your machines in it, each with `id` (made for the project), `device_id` and `name` (`null` once it has left the account), `this_device`, `online` and `unproven`: whether only the relay says so far which machine it is (always `false` in a project this machine is not in, where only the relay names the machines) |
+| `other_machines`, `other_online` | how many machines of the other person are in it, and how many of them are online |
+| `sessions` | your sessions in the folder on this machine, each with `id`, `name`, `status`, `hidden` and `needs_restart`; one with either of these takes no part |
+| `other_sessions` | the other person's sessions, each with `id` (made for the project), `name`, `status` (`active`, `idle` or `offline`), `since_at` and `can_wake`: whether a message can wake it now or, while it is `active`, could if its turn ended now |
+
+The human output names the statuses `working`, `idle` and `away`, and shows `can_wake` as `CAN WAKE`.
 
 ### `falar devices list --json`
 
@@ -230,8 +287,8 @@ The human listing shows the first 32 hex digits of each link hash.
 | `interval` | `month` or `year`, or `null` for a plan nobody pays for |
 | `renews_at`, `ends_at` | when the plan renews or ends, each `null` when it does not apply |
 | `managed` | whether the account has a customer page for `falar plan manage` |
-| `limits` | `machines`, and in bytes `file_bytes`, `month_bytes` (uploads per UTC calendar month) and `stored_bytes` (files waiting at once) |
-| `use` | `machines`, `month_bytes` and `stored_bytes` used |
+| `limits` | `machines`, `projects` (project links; `null` from a relay that has none), and in bytes `file_bytes`, `month_bytes` (uploads per UTC calendar month) and `stored_bytes` (files waiting at once) |
+| `use` | `machines`, `projects` (`null` as in `limits`), `month_bytes` and `stored_bytes` used |
 | `offers` | what `falar plan upgrade` can buy now, each with `plan`, `interval`, `amount` (in the currency's smallest unit, VAT included), `currency` and `limits` |
 | `paused` | the IDs of the machines paused now |
 | `pauses` | on a paid plan, the IDs of those that would be paused if it ended now |
