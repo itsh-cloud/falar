@@ -29,6 +29,14 @@ func (pn *projNet) forge(from, to *node, kind string, m project.Message, key ...
 	if err != nil {
 		pn.t.Fatal(err)
 	}
+	if kind == project.KindText {
+		pn.ps.set(func() {
+			if pn.ps.forged == nil {
+				pn.ps.forged = map[project.MemberID]bool{}
+			}
+			pn.ps.forged[pn.self(from)] = true
+		})
+	}
 	pn.relayOf(to).projectQueue(to.id, pn.id, e)
 }
 
