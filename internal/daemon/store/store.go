@@ -657,10 +657,13 @@ type Session struct {
 	// UserEnded marks an ended session that the user ended while its
 	// harness ran.
 	UserEnded bool
+	// Projects is set once a falar mcp that knows project messages
+	// registered.
+	Projects bool
 }
 
 const sessionCols = "id, harness_pid, harness, workdir, name, status, last_active, ended_at, " +
-	"harness_session_id, hook_seen_at, codex_home, permission_mode, dir, harness_start, mcp_pid, mcp_start, user_ended"
+	"harness_session_id, hook_seen_at, codex_home, permission_mode, dir, harness_start, mcp_pid, mcp_start, user_ended, projects"
 
 func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var se Session
@@ -668,7 +671,7 @@ func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var ended, hookSeen sql.NullInt64
 	if err := row.Scan(&se.ID, &se.HarnessPID, &se.Harness, &se.Workdir, &se.Name, &se.Status, &last, &ended,
 		&se.HarnessSessionID, &hookSeen, &se.CodexHome, &se.PermissionMode, &se.Dir,
-		&se.HarnessStart, &se.MCPPID, &se.MCPStart, &se.UserEnded); err != nil {
+		&se.HarnessStart, &se.MCPPID, &se.MCPStart, &se.UserEnded, &se.Projects); err != nil {
 		return Session{}, err
 	}
 	se.LastActive = fromUnix(last)
@@ -683,17 +686,17 @@ func nullTime(t time.Time) sql.NullInt64 {
 
 // UpsertSession creates or replaces the session with se.ID.
 func (s *Store) UpsertSession(se Session) error {
-	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET harness_pid = excluded.harness_pid, harness = excluded.harness,
 		workdir = excluded.workdir, name = excluded.name, status = excluded.status,
 		last_active = excluded.last_active, ended_at = excluded.ended_at,
 		harness_session_id = excluded.harness_session_id, hook_seen_at = excluded.hook_seen_at,
 		codex_home = excluded.codex_home, permission_mode = excluded.permission_mode, dir = excluded.dir,
 		harness_start = excluded.harness_start, mcp_pid = excluded.mcp_pid, mcp_start = excluded.mcp_start,
-		user_ended = excluded.user_ended`,
+		user_ended = excluded.user_ended, projects = excluded.projects`,
 		se.ID, se.HarnessPID, se.Harness, se.Workdir, se.Name, se.Status, unix(se.LastActive), nullTime(se.EndedAt),
 		se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode, se.Dir,
-		se.HarnessStart, se.MCPPID, se.MCPStart, se.UserEnded)
+		se.HarnessStart, se.MCPPID, se.MCPStart, se.UserEnded, se.Projects)
 }
 
 // TouchSession sets the status and last activity of the session id and
@@ -1037,7 +1040,9 @@ func (s *Store) DropHeld(sender devicekey.ID, id string) error {
 
 // Incoming is a received message for a local session. Row orders the inbox
 // and names the row for TakeRead. A message over a link has Link, its link
-// ID, and no sessions or device.
+// ID, and no sessions or device. One over a project has Project, its ID, How,
+// Others, and in FromSession and FromName its sender as the other side names
+// it.
 type Incoming struct {
 	Row         int64
 	ID          string
@@ -1051,6 +1056,11 @@ type Incoming struct {
 	SigHash     envelope.SigHash // of the envelope that carried it
 	Refs        []filecrypt.Ref  // files StoreIn stores with the message
 	Files       []InFile         // the message's files as Unread reads them
+
+	Project  string
+	How      string
+	Others   int
+	FromName string
 }
 
 // markSeen records (from, id) as seen until expires and reports whether it
@@ -1128,7 +1138,8 @@ func (s *Store) StoreIn(m Incoming) (bool, error) {
 // readableInbox selects cols from the unread messages of session ?1 as
 // inbox i: its own messages, and the messages of the links whose session
 // name it holds while it is live and in the link's directory, as long as
-// the link has not ended. A sender session's messages, or a link's, are
+// the link has not ended, and the messages of projects under the keys in the
+// JSON list ?2 (ProjectKey). A sender session's messages, or a link's, are
 // readable up to its first message with a pending file. Unread,
 // UnreadCount, UnreadHeaders, ReadableUnreadRows and WakeableUnreadRows
 // share it. The first pending row is found once per sender, so the cost
@@ -1138,14 +1149,14 @@ func readableInbox(cols string) string {
 		AND s.ended_at IS NULL WHERE s.id = ?1 AND x.state != 'ended'),
 	first_pending AS (SELECT p.from_device, p.from_session, p.link_id, min(p.row) AS r
 		FROM inbox_files f JOIN inbox p ON p.row = f.row
-		WHERE f.state = 'pending' AND (p.to_session = ?1 OR p.link_id IN (SELECT id FROM held)) GROUP BY 1, 2, 3)
+		WHERE f.state = 'pending' AND (p.to_session = ?1 OR p.link_id IN (SELECT id FROM held) OR ` + projectRows("p") + `) GROUP BY 1, 2, 3)
 	SELECT ` + cols + ` FROM inbox i LEFT JOIN first_pending fp
 		ON fp.from_device = i.from_device AND fp.from_session = i.from_session AND fp.link_id = i.link_id
-	WHERE (i.to_session = ?1 AND i.link_id = '' OR i.link_id IN (SELECT id FROM held)) AND (fp.r IS NULL OR i.row < fp.r)`
+	WHERE (i.to_session = ?1 AND i.link_id = '' OR i.link_id IN (SELECT id FROM held) OR ` + projectRows("i") + `) AND (fp.r IS NULL OR i.row < fp.r)`
 }
 
 // parseFrom parses the stored from_device of an inbox row, which is empty
-// for a link row.
+// for a row of a link or a project.
 func parseFrom(link, from string) (devicekey.ID, error) {
 	if link != "" {
 		return devicekey.ID{}, nil
@@ -1154,23 +1165,25 @@ func parseFrom(link, from string) (devicekey.ID, error) {
 }
 
 // Unread returns up to limit unread messages for session, oldest first,
-// with their files.
-func (s *Store) Unread(session string, limit int) ([]Incoming, error) {
+// with their files. projects are the ProjectKeys the session reads; without
+// any, no message of a project is returned, here and below.
+func (s *Store) Unread(session string, limit int, projects ...string) ([]Incoming, error) {
 	ms, err := queryAll(s.db, func(rows *sql.Rows) (Incoming, error) {
 		var m Incoming
 		var from string
 		var sent, received int64
-		err := rows.Scan(&m.Row, &m.ID, &m.Link, &m.ToSession, &m.FromSession, &from, &sent, &received, &m.Text)
+		err := rows.Scan(&m.Row, &m.ID, &m.Link, &m.ToSession, &m.FromSession, &from, &sent, &received, &m.Text,
+			&m.Project, &m.How, &m.Others, &m.FromName)
 		if err != nil {
 			return Incoming{}, fmt.Errorf("store: %w", err)
 		}
-		if m.FromDevice, err = parseFrom(m.Link, from); err != nil {
+		if m.FromDevice, err = parseFrom(m.Link+m.Project, from); err != nil {
 			return Incoming{}, err
 		}
 		m.SentAt, m.ReceivedAt = fromUnix(sent), fromUnix(received)
 		return m, nil
-	}, readableInbox("i.row, i.id, i.link_id, i.to_session, i.from_session, i.from_device, i.sent_at, i.received_at, i.text")+
-		" ORDER BY i.row LIMIT ?2", session, limit)
+	}, readableInbox("i.row, i.id, i.link_id, i.to_session, i.from_session, i.from_device, i.sent_at, i.received_at, i.text, i.project_id, i.how, i.others, i.from_name")+
+		" ORDER BY i.row LIMIT ?3", session, projectKeys(projects), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1193,39 +1206,46 @@ type InHeader struct {
 	SentAt      time.Time
 	Bytes       int64
 	Files       int
+
+	Project string
+	How     string
+	Others  int
 }
 
 // UnreadHeaders returns the headers of the unread messages of session,
 // oldest first.
-func (s *Store) UnreadHeaders(session string) ([]InHeader, error) {
+func (s *Store) UnreadHeaders(session string, projects ...string) ([]InHeader, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (InHeader, error) {
 		var h InHeader
 		var from string
 		var sent int64
-		if err := rows.Scan(&h.Row, &h.ID, &h.Link, &h.FromSession, &from, &sent, &h.Bytes, &h.Files); err != nil {
+		if err := rows.Scan(&h.Row, &h.ID, &h.Link, &h.FromSession, &from, &sent, &h.Bytes, &h.Files,
+			&h.Project, &h.How, &h.Others); err != nil {
 			return InHeader{}, fmt.Errorf("store: %w", err)
 		}
 		var err error
-		if h.FromDevice, err = parseFrom(h.Link, from); err != nil {
+		if h.FromDevice, err = parseFrom(h.Link+h.Project, from); err != nil {
 			return InHeader{}, err
 		}
 		h.SentAt = fromUnix(sent)
 		return h, nil
 	}, readableInbox(`i.row, i.id, i.link_id, i.from_session, i.from_device, i.sent_at, length(CAST(i.text AS BLOB)),
-		(SELECT count(*) FROM inbox_files f WHERE f.row = i.row)`)+" ORDER BY i.row", session)
+		(SELECT count(*) FROM inbox_files f WHERE f.row = i.row), i.project_id, i.how, i.others`)+" ORDER BY i.row", session, projectKeys(projects))
 }
 
 // ReadableUnreadRows returns the rows of the unread messages of session,
 // oldest first.
-func (s *Store) ReadableUnreadRows(session string) ([]int64, error) {
-	return s.rows(readableInbox("i.row")+" ORDER BY i.row", session)
+func (s *Store) ReadableUnreadRows(session string, projects ...string) ([]int64, error) {
+	return s.rows(readableInbox("i.row")+" ORDER BY i.row", session, projectKeys(projects))
 }
 
 // WakeableUnreadRows is ReadableUnreadRows without the messages of links
-// whose wake is off.
-func (s *Store) WakeableUnreadRows(session string) ([]int64, error) {
+// and projects whose wake is off, and without those to all of a project.
+func (s *Store) WakeableUnreadRows(session string, projects ...string) ([]int64, error) {
 	return s.rows(readableInbox("i.row")+
-		" AND (i.link_id = '' OR i.link_id IN (SELECT id FROM xlinks WHERE wake = 1)) ORDER BY i.row", session)
+		" AND (i.link_id = '' OR i.link_id IN (SELECT id FROM xlinks WHERE wake = 1))"+
+		" AND (i.project_id = '' OR i.how != 'all' AND i.project_id IN (SELECT id FROM projects WHERE wake = 1)) ORDER BY i.row",
+		session, projectKeys(projects))
 }
 
 func (s *Store) rows(query string, args ...any) ([]int64, error) {
@@ -1247,7 +1267,7 @@ func (s *Store) TakeRead(rows []int64, now time.Time) error {
 	err := s.tx(func(tx *sql.Tx) error {
 		for _, r := range rows {
 			_, err := tx.Exec(`INSERT INTO ack_out (to_device, id, sent_at, kind, sig_hash, queued_at)
-				SELECT from_device, id, sent_at, 'read', sig_hash, ? FROM inbox WHERE row = ? AND sig_hash IS NOT NULL AND link_id = ''
+				SELECT from_device, id, sent_at, 'read', sig_hash, ? FROM inbox WHERE row = ? AND sig_hash IS NOT NULL AND link_id = '' AND project_id = ''
 				ON CONFLICT DO NOTHING`, unix(now), r)
 			if err != nil {
 				return fmt.Errorf("store: %w", err)
@@ -1256,6 +1276,12 @@ func (s *Store) TakeRead(rows []int64, now time.Time) error {
 				SELECT i.link_id, i.id, i.sent_at, 'read', i.sig_hash, ? FROM inbox i JOIN xlinks x ON x.id = i.link_id
 				WHERE i.row = ? AND i.sig_hash IS NOT NULL AND x.state != 'ended'
 				ON CONFLICT DO NOTHING`, unix(now), r)
+			if err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+			_, err = tx.Exec(`INSERT INTO project_ack_out (project_id, member, id, sid, kind, sent_at, sig_hash, queued_at)
+				SELECT i.project_id, i.project_member, i.id, i.project_sid, 'read', i.sent_at, i.sig_hash, ? FROM inbox i JOIN projects p ON p.id = i.project_id
+				WHERE i.row = ? AND p.state != 'ended' ON CONFLICT DO NOTHING`, unix(now), r)
 			if err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
@@ -1272,9 +1298,9 @@ func (s *Store) TakeRead(rows []int64, now time.Time) error {
 }
 
 // UnreadCount returns the number of unread messages for session.
-func (s *Store) UnreadCount(session string) (int, error) {
+func (s *Store) UnreadCount(session string, projects ...string) (int, error) {
 	var n int
-	if err := s.db.QueryRow(readableInbox("count(*)"), session).Scan(&n); err != nil {
+	if err := s.db.QueryRow(readableInbox("count(*)"), session, projectKeys(projects)).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: %w", err)
 	}
 	return n, nil
@@ -1291,6 +1317,9 @@ func (s *Store) UnreadCount(session string) (int, error) {
 func (s *Store) Purge(now time.Time, active []devicekey.ID) error {
 	err := s.tx(func(tx *sql.Tx) error {
 		if err := purgeLinks(tx, now); err != nil {
+			return err
+		}
+		if err := purgeProjects(tx, now); err != nil {
 			return err
 		}
 		for _, q := range []struct {
@@ -1351,7 +1380,8 @@ func (s *Store) AddWarning(kind, subject, detail string, at time.Time) error {
 // EvidenceKinds are the alarm kinds that rest on signed evidence of a
 // misused key. They are listed before the other warnings, and eviction
 // removes every other alarm before them.
-var EvidenceKinds = []string{"ack_conflict", "bad_control", "key_squatted", "link_misbehaved", "link_unknown_key", "link_ack_conflict"}
+var EvidenceKinds = []string{"ack_conflict", "bad_control", "key_squatted", "link_misbehaved", "link_unknown_key", "link_ack_conflict",
+	"project_misbehaved", "project_unknown_key", "project_ack_conflict"}
 
 // evidenceFirst orders evidence alarms before other rows.
 var evidenceFirst = "kind IN ('" + strings.Join(EvidenceKinds, "', '") + "') DESC"
@@ -1908,7 +1938,9 @@ func (s *Store) SetFileBlob(id string, idx int, blobID string) error {
 
 // ClearFileBlobs forgets the uploads of the sends still waiting in
 // file_sends, so their files are uploaded again.
-func (s *Store) ClearFileBlobs() error { return s.exec("UPDATE out_files SET blob_id = NULL") }
+func (s *Store) ClearFileBlobs() error {
+	return s.exec("UPDATE out_files SET blob_id = NULL; DELETE FROM project_uploads")
+}
 
 // TakeFileSend removes the send id and its files, keys included, once it
 // is sealed or moved to held text.
@@ -1942,13 +1974,13 @@ func (s *Store) SpoolNames() ([]string, error) {
 			return "", fmt.Errorf("store: %w", err)
 		}
 		return n, nil
-	}, "SELECT spool FROM out_files WHERE spool IS NOT NULL")
+	}, "SELECT spool FROM out_files WHERE spool IS NOT NULL UNION ALL SELECT spool FROM project_files")
 }
 
 // FileKeys counts the file keys kept at rest, sent and received.
 func (s *Store) FileKeys() (int, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT (SELECT count(*) FROM out_files WHERE key IS NOT NULL) +
+	err := s.db.QueryRow(`SELECT (SELECT count(*) FROM out_files WHERE key IS NOT NULL) + (SELECT count(*) FROM project_files) +
 		(SELECT count(*) FROM inbox_files WHERE key IS NOT NULL)`).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("store: %w", err)
@@ -1966,10 +1998,12 @@ type InFile struct {
 }
 
 // PendingFile is a received file waiting to land; one that came over a
-// link has Link and no ToSession or FromDevice.
+// link has Link and no ToSession or FromDevice, and one over a project the
+// same with Project.
 type PendingFile struct {
 	Row        int64
 	Link       string
+	Project    string
 	ToSession  string
 	FromDevice devicekey.ID
 	ReceivedAt time.Time
@@ -2011,7 +2045,8 @@ func (s *Store) inFiles(row int64) ([]InFile, error) {
 }
 
 // PendingFiles returns the received files waiting to land that are due at
-// now, in the order their messages arrived.
+// now, in the order their messages arrived. A file of a message to several
+// sessions of a project is returned once.
 func (s *Store) PendingFiles(now time.Time) ([]PendingFile, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (PendingFile, error) {
 		var p PendingFile
@@ -2019,11 +2054,11 @@ func (s *Store) PendingFiles(now time.Time) ([]PendingFile, error) {
 		var received int64
 		var sum, key []byte
 		var local sql.NullString
-		err := rows.Scan(&p.Row, &p.Idx, &p.Link, &p.ToSession, &from, &received, &p.Attempts, &p.Ref.Name, &p.Ref.Size, &sum, &key, &p.Ref.BlobID, &local)
+		err := rows.Scan(&p.Row, &p.Idx, &p.Link, &p.Project, &p.ToSession, &from, &received, &p.Attempts, &p.Ref.Name, &p.Ref.Size, &sum, &key, &p.Ref.BlobID, &local)
 		if err != nil {
 			return PendingFile{}, fmt.Errorf("store: %w", err)
 		}
-		if p.FromDevice, err = parseFrom(p.Link, from); err != nil {
+		if p.FromDevice, err = parseFrom(p.Link+p.Project, from); err != nil {
 			return PendingFile{}, err
 		}
 		if len(sum) != len(p.Ref.SHA256) || len(key) != len(p.Ref.Key) {
@@ -2031,9 +2066,12 @@ func (s *Store) PendingFiles(now time.Time) ([]PendingFile, error) {
 		}
 		p.Ref.SHA256, p.Ref.Key, p.ReceivedAt, p.LocalName = filecrypt.Hash(sum), filecrypt.Key(key), fromUnix(received), local.String
 		return p, nil
-	}, `SELECT f.row, f.idx, i.link_id, i.to_session, i.from_device, i.received_at, f.attempts, f.name, f.size, f.sha256, f.key, f.blob_id, f.local_name
+	}, `SELECT f.row, f.idx, i.link_id, i.project_id, i.to_session, i.from_device, i.received_at, f.attempts, f.name, f.size, f.sha256, f.key, f.blob_id, f.local_name
 		FROM inbox_files f JOIN inbox i ON i.row = f.row
-		WHERE f.state = 'pending' AND f.next_try <= ? ORDER BY f.row, f.idx`, unix(now))
+		WHERE f.state = 'pending' AND f.next_try <= ? AND (i.project_id = '' OR NOT EXISTS (
+			SELECT 1 FROM inbox o JOIN inbox_files g ON g.row = o.row WHERE o.project_id = i.project_id AND o.project_member = i.project_member
+				AND o.id = i.id AND o.row < i.row AND g.idx = f.idx AND g.state = 'pending'))
+		ORDER BY f.row, f.idx`, unix(now))
 }
 
 // RetryFile counts a failed fetch of file idx of inbox row and sets when
@@ -2054,20 +2092,26 @@ func (s *Store) SetLocalName(row int64, idx int, name string) error {
 	return s.exec("UPDATE inbox_files SET local_name = ? WHERE row = ? AND idx = ? AND state = 'pending'", name, row, idx)
 }
 
+// sameFile matches file ?4 of inbox row ?3, and of every other row the same
+// project envelope made: a message to all has a row for each session here,
+// whose files are fetched once.
+const sameFile = `idx = ?4 AND (row = ?3 OR row IN (SELECT o.row FROM inbox i JOIN inbox o
+	ON o.project_id = i.project_id AND o.project_member = i.project_member AND o.id = i.id WHERE i.row = ?3 AND i.project_id != ''))`
+
 // LandFile records that file idx of inbox row landed at path as name and
 // erases its key. checkpointErr is from the checkpoint that follows the
 // committed update.
 func (s *Store) LandFile(row int64, idx int, name, path string) (err, checkpointErr error) {
-	return s.endFile(`UPDATE inbox_files SET state = 'landed', local_name = ?, path = ?, key = NULL
-		WHERE row = ? AND idx = ? AND state = 'pending'`, name, path, row, idx)
+	return s.endFile(`UPDATE inbox_files SET state = 'landed', local_name = ?1, path = ?2, key = NULL
+		WHERE `+sameFile+` AND state = 'pending'`, name, path, row, idx)
 }
 
 // FailFile records that file idx of inbox row failed for reason and erases
 // its key. checkpointErr is from the checkpoint that follows the committed
 // update.
 func (s *Store) FailFile(row int64, idx int, reason string) (err, checkpointErr error) {
-	return s.endFile(`UPDATE inbox_files SET state = 'failed', error = ?, key = NULL
-		WHERE row = ? AND idx = ? AND state = 'pending'`, reason, row, idx)
+	return s.endFile(`UPDATE inbox_files SET state = 'failed', error = ?1, key = NULL
+		WHERE `+sameFile+` AND state = 'pending'`, reason, nil, row, idx)
 }
 
 // endFile runs the update that ends a received file's wait, then
