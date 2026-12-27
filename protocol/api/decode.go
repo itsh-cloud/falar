@@ -47,7 +47,7 @@ const (
 	MaxErrorBody = 4 << 10
 	// MaxSmallBody caps the answers that have no cap of their own: Config,
 	// LoginResult, EmailStarted, Appended, Sent, PairingCreated,
-	// BlobCreated and LinkCreated.
+	// BlobCreated, LinkCreated and ProjectCreated.
 	MaxSmallBody = 8 << 10
 	// MaxLinkState caps a LinkState answer.
 	MaxLinkState = 32 << 10

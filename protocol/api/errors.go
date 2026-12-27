@@ -22,13 +22,17 @@ const (
 	CodeEmailRequired   = "email_required"
 	CodeUnavailable     = "unavailable"
 	CodeInternal        = "internal"
+	// CodeProjectPaused and CodeProjectLimit answer only a caller that named
+	// FeatureProjects.
+	CodeProjectPaused = "project_paused"
+	CodeProjectLimit  = "project_limit"
 )
 
 // Codes lists every error code.
 var Codes = []string{
 	CodeBadRequest, CodeUnauthorized, CodeForbidden, CodeNotFound, CodeConflict, CodeChainConflict, CodeTooLarge,
 	CodeRateLimited, CodeLimitReached, CodeExpired, CodeInvalidCode, CodeDeviceNotActive, CodeDevicePaused, CodeNotInvited, CodeTermsRequired,
-	CodeEmailRequired, CodeUnavailable, CodeInternal,
+	CodeEmailRequired, CodeUnavailable, CodeInternal, CodeProjectPaused, CodeProjectLimit,
 }
 
 // codeInfo is each code's HTTP status and the sentence a client shows for it.
@@ -54,11 +58,13 @@ var codeInfo = map[string]struct {
 	CodeEmailRequired:   {http.StatusForbidden, "GitHub reports no verified primary email address for this account. Verify one at GitHub, or log in with an email code."},
 	CodeUnavailable:     {http.StatusServiceUnavailable, "The relay is temporarily unavailable; try again later."},
 	CodeInternal:        {http.StatusInternalServerError, "The relay failed to handle the request."},
+	CodeProjectPaused:   {http.StatusForbidden, "This project link is paused: one of the two accounts has more of them than its plan allows."},
+	CodeProjectLimit:    {http.StatusForbidden, "The account has as many project links as its plan allows."},
 }
 
 // Error is the error object of an error answer. Message is free text from
-// the relay for logs; RetryAfter is in seconds; Limit names the cap a link
-// send ran into.
+// the relay for logs; RetryAfter is in seconds; Limit names the cap a link or
+// project send ran into.
 type Error struct {
 	Code       string `json:"code"`
 	Message    string `json:"message,omitempty"`
@@ -66,19 +72,25 @@ type Error struct {
 	Limit      string `json:"limit,omitempty"`
 }
 
-// Limits a link send can run into.
+// Limits a link or project send can run into.
 const (
 	LimitLinkRate   = "link_rate"
 	LimitLinkDay    = "link_day"
 	LimitLinkQueue  = "link_queue"
 	LimitLinkBytes  = "link_bytes"
 	LimitAccountDay = "account_day"
+
+	LimitProjectRate  = "project_rate"
+	LimitProjectDay   = "project_day"
+	LimitProjectBytes = "project_bytes"
+	LimitProjectQueue = "project_queue"
 )
 
 // KnownLimit reports whether s is one of the Limit values.
 func KnownLimit(s string) bool {
 	switch s {
-	case LimitLinkRate, LimitLinkDay, LimitLinkQueue, LimitLinkBytes, LimitAccountDay:
+	case LimitLinkRate, LimitLinkDay, LimitLinkQueue, LimitLinkBytes, LimitAccountDay,
+		LimitProjectRate, LimitProjectDay, LimitProjectBytes, LimitProjectQueue:
 		return true
 	}
 	return false

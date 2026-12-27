@@ -29,6 +29,7 @@ import (
 	"falar.dev/falar/protocol/envelope"
 	"falar.dev/falar/protocol/filecrypt"
 	"falar.dev/falar/protocol/pairing"
+	"falar.dev/falar/protocol/project"
 	"falar.dev/falar/protocol/xlink"
 )
 
@@ -65,6 +66,7 @@ type vectors struct {
 	Envelope   envelopeVector   `json:"envelope"`
 	AckMessage envelopeVector   `json:"ack_message"`
 	XLink      xlinkVector      `json:"xlink"`
+	Project    projectVector    `json:"project"`
 }
 
 type deviceVector struct {
@@ -162,6 +164,51 @@ type xlinkEnvelope struct {
 	Plaintext  string         `json:"plaintext"`
 	OpenKey    []byte         `json:"open_key"` // the inviter's private key, 32-byte seed form
 	Envelope   xlink.Envelope `json:"envelope"`
+}
+
+// projectVector is a project link from the fixed project inputs. Every value
+// except the card and the envelope follows from them.
+type projectVector struct {
+	Project     project.ID            `json:"project"`
+	Secret      []byte                `json:"secret"`
+	Members     []projectMemberVector `json:"members"`
+	EncKeys     []encVector           `json:"enc_keys"`
+	Invite      string                `json:"invite"`
+	Fingerprint string                `json:"fingerprint"`
+	Records     []projectRecordVector `json:"records"`
+	DeviceSig   []byte                `json:"device_sig"` // device B's, of the join
+	IDs         []project.StatementID `json:"statement_ids"`
+	View        string                `json:"view"` // lowercase hex
+	Card        projectCardVector     `json:"card"`
+	Envelope    projectEnvelopeVector `json:"envelope"`
+	EnvelopeAll projectEnvelopeVector `json:"envelope_all"`
+}
+
+type projectMemberVector struct {
+	Side        project.Side     `json:"side"`
+	Seed        devicekey.Seed   `json:"seed"`
+	SignKeySeed []byte           `json:"sign_key_seed"`
+	Sign        []byte           `json:"sign"`
+	ID          project.MemberID `json:"id"`
+}
+
+type projectRecordVector struct {
+	Name   string         `json:"name"`
+	Body   string         `json:"body"`
+	Record project.Record `json:"record"`
+}
+
+type projectCardVector struct {
+	Plaintext string `json:"plaintext"`
+	OpenKey   []byte `json:"open_key"` // device B's private key, 32-byte seed form
+	Card      []byte `json:"card"`
+}
+
+type projectEnvelopeVector struct {
+	HeaderText string           `json:"header_text"`
+	Plaintext  string           `json:"plaintext"`
+	OpenKey    []byte           `json:"open_key"` // the added machine's private key, 32-byte seed form
+	Envelope   project.Envelope `json:"envelope"`
 }
 
 // fixture holds the keys and chain built from the fixed inputs.
@@ -308,6 +355,7 @@ func (f *fixture) deterministic(t *testing.T) vectors {
 	cred := api.GitHubCredential(githubToken)
 	v.LoginProof = loginProofVector{Token: githubToken, Credential: cred, Sign: f.a.PublicKey(), Proof: api.LoginProof(f.a, cred)}
 	v.XLink = f.xlinkDeterministic(t)
+	v.Project = projectDeterministic(t, f)
 	return v
 }
 
@@ -466,6 +514,7 @@ func (f *fixture) sealed(t *testing.T, v *vectors) {
 		t.Fatal(err)
 	}
 	v.XLink.Envelope = xlinkEnvelope{HeaderText: string(le.Header), Plaintext: string(plain), OpenKey: key, Envelope: le}
+	sealProject(t, f, &v.Project)
 }
 
 // TestVectors checks testdata/vectors.json against the packages. With
@@ -487,6 +536,8 @@ func TestVectors(t *testing.T) {
 	got := loadVectors(t)
 	gotXLink := got.XLink
 	gotXLink.Envelope = xlinkEnvelope{}
+	gotProject := got.Project
+	gotProject.Card, gotProject.Envelope, gotProject.EnvelopeAll = projectCardVector{}, projectEnvelopeVector{}, projectEnvelopeVector{}
 
 	for _, sec := range []struct {
 		name      string
@@ -496,7 +547,7 @@ func TestVectors(t *testing.T) {
 		{"devices", got.Devices, want.Devices}, {"enc_keys", got.EncKeys, want.EncKeys},
 		{"chain", got.Chain, want.Chain}, {"pairing", got.Pairing, want.Pairing},
 		{"ed25519", got.Ed25519, want.Ed25519}, {"login_proof", got.LoginProof, want.LoginProof},
-		{"xlink", gotXLink, want.XLink},
+		{"xlink", gotXLink, want.XLink}, {"project", gotProject, want.Project},
 	} {
 		g, _ := json.Marshal(sec.got)
 		w, _ := json.Marshal(sec.want)
@@ -516,6 +567,7 @@ func TestVectors(t *testing.T) {
 	checkAckMessage(t, f, &got)
 	checkXLink(t, f, &got)
 	checkRedeemSealLive(t, f)
+	checkProject(t, f, &got)
 }
 
 func loadVectors(t *testing.T) vectors {
