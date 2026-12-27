@@ -392,4 +392,250 @@ CREATE TABLE op_stops (
 	at         INTEGER NOT NULL
 ) STRICT;
 `,
+	// Project links. projects holds the ones this machine set up or joined,
+	// project_known the others of its account as the relay last listed them.
+	// projects.repo, rel, dir and folder are never sent. A session or member
+	// in these tables is named by its ID made for the project; only
+	// project_own_sessions maps a session to the local one.
+	// project_statements.unposted marks an own statement the relay has not
+	// taken yet, and its seq is the order in which this machine learned them.
+	// project_blob_drops are the files of refused messages still to be deleted
+	// at the relay. Text and files wait in project_sent and project_files until
+	// every copy is sealed. Project rows of inbox have empty session, device and
+	// link columns except from_session, the sender's ID made for the project.
+	// inbox is rebuilt because the daemon remembers rows it woke for or showed,
+	// so a row number must never come back; dropping the old table empties
+	// inbox_files through its cascade.
+	// Times are unix seconds.
+	`
+ALTER TABLE sessions ADD COLUMN projects INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE projects (
+	id            TEXT PRIMARY KEY,
+	side          INTEGER NOT NULL CHECK (side IN (0, 1)),
+	state         TEXT NOT NULL CHECK (state IN ('invited', 'redeeming', 'redeemed', 'joining', 'active', 'ended')),
+	label         TEXT NOT NULL,
+	repo          TEXT NOT NULL,
+	rel           TEXT NOT NULL,
+	dir           TEXT NOT NULL,
+	folder        TEXT NOT NULL,
+	fingerprint   TEXT NOT NULL DEFAULT '',
+	files_in      INTEGER NOT NULL DEFAULT 0 CHECK (files_in IN (0, 1)),
+	wake          INTEGER NOT NULL DEFAULT 0 CHECK (wake IN (0, 1)),
+	root0         BLOB,
+	root1         BLOB,
+	own_sign      BLOB NOT NULL,
+	own_seq       INTEGER NOT NULL DEFAULT 0,
+	own_key_since INTEGER NOT NULL,
+	fresh_key     INTEGER NOT NULL DEFAULT 0 CHECK (fresh_key IN (0, 1)),
+	paused        TEXT NOT NULL DEFAULT '',
+	pending       BLOB,
+	created_at    INTEGER NOT NULL,
+	expires_at    INTEGER NOT NULL,
+	ended_at      INTEGER,
+	end_reason    TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE UNIQUE INDEX projects_label ON projects (label) WHERE state != 'ended';
+
+CREATE TABLE project_known (
+	id     TEXT PRIMARY KEY,
+	entry  BLOB NOT NULL
+) STRICT;
+
+CREATE TABLE project_keys (
+	project_id  TEXT NOT NULL,
+	key_id      BLOB NOT NULL,
+	replaced_at INTEGER,
+	PRIMARY KEY (project_id, key_id)
+) STRICT;
+
+CREATE TABLE project_statements (
+	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+	project_id TEXT NOT NULL,
+	id         BLOB NOT NULL,
+	side       INTEGER NOT NULL,
+	record     BLOB NOT NULL,
+	unposted   INTEGER NOT NULL DEFAULT 0,
+	UNIQUE (project_id, id)
+) STRICT;
+
+CREATE TABLE project_members (
+	project_id       TEXT NOT NULL,
+	member           TEXT NOT NULL,
+	side             INTEGER NOT NULL,
+	device           TEXT NOT NULL DEFAULT '',
+	proven           INTEGER NOT NULL DEFAULT 0,
+	live_since       INTEGER,
+	online           INTEGER NOT NULL DEFAULT 0,
+	enc              BLOB,
+	key_since        INTEGER,
+	files            INTEGER NOT NULL DEFAULT 0,
+	seq              INTEGER NOT NULL DEFAULT 0,
+	equal_seq        INTEGER NOT NULL DEFAULT 0,
+	told_seq         INTEGER NOT NULL DEFAULT 0,
+	sessions         BLOB,
+	sessions_counter INTEGER NOT NULL DEFAULT 0,
+	sessions_hash    BLOB,
+	sessions_at      INTEGER,
+	PRIMARY KEY (project_id, member)
+) STRICT;
+
+CREATE TABLE project_blob_drops (
+	project_id TEXT NOT NULL,
+	blob_id    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	next_try   INTEGER NOT NULL,
+	PRIMARY KEY (project_id, blob_id)
+) STRICT;
+
+CREATE TABLE project_cards (
+	project_id TEXT NOT NULL,
+	device     TEXT NOT NULL,
+	enc_hash   BLOB NOT NULL,
+	PRIMARY KEY (project_id, device)
+) STRICT;
+
+CREATE TABLE project_own_sessions (
+	project_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	sid        TEXT NOT NULL UNIQUE,
+	name       TEXT NOT NULL,
+	status     TEXT NOT NULL,
+	since      INTEGER NOT NULL,
+	PRIMARY KEY (project_id, session_id)
+) STRICT;
+
+CREATE TABLE project_hidden (
+	session_id TEXT PRIMARY KEY
+) STRICT;
+
+CREATE TABLE project_counters (
+	project_id TEXT NOT NULL,
+	member     TEXT NOT NULL,
+	dir        TEXT NOT NULL CHECK (dir IN ('in', 'out')),
+	lane       TEXT NOT NULL CHECK (lane IN ('text', 'control', 'sessions')),
+	last       INTEGER NOT NULL,
+	PRIMARY KEY (project_id, member, dir, lane)
+) STRICT;
+
+CREATE TABLE project_outbox (
+	id         TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	member     TEXT NOT NULL,
+	lane       TEXT NOT NULL CHECK (lane IN ('text', 'control')),
+	counter    INTEGER NOT NULL,
+	envelope   BLOB NOT NULL,
+	notices    INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	attempts   INTEGER NOT NULL DEFAULT 0,
+	next_try   INTEGER NOT NULL,
+	UNIQUE (project_id, member, lane, counter)
+) STRICT;
+
+CREATE TABLE project_accepted (
+	project_id TEXT NOT NULL,
+	member     TEXT NOT NULL,
+	id         TEXT NOT NULL,
+	lane       TEXT NOT NULL,
+	counter    INTEGER NOT NULL,
+	sig_hash   BLOB NOT NULL,
+	sent_at    INTEGER NOT NULL,
+	PRIMARY KEY (project_id, member, id),
+	UNIQUE (project_id, member, lane, counter)
+) STRICT;
+
+CREATE TABLE project_ack_out (
+	project_id TEXT NOT NULL,
+	member     TEXT NOT NULL,
+	id         TEXT NOT NULL,
+	sid        TEXT NOT NULL,
+	kind       TEXT NOT NULL CHECK (kind IN ('delivered', 'read')),
+	sent_at    INTEGER NOT NULL,
+	sig_hash   BLOB NOT NULL,
+	queued_at  INTEGER NOT NULL,
+	PRIMARY KEY (project_id, member, id, sid, kind)
+) STRICT;
+
+CREATE TABLE project_sent (
+	id           TEXT PRIMARY KEY,
+	project_id   TEXT NOT NULL,
+	from_session TEXT NOT NULL,
+	from_sid     TEXT NOT NULL,
+	from_name    TEXT NOT NULL,
+	how          TEXT NOT NULL CHECK (how IN ('session', 'free', 'all')),
+	name         TEXT NOT NULL,
+	text         TEXT NOT NULL,
+	created_at   INTEGER NOT NULL
+) STRICT;
+CREATE INDEX project_sent_session ON project_sent (from_session, created_at);
+
+CREATE TABLE project_copies (
+	id       TEXT PRIMARY KEY,
+	sent_id  TEXT NOT NULL REFERENCES project_sent (id) ON DELETE CASCADE,
+	member   TEXT NOT NULL,
+	status   TEXT NOT NULL CHECK (status IN ('waiting', 'queued', 'sent', 'expired', 'refused', 'failed')),
+	sent_at  INTEGER,
+	sig_hash BLOB,
+	error    TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX project_copies_sent ON project_copies (sent_id);
+
+CREATE TABLE project_copy_sessions (
+	copy_id      TEXT NOT NULL REFERENCES project_copies (id) ON DELETE CASCADE,
+	idx          INTEGER NOT NULL,
+	sid          TEXT NOT NULL,
+	name         TEXT NOT NULL,
+	delivered_at INTEGER,
+	read_at      INTEGER,
+	PRIMARY KEY (copy_id, sid)
+) STRICT;
+
+CREATE TABLE project_files (
+	sent_id TEXT NOT NULL REFERENCES project_sent (id) ON DELETE CASCADE,
+	idx     INTEGER NOT NULL,
+	name    TEXT NOT NULL,
+	size    INTEGER NOT NULL,
+	sha256  BLOB NOT NULL,
+	key     BLOB NOT NULL,
+	spool   TEXT NOT NULL,
+	PRIMARY KEY (sent_id, idx)
+) STRICT;
+
+CREATE TABLE project_uploads (
+	copy_id TEXT NOT NULL REFERENCES project_copies (id) ON DELETE CASCADE,
+	idx     INTEGER NOT NULL,
+	blob_id TEXT NOT NULL,
+	PRIMARY KEY (copy_id, idx)
+) STRICT;
+
+CREATE TABLE inbox_new (
+	row            INTEGER PRIMARY KEY AUTOINCREMENT,
+	id             TEXT NOT NULL,
+	to_session     TEXT NOT NULL,
+	from_session   TEXT NOT NULL,
+	from_device    TEXT NOT NULL,
+	sent_at        INTEGER NOT NULL,
+	received_at    INTEGER NOT NULL,
+	text           TEXT NOT NULL,
+	sig_hash       BLOB,
+	link_id        TEXT NOT NULL DEFAULT '',
+	project_id     TEXT NOT NULL DEFAULT '',
+	project_member TEXT NOT NULL DEFAULT '',
+	project_sid    TEXT NOT NULL DEFAULT '',
+	to_name        TEXT NOT NULL DEFAULT '',
+	from_name      TEXT NOT NULL DEFAULT '',
+	how            TEXT NOT NULL DEFAULT '',
+	others         INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO inbox_new (row, id, to_session, from_session, from_device, sent_at, received_at, text, sig_hash, link_id)
+	SELECT row, id, to_session, from_session, from_device, sent_at, received_at, text, sig_hash, link_id FROM inbox;
+CREATE TABLE inbox_files_kept AS SELECT * FROM inbox_files;
+DROP TABLE inbox;
+ALTER TABLE inbox_new RENAME TO inbox;
+INSERT INTO inbox_files SELECT * FROM inbox_files_kept;
+DROP TABLE inbox_files_kept;
+CREATE INDEX inbox_session ON inbox (to_session, row);
+CREATE INDEX inbox_link ON inbox (link_id, row) WHERE link_id != '';
+CREATE INDEX inbox_project ON inbox (project_id, project_sid) WHERE project_id != '';
+`,
 }

@@ -125,6 +125,10 @@ func (k LinkKeys) validate() error {
 	return nil
 }
 
+// The keys of project links have the same form in a file of their own, under
+// the project's ID in Link, so an older build that reads the link key file
+// drops none of them.
+
 // LinkStore keeps LinkKeys in one JSON file under FileStore's file rules.
 type LinkStore struct {
 	Path string
