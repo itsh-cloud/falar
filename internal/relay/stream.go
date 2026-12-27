@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"falar.dev/falar/protocol/api"
+	"falar.dev/falar/protocol/project"
 	"falar.dev/falar/protocol/xlink"
 )
 
@@ -107,6 +108,7 @@ type Stream struct {
 	acked     uint64
 	sentAck   uint64
 	transport Transport
+	conns     uint64
 	err       error
 	// shown is the highest queue seq the relay showed on the current
 	// connection, and open whether acknowledgements may be sent on it:
@@ -234,8 +236,19 @@ func (s *Stream) Transport() Transport {
 	return s.transport
 }
 
+// Connection numbers the connections of the stream from 1 and reports
+// whether the last one is up.
+func (s *Stream) Connection() (n uint64, up bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conns, s.transport != ""
+}
+
 func (s *Stream) setTransport(t Transport, probe func(context.Context) bool) {
 	s.mu.Lock()
+	if s.transport == "" && t != "" {
+		s.conns++
+	}
 	s.transport, s.probe = t, probe
 	s.mu.Unlock()
 	if t == "" {
@@ -468,6 +481,17 @@ func (s *Stream) runOnce(ctx context.Context, tr Transport, after uint64) (alive
 	}
 }
 
+// oneEnvelope reports whether the message event ev has exactly one envelope.
+func oneEnvelope(ev api.Event) bool {
+	n := 0
+	for _, has := range []bool{ev.Envelope != nil, ev.LinkEnvelope != nil, ev.ProjectEnvelope != nil} {
+		if has {
+			n++
+		}
+	}
+	return n == 1
+}
+
 // deliver passes ev to the consumer. Heartbeats only prove liveness, and
 // event types this client does not know carry nothing it could act on, so
 // both are dropped.
@@ -475,10 +499,13 @@ func (s *Stream) deliver(ctx context.Context, ev api.Event) error {
 	s.c.noteAnswer()
 	switch ev.Type {
 	case api.EventMessage:
-		if ev.Seq == 0 || (ev.Envelope == nil) == (ev.LinkEnvelope == nil) {
+		if ev.Seq == 0 || !oneEnvelope(ev) {
 			return errBadEvent
 		}
 		if _, err := xlink.ParseID(ev.LinkID); ev.LinkEnvelope != nil && err != nil {
+			return errBadEvent
+		}
+		if _, err := project.ParseID(ev.ProjectID); ev.ProjectEnvelope != nil && err != nil {
 			return errBadEvent
 		}
 	case api.EventPairing:
@@ -487,6 +514,10 @@ func (s *Stream) deliver(ctx context.Context, ev api.Event) error {
 		}
 	case api.EventLink:
 		if _, err := xlink.ParseID(ev.LinkID); err != nil {
+			return errBadEvent
+		}
+	case api.EventProject, api.EventProjectSessions:
+		if _, err := project.ParseID(ev.ProjectID); err != nil {
 			return errBadEvent
 		}
 	case api.EventChain, api.EventSessions, api.EventReady:
