@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -363,6 +365,51 @@ func TestDeadStreamDropsBlobConnections(t *testing.T) {
 			}
 			within(t, 20*time.Second, "the blob connection to be dropped", func() bool { return open() == 0 })
 		})
+	}
+}
+
+// Only a transfer that broke off after bytes moved is marked, also when the
+// relay answers that an upload's body stalled.
+func TestTransferCut(t *testing.T) {
+	t.Parallel()
+	const size = 1000
+	var mode atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mode.Load() == "refused" {
+			writeJSON(w, http.StatusServiceUnavailable, api.ErrorBody{Error: api.Error{Code: api.CodeUnavailable}})
+			return
+		}
+		if mode.Load() == "stalled" && r.Method == http.MethodPost {
+			_, _ = io.CopyN(io.Discard, r.Body, size/2)
+			writeJSON(w, http.StatusBadRequest, api.ErrorBody{Error: api.Error{Code: api.CodeBadRequest}})
+			return
+		}
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+			_, _ = w.Write(make([]byte, size/2))
+			_ = http.NewResponseController(w).Flush()
+		} else {
+			_, _ = io.CopyN(io.Discard, r.Body, size/2)
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL, testToken(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"cut", "stalled", "refused", "unreachable"} {
+		mode.Store(step)
+		if step == "unreachable" {
+			srv.Close()
+		}
+		_, gerr := c.GetBlob(context.Background(), strings.Repeat("a", 32), size)
+		_, perr := c.PutBlob(context.Background(), bytes.NewReader(make([]byte, size)), size)
+		for what, err := range map[string]error{"download": gerr, "upload": perr} {
+			if err == nil || errors.Is(err, ErrTransferCut) != (step == "cut" || step == "stalled") {
+				t.Errorf("%s, %s: %v", step, what, err)
+			}
+		}
 	}
 }
 

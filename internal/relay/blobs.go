@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"falar.dev/falar/protocol/api"
@@ -19,6 +20,22 @@ const blobTimeout = 10 * time.Minute
 // upload over api.MaxBlobBody, or a download over the length its file
 // reference allows.
 var ErrBlobTooLarge = errors.New("relay: blob larger than allowed")
+
+// ErrTransferCut marks the error of a transfer that broke off after bytes
+// of the blob may have moved. The relay counts such a transfer: a download
+// against the few each blob has, an upload's bytes against the month.
+var ErrTransferCut = errors.New("relay: blob transfer cut off")
+
+// begunReader notes whether anything was read from it.
+type begunReader struct {
+	io.Reader
+	begun atomic.Bool
+}
+
+func (r *begunReader) Read(p []byte) (int, error) {
+	r.begun.Store(true)
+	return r.Reader.Read(p)
+}
 
 // PutBlob uploads size bytes of file ciphertext from r. An answer whose ID
 // is not in the format of api.ValidID is an error wrapping ErrBadID.
@@ -39,11 +56,16 @@ func (c *Client) putBlob(ctx context.Context, path string, r io.Reader, size int
 	}
 	// A zero length with a non-nil body would be sent chunked.
 	req.Body, req.ContentLength = http.NoBody, size
+	body := &begunReader{Reader: r}
 	if size > 0 {
-		req.Body = io.NopCloser(r)
+		req.Body = io.NopCloser(body)
 	}
 	req.Header.Set("Content-Type", api.BlobContentType)
 	if err := c.do(c.blobs, req, path, api.MaxSmallBody, &out); err != nil {
+		// The relay answers bad_request to a body that stalled.
+		if code := ErrorCode(err); (code == "" || code == api.CodeBadRequest) && body.begun.Load() {
+			err = fmt.Errorf("%w: %w", ErrTransferCut, err)
+		}
 		return out, err
 	}
 	if !api.ValidID(out.ID) {
@@ -82,7 +104,7 @@ func (c *Client) getBlob(ctx context.Context, path string, max int64) ([]byte, e
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
-		return nil, fmt.Errorf("relay: GET %s: %w", path, err)
+		return nil, fmt.Errorf("%w: GET %s: %w", ErrTransferCut, path, err)
 	}
 	if int64(len(b)) > max {
 		return nil, ErrBlobTooLarge

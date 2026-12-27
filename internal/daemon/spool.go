@@ -73,20 +73,19 @@ func wakeUp(ch chan struct{}) {
 
 // fileBackoff is the wait after the attempts-th failed transfer of a file,
 // which failed with err: the schedule's, or the relay's retry_after when
-// that is longer.
-func fileBackoff(attempts int, err error) time.Duration {
-	wait := min(fileRetryBase<<min(max(attempts-1, 0), 10), fileRetryMax)
+// that is longer. A connect after from may cut it short: from is when the
+// attempt began, or when the retry_after is over. A transfer that moved
+// bytes waits in full, since the relay counts each one.
+func fileBackoff(attempts int, err error, began time.Time, moved bool) (wait time.Duration, from time.Time) {
+	wait = min(fileRetryBase<<min(max(attempts-1, 0), 10), fileRetryMax)
 	var ae *relay.APIError
-	if errors.As(err, &ae) && ae.RetryAfter > wait {
-		return ae.RetryAfter
+	switch {
+	case moved:
+		return wait, time.Now().Add(wait)
+	case errors.As(err, &ae) && ae.RetryAfter > 0:
+		return max(wait, ae.RetryAfter), time.Now().Add(ae.RetryAfter)
 	}
-	return wait
-}
-
-// relayAsked reports whether err carries a wait the relay asked for.
-func relayAsked(err error) bool {
-	var ae *relay.APIError
-	return errors.As(err, &ae) && ae.RetryAfter > 0
+	return wait, began
 }
 
 // checkText checks a message's text; it may be empty only beside files.
@@ -396,8 +395,7 @@ func (d *daemon) uploadLoop(ctx context.Context) {
 type fileRetry struct {
 	attempts int
 	next     time.Time
-	began    time.Time // the last attempt
-	asked    bool      // the relay asked for the wait
+	from     time.Time // a connect after it makes the upload due
 }
 
 // flushFileSends moves the oldest waiting send of each pair of sessions
@@ -474,8 +472,8 @@ func (d *daemon) stepFileSend(ctx context.Context, f store.FileSend, retry map[s
 	}
 	r := retry[f.ID]
 	r.attempts++
-	r.next = now.Add(fileBackoff(r.attempts, err))
-	r.began, r.asked = began, relayAsked(err)
+	wait, from := fileBackoff(r.attempts, err, began, errors.Is(err, relay.ErrTransferCut))
+	r.next, r.from = d.now().Add(wait), from
 	retry[f.ID] = r
 	d.logThrottled("cannot upload a file", errors.New(cutForLog(err.Error())))
 	return false
