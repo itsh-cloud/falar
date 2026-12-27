@@ -62,20 +62,24 @@ type Plan struct {
 	KeepMax int            `json:"keep_max,omitempty"`
 }
 
-// PlanLimits are what a plan allows: machines, and bytes per file, of
-// uploads per UTC calendar month and of files waiting at once.
+// PlanLimits are what a plan allows: machines, bytes per file, of uploads
+// per UTC calendar month and of files waiting at once, and project links,
+// which the relay sends only to a caller that named FeatureProjects.
 type PlanLimits struct {
 	Machines    int   `json:"machines"`
 	FileBytes   int64 `json:"file_bytes"`
 	MonthBytes  int64 `json:"month_bytes"`
 	StoredBytes int64 `json:"stored_bytes"`
+	Projects    int   `json:"projects,omitempty"`
 }
 
-// PlanUse is how much of its limits an account uses.
+// PlanUse is how much of its limits an account uses. Projects is sent like
+// PlanLimits.Projects, and absent when there is none.
 type PlanUse struct {
 	Machines    int   `json:"machines"`
 	MonthBytes  int64 `json:"month_bytes"`
 	StoredBytes int64 `json:"stored_bytes"`
+	Projects    int   `json:"projects,omitempty"`
 }
 
 // PlanOffer is a plan for sale. Amount is in the currency's smallest unit

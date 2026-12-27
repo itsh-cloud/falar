@@ -18,6 +18,7 @@ import (
 	"falar.dev/falar/protocol/envelope"
 	"falar.dev/falar/protocol/names"
 	"falar.dev/falar/protocol/pairing"
+	"falar.dev/falar/protocol/project"
 	"falar.dev/falar/protocol/xlink"
 )
 
@@ -235,13 +236,19 @@ const (
 	EventReady     = "ready"
 	EventHeartbeat = "heartbeat"
 	EventLink      = "xlink"
+	// EventProject and EventProjectSessions reach only a caller that named
+	// FeatureProjects.
+	EventProject         = "project"
+	EventProjectSessions = "project_sessions"
 )
 
 // Event is one frame of a delivery stream or one element of a poll answer.
-// message carries Seq (the queue position) and exactly one of Envelope and
-// LinkEnvelope, the second with LinkID; chain carries ChainSeq and
-// ChainHead; pairing carries PairingID; xlink carries LinkID; ready carries
-// Seq (the queue head); sessions and heartbeat carry nothing else.
+// message carries Seq (the queue position) and exactly one of Envelope,
+// LinkEnvelope with LinkID and ProjectEnvelope with ProjectID; chain carries
+// ChainSeq and ChainHead; pairing carries PairingID; xlink carries LinkID;
+// project carries ProjectID; project_sessions carries ProjectID and Member,
+// whose session list is new; ready carries Seq (the queue head); sessions
+// and heartbeat carry nothing else.
 type Event struct {
 	Type         string             `json:"type"`
 	Seq          uint64             `json:"seq,omitempty"`
@@ -251,6 +258,10 @@ type Event struct {
 	PairingID    string             `json:"pairing_id,omitempty"`
 	LinkID       string             `json:"link_id,omitempty"`
 	LinkEnvelope *xlink.Envelope    `json:"link_envelope,omitempty"`
+
+	ProjectID       string            `json:"project_id,omitempty"`
+	ProjectEnvelope *project.Envelope `json:"project_envelope,omitempty"`
+	Member          project.MemberID  `json:"member,omitzero"`
 }
 
 // Poll answers GET /v1/poll.

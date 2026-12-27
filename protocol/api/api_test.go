@@ -171,8 +171,8 @@ func TestRoundTripEveryType(t *testing.T) {
 		{"Withdrawn", Withdrawn{Account: hexID, ReceivedAt: t0, ReceiptTo: "a@example.com", DeleteAt: t0.Add(72 * time.Hour)}, func() any { return new(Withdrawn) }},
 		{"Withdrawn final", Withdrawn{Account: hexID, ReceivedAt: t0, ReceiptTo: "a@example.com", DeleteAt: t0.Add(72 * time.Hour), Final: true}, func() any { return new(Withdrawn) }},
 		{"Account", Account{ID: hexID, Email: "a@example.com"}, func() any { return new(Account) }},
-		{"Plan", Plan{Plan: PlanPro, State: PlanEnding, Interval: IntervalMonth, RenewsAt: &t0, EndsAt: &t0, Managed: true, Limits: PlanLimits{10, 1, 2, 3},
-			Use: PlanUse{2, 1, 1}, Offers: []PlanOffer{{Plan: PlanPro, Interval: IntervalYear, Amount: 7000, Currency: "eur", Limits: PlanLimits{10, 1, 2, 3}}}}, func() any { return new(Plan) }},
+		{"Plan", Plan{Plan: PlanPro, State: PlanEnding, Interval: IntervalMonth, RenewsAt: &t0, EndsAt: &t0, Managed: true, Limits: PlanLimits{10, 1, 2, 3, 0},
+			Use: PlanUse{2, 1, 1, 0}, Offers: []PlanOffer{{Plan: PlanPro, Interval: IntervalYear, Amount: 7000, Currency: "eur", Limits: PlanLimits{10, 1, 2, 3, 0}}}}, func() any { return new(Plan) }},
 		{"Plan paused", Plan{Plan: PlanFree, State: PlanActive, Paused: []devicekey.ID{dev}, Pauses: []devicekey.ID{dev}, Keep: []devicekey.ID{dev}, KeepMax: 2}, func() any { return new(Plan) }},
 		{"PlanMachines", PlanMachines{Keep: []devicekey.ID{dev}}, func() any { return new(PlanMachines) }},
 		{"PlanMachines without a choice", PlanMachines{Keep: []devicekey.ID{}}, func() any { return new(PlanMachines) }},
@@ -287,8 +287,8 @@ func TestErrorTextIgnoresMessage(t *testing.T) {
 			t.Errorf("%s: status %d", code, s)
 		}
 	}
-	if len(Codes) != 18 {
-		t.Errorf("%d codes, want 18", len(Codes))
+	if len(Codes) != 20 {
+		t.Errorf("%d codes, want 20", len(Codes))
 	}
 	for code, text := range map[string]string{
 		CodeNotInvited:    "falar takes new accounts by invitation only at the moment. Ask for an invite at https://falar.dev.",
@@ -641,7 +641,7 @@ func TestCapsCoverLimits(t *testing.T) {
 		// With 100 machines, those paused now and those paused at the
 		// plan's end, or chosen instead, are at most 200.
 		all := slices.Repeat([]devicekey.ID{signer.ID()}, 100)
-		offer := PlanOffer{Plan: PlanBusiness, Interval: IntervalMonth, Amount: 1<<63 - 1, Currency: "eur", Limits: PlanLimits{100, 1<<63 - 1, 1<<63 - 1, 1<<63 - 1}}
+		offer := PlanOffer{Plan: PlanBusiness, Interval: IntervalMonth, Amount: 1<<63 - 1, Currency: "eur", Limits: PlanLimits{100, 1<<63 - 1, 1<<63 - 1, 1<<63 - 1, 1<<63 - 1}}
 		fits(t, "Plan", Plan{Plan: PlanBusiness, State: PlanPastDue, Interval: IntervalMonth, RenewsAt: &t0, EndsAt: &t0, Managed: true, Limits: offer.Limits,
 			Offers: []PlanOffer{offer, offer, offer, offer}, Paused: all, Pauses: all[:50], Keep: all[50:], KeepMax: 100}, MaxSmallBody, new(Plan))
 		fits(t, "PlanMachines", PlanMachines{Keep: all}, MaxSmallBody, new(PlanMachines))
@@ -863,7 +863,8 @@ func TestLinkWireBodies(t *testing.T) {
 		if string(b) != `{"code":"rate_limited","retry_after":5,"limit":"link_day"}` {
 			t.Errorf("limit: %s", b)
 		}
-		for _, l := range []string{LimitLinkRate, LimitLinkDay, LimitLinkQueue, LimitLinkBytes, LimitAccountDay} {
+		for _, l := range []string{LimitLinkRate, LimitLinkDay, LimitLinkQueue, LimitLinkBytes, LimitAccountDay,
+			LimitProjectRate, LimitProjectDay, LimitProjectBytes, LimitProjectQueue} {
 			if !KnownLimit(l) {
 				t.Errorf("%s not known", l)
 			}
