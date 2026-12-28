@@ -2152,6 +2152,10 @@ The relay sends `project` with `project_id` to the members a change concerns: af
 - What ends a link blocks the machine that signed it: an envelope sealed to a key the receiver has no record of, two different envelopes under one ID or one counter, and an acknowledgement that matches no message sent. The receiver signs a `block` and tells its user, and the project goes on with the other machines, or ends without any. What a relay can cause is only dropped or warned about.
 - After a pause of the project or of the machine, a member announces a new encryption key before it seals anything, since the old one may be too old to be used.
 - A message to a paused project is refused and not kept, and so is one that still waits when the pause is noticed.
+- A text is kept once, however many sessions it names, for those of them that are open. When none is, it is kept for one, so that a later session with its name gets it. A `delivered` acknowledgement names no session when the text is kept for every session it named, and otherwise there is one for each it is kept for.
+- A machine keeps unread texts of a project up to the limits of section 17.8 and refuses one beyond them: it takes the envelope as received, stores no text, deletes its files, sends no acknowledgement, so the sender never sees the text delivered, and tells its user at most once a day.
+- With a member of the other side that is no longer accepted go its unread texts and its files that have not landed. Before each download the receiver checks that it still accepts the sender.
+- After a `rate_limited` to a download or delete of a project's file a machine makes neither, for any project, until the `retry_after` is over. It keeps the newest deletes of the files of refused messages, up to the limit of section 17.8; the relay deletes the others when they expire.
 
 ### 17.8 Limits
 
@@ -2170,6 +2174,8 @@ The relay sends `project` with `project_id` to the members a change concerns: af
 | Members one machine removes, or blocks | 65 | `project.MaxTargets` |
 | Notices per message | 32 | `project.MaxNotices` |
 | `others` | 640, the sessions of 10 members | `project.MaxOthers` |
+| Unread texts a machine keeps of one project | 1,000, and 64 MiB (67,108,864 bytes) of text | client |
+| Deletes of refused messages' files a machine keeps for one project | 100 | client |
 | Project links that have not ended | 1 on Free, 20 on Pro; the rest are paused | relay setting per account, set by its plan |
 | Text envelopes | per project and side a burst of 20, then 60 per minute; 5,000 per day | relay setting |
 | Control envelopes | per project and side a burst of 20, then 60 per minute; 10,000 per day | relay setting |

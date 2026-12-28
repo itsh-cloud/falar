@@ -26,6 +26,7 @@ import (
 	"falar.dev/falar/protocol/devicekey"
 	"falar.dev/falar/protocol/envelope"
 	"falar.dev/falar/protocol/filecrypt"
+	"falar.dev/falar/protocol/project"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
@@ -1148,7 +1149,9 @@ func (s *Store) StoreIn(m Incoming) (bool, error) {
 // readable up to its first message with a pending file. Unread,
 // UnreadCount, UnreadHeaders, ReadableUnreadRows and WakeableUnreadRows
 // share it. The first pending row is found once per sender, so the cost
-// grows with the rows, not with their square.
+// grows with the rows, not with their square. The rows of links are
+// asked for as not empty too, which their index needs: without an index for
+// each part every query reads the whole inbox.
 func readableInbox(cols string) string {
 	return `WITH held AS (SELECT x.id FROM xlinks x JOIN sessions s ON s.name = x.session_name AND s.dir = x.workdir AND s.dir != ''
 		AND s.ended_at IS NULL WHERE s.id = ?1 AND x.state != 'ended'),
@@ -1157,7 +1160,7 @@ func readableInbox(cols string) string {
 		WHERE f.state = 'pending' AND (p.to_session = ?1 OR p.link_id IN (SELECT id FROM held) OR ` + projectRows("p") + `) GROUP BY 1, 2, 3)
 	SELECT ` + cols + ` FROM inbox i LEFT JOIN first_pending fp
 		ON fp.from_device = i.from_device AND fp.from_session = i.from_session AND fp.link_id = i.link_id
-	WHERE (i.to_session = ?1 AND i.link_id = '' OR i.link_id IN (SELECT id FROM held) OR ` + projectRows("i") + `) AND (fp.r IS NULL OR i.row < fp.r)`
+	WHERE (i.to_session = ?1 AND i.link_id = '' OR i.link_id != '' AND i.link_id IN (SELECT id FROM held) OR ` + projectRows("i") + `) AND (fp.r IS NULL OR i.row < fp.r)`
 }
 
 // parseFrom parses the stored from_device of an inbox row, which is empty
@@ -1267,8 +1270,9 @@ func (s *Store) rows(query string, args ...any) ([]int64, error) {
 // queues their read acknowledgements at now, a link row's in its link's
 // queue while the link has not ended, and checkpoints so the text leaves
 // the WAL too. Their IDs stay seen. Rows stored before the signed-envelope
-// record existed carry no sig_hash and queue none.
-func (s *Store) TakeRead(rows []int64, now time.Time) error {
+// record existed carry no sig_hash and queue none. A project row is read for
+// the sessions in projects, and stays while it is for others.
+func (s *Store) TakeRead(rows []int64, now time.Time, projects ...string) error {
 	err := s.tx(func(tx *sql.Tx) error {
 		for _, r := range rows {
 			_, err := tx.Exec(`INSERT INTO ack_out (to_device, id, sent_at, kind, sig_hash, queued_at)
@@ -1285,12 +1289,16 @@ func (s *Store) TakeRead(rows []int64, now time.Time) error {
 				return fmt.Errorf("store: %w", err)
 			}
 			_, err = tx.Exec(`INSERT INTO project_ack_out (project_id, member, id, sid, kind, sent_at, sig_hash, queued_at)
-				SELECT i.project_id, i.project_member, i.id, i.project_sid, 'read', i.sent_at, i.sig_hash, ? FROM inbox i JOIN projects p ON p.id = i.project_id
-				WHERE i.row = ? AND p.state != 'ended' ON CONFLICT DO NOTHING`, unix(now), r)
+				SELECT i.project_id, i.project_member, i.id, r.sid, 'read', i.sent_at, i.sig_hash, ?3 FROM inbox i JOIN projects p ON p.id = i.project_id
+				JOIN inbox_readers r ON r.row = i.row
+				WHERE i.row = ?1 AND p.state != 'ended' AND `+readerIn+` ON CONFLICT DO NOTHING`, r, projectKeys(projects), unix(now))
 			if err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
-			if _, err := tx.Exec("DELETE FROM inbox WHERE row = ?", r); err != nil {
+			if _, err := tx.Exec("DELETE FROM inbox_readers AS r WHERE r.row = ?1 AND "+readerIn, r, projectKeys(projects)); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+			if _, err := tx.Exec("DELETE FROM inbox WHERE row = ?1 AND NOT EXISTS (SELECT 1 FROM inbox_readers r WHERE r.row = ?1)", r); err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
 		}
@@ -2004,11 +2012,12 @@ type InFile struct {
 
 // PendingFile is a received file waiting to land; one that came over a
 // link has Link and no ToSession or FromDevice, and one over a project the
-// same with Project.
+// same with Project and Member, the machine that sent it.
 type PendingFile struct {
 	Row        int64
 	Link       string
 	Project    string
+	Member     project.MemberID
 	ToSession  string
 	FromDevice devicekey.ID
 	ReceivedAt time.Time
@@ -2050,32 +2059,34 @@ func (s *Store) inFiles(row int64) ([]InFile, error) {
 }
 
 // PendingFiles returns the received files waiting to land that are due at
-// now, in the order their messages arrived. A file of a message to several
-// sessions of a project is returned once.
+// now, in the order their messages arrived.
 func (s *Store) PendingFiles(now time.Time) ([]PendingFile, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (PendingFile, error) {
 		var p PendingFile
-		var from string
+		var from, member string
 		var received int64
 		var sum, key []byte
 		var local sql.NullString
-		err := rows.Scan(&p.Row, &p.Idx, &p.Link, &p.Project, &p.ToSession, &from, &received, &p.Attempts, &p.Ref.Name, &p.Ref.Size, &sum, &key, &p.Ref.BlobID, &local)
+		err := rows.Scan(&p.Row, &p.Idx, &p.Link, &p.Project, &member, &p.ToSession, &from, &received, &p.Attempts, &p.Ref.Name, &p.Ref.Size, &sum, &key, &p.Ref.BlobID, &local)
 		if err != nil {
 			return PendingFile{}, fmt.Errorf("store: %w", err)
 		}
 		if p.FromDevice, err = parseFrom(p.Link+p.Project, from); err != nil {
 			return PendingFile{}, err
 		}
+		if p.Project != "" {
+			if p.Member, err = project.ParseMemberID(member); err != nil {
+				return PendingFile{}, fmt.Errorf("store: %w", err)
+			}
+		}
 		if len(sum) != len(p.Ref.SHA256) || len(key) != len(p.Ref.Key) {
 			return PendingFile{}, errors.New("store: stored file reference is malformed")
 		}
 		p.Ref.SHA256, p.Ref.Key, p.ReceivedAt, p.LocalName = filecrypt.Hash(sum), filecrypt.Key(key), fromUnix(received), local.String
 		return p, nil
-	}, `SELECT f.row, f.idx, i.link_id, i.project_id, i.to_session, i.from_device, i.received_at, f.attempts, f.name, f.size, f.sha256, f.key, f.blob_id, f.local_name
+	}, `SELECT f.row, f.idx, i.link_id, i.project_id, i.project_member, i.to_session, i.from_device, i.received_at, f.attempts, f.name, f.size, f.sha256, f.key, f.blob_id, f.local_name
 		FROM inbox_files f JOIN inbox i ON i.row = f.row
-		WHERE f.state = 'pending' AND f.next_try <= ? AND (i.project_id = '' OR NOT EXISTS (
-			SELECT 1 FROM inbox o JOIN inbox_files g ON g.row = o.row WHERE o.project_id = i.project_id AND o.project_member = i.project_member
-				AND o.id = i.id AND o.row < i.row AND g.idx = f.idx AND g.state = 'pending'))
+		WHERE f.state = 'pending' AND f.next_try <= ?
 		ORDER BY f.row, f.idx`, unix(now))
 }
 
@@ -2097,26 +2108,20 @@ func (s *Store) SetLocalName(row int64, idx int, name string) error {
 	return s.exec("UPDATE inbox_files SET local_name = ? WHERE row = ? AND idx = ? AND state = 'pending'", name, row, idx)
 }
 
-// sameFile matches file ?4 of inbox row ?3, and of every other row the same
-// project envelope made: a message to all has a row for each session here,
-// whose files are fetched once.
-const sameFile = `idx = ?4 AND (row = ?3 OR row IN (SELECT o.row FROM inbox i JOIN inbox o
-	ON o.project_id = i.project_id AND o.project_member = i.project_member AND o.id = i.id WHERE i.row = ?3 AND i.project_id != ''))`
-
 // LandFile records that file idx of inbox row landed at path as name and
 // erases its key. checkpointErr is from the checkpoint that follows the
 // committed update.
 func (s *Store) LandFile(row int64, idx int, name, path string) (err, checkpointErr error) {
-	return s.endFile(`UPDATE inbox_files SET state = 'landed', local_name = ?1, path = ?2, key = NULL
-		WHERE `+sameFile+` AND state = 'pending'`, name, path, row, idx)
+	return s.endFile(`UPDATE inbox_files SET state = 'landed', local_name = ?, path = ?, key = NULL
+		WHERE row = ? AND idx = ? AND state = 'pending'`, name, path, row, idx)
 }
 
 // FailFile records that file idx of inbox row failed for reason and erases
 // its key. checkpointErr is from the checkpoint that follows the committed
 // update.
 func (s *Store) FailFile(row int64, idx int, reason string) (err, checkpointErr error) {
-	return s.endFile(`UPDATE inbox_files SET state = 'failed', error = ?1, key = NULL
-		WHERE `+sameFile+` AND state = 'pending'`, reason, nil, row, idx)
+	return s.endFile(`UPDATE inbox_files SET state = 'failed', error = ?, key = NULL
+		WHERE row = ? AND idx = ? AND state = 'pending'`, reason, row, idx)
 }
 
 // endFile runs the update that ends a received file's wait, then

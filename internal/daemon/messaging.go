@@ -770,7 +770,7 @@ func (d *daemon) read(ctx context.Context, r ReadReq) (ReadRes, error) {
 		if d.chain.Stops().Any() {
 			return ReadRes{Messages: []InMessage{}}, nil
 		}
-		if err := d.store.TakeRead(rows, d.nowSecond()); err != nil {
+		if err := d.store.TakeRead(rows, d.nowSecond(), keys...); err != nil {
 			return ReadRes{}, err
 		}
 	}

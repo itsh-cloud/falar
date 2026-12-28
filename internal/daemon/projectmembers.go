@@ -666,7 +666,7 @@ func (d *daemon) memberName(p store.Project, st *projectStatements, id project.M
 }
 
 // dropGoneMembers fails what waits for members of the other side that are
-// no longer accepted.
+// no longer accepted, and drops what they sent and nobody has read.
 func (d *daemon) dropGoneMembers(p store.Project, st *projectStatements) error {
 	waiting, err := d.store.WaitingProjectSent()
 	if err != nil {
@@ -674,7 +674,7 @@ func (d *daemon) dropGoneMembers(p store.Project, st *projectStatements) error {
 	}
 	for _, id := range st.order[p.Side.Other()] {
 		if !st.accepts(p.Side, id) {
-			if err := d.store.DropProjectOutTo(p.ID, id, textMachineGone); err != nil {
+			if err := d.store.DropProjectMember(p.ID, id, textMachineGone); err != nil {
 				return err
 			}
 		}

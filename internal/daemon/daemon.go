@@ -202,6 +202,7 @@ type daemon struct {
 	projTaken    map[string]uint64        // the last read taken in of each project
 	projHolds    map[string]strangerHold  // stops of the stream since then
 	projRequests map[string]chan struct{} // the request lock of each project
+	projFull     map[string]time.Time     // when warnFull last warned of each project; under projMu
 	projDue      map[string]bool          // projects with a sync set for later
 	projProved   map[string]relayConn     // where each project's own proof was last posted
 	projConn     relayConn                // the last connection the projects were synced for
@@ -357,7 +358,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		projKeys:    cfg.projectKeys, projPicked: map[string]uint64{}, projSyncs: newDirtySet(), projLists: newDirtySet(),
 		projWake: make(chan struct{}, 1), projListWake: make(chan struct{}, 1), projUpWake: make(chan struct{}, 1), projDropWake: make(chan struct{}, 1),
 		projStates: map[string]*projectStatements{}, projRead: map[string]projectKnown{}, projSynced: map[string]time.Time{}, projTried: map[string]time.Time{}, projRetries: map[string]projectRetry{},
-		projAsked: map[string]time.Time{}, projDue: map[string]bool{}, projTaken: map[string]uint64{}, projHolds: map[string]strangerHold{}, projRequests: map[string]chan struct{}{}, projProved: map[string]relayConn{},
+		projAsked: map[string]time.Time{}, projFull: map[string]time.Time{}, projDue: map[string]bool{}, projTaken: map[string]uint64{}, projHolds: map[string]strangerHold{}, projRequests: map[string]chan struct{}{}, projProved: map[string]relayConn{},
 		projWaited: map[string]time.Time{},
 	}
 	if err := d.loadPause(); err != nil {

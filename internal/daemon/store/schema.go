@@ -402,7 +402,8 @@ CREATE TABLE op_stops (
 	// project_blob_drops are the files of refused messages still to be deleted
 	// at the relay. Text and files wait in project_sent and project_files until
 	// every copy is sealed. Project rows of inbox have empty session, device and
-	// link columns except from_session, the sender's ID made for the project.
+	// link columns except from_session, the sender's ID made for the project;
+	// inbox_readers has the sessions one is for that have not read it.
 	// inbox is rebuilt because the daemon remembers rows it woke for or showed,
 	// so a row number must never come back; dropping the old table empties
 	// inbox_files through its cascade.
@@ -628,7 +629,6 @@ CREATE TABLE inbox_new (
 	link_id        TEXT NOT NULL DEFAULT '',
 	project_id     TEXT NOT NULL DEFAULT '',
 	project_member TEXT NOT NULL DEFAULT '',
-	project_sid    TEXT NOT NULL DEFAULT '',
 	to_name        TEXT NOT NULL DEFAULT '',
 	from_name      TEXT NOT NULL DEFAULT '',
 	how            TEXT NOT NULL DEFAULT '',
@@ -643,6 +643,14 @@ INSERT INTO inbox_files SELECT * FROM inbox_files_kept;
 DROP TABLE inbox_files_kept;
 CREATE INDEX inbox_session ON inbox (to_session, row);
 CREATE INDEX inbox_link ON inbox (link_id, row) WHERE link_id != '';
-CREATE INDEX inbox_project ON inbox (project_id, project_sid) WHERE project_id != '';
+CREATE INDEX inbox_project ON inbox (project_id, project_member) WHERE project_id != '';
+
+CREATE TABLE inbox_readers (
+	row        INTEGER NOT NULL REFERENCES inbox (row) ON DELETE CASCADE,
+	project_id TEXT NOT NULL,
+	sid        TEXT NOT NULL,
+	PRIMARY KEY (row, sid)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX inbox_readers_sid ON inbox_readers (project_id, sid);
 `,
 }
