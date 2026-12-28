@@ -186,7 +186,7 @@ func (d *daemon) warnFull(p store.Project, madeRoom bool) {
 		return
 	}
 	d.projFull[key] = now
-	d.warnProject(p, warnProjectFull, fmt.Sprintf(what+": this machine holds %d unread messages or %d MiB of them; have your sessions read them, or end the project link",
+	d.warnProject(p, warnProjectFull, fmt.Sprintf(what+": this machine keeps at most %d unread messages of a project, and %d MiB of text; have your sessions read them, or end the project link",
 		store.MaxProjectUnread, store.MaxProjectUnreadBytes>>20))
 }
 

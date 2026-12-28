@@ -542,7 +542,8 @@ func TestListEventsOfStrangers(t *testing.T) {
 }
 
 // TestNoFileOfWhoWentDuringDownload: a sender blocked, files turned off, a
-// message deleted or a project ended while a file is downloaded or written leave nothing in the inbox.
+// message deleted or a project ended while a file is downloaded or written
+// leaves nothing in the inbox.
 func TestNoFileOfWhoWentDuringDownload(t *testing.T) {
 	for what, change := range map[string]func(pn *projNet, na *node){
 		"blocked": func(pn *projNet, na *node) {
