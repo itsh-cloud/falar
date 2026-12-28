@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -178,6 +179,142 @@ func TestHiddenSessionNeitherSendsNorGets(t *testing.T) {
 	}
 	if n := pn.unread(nb, to); n != 1 {
 		t.Fatalf("%d messages after it was shown again", n)
+	}
+}
+
+// hidden returns the sessions of n that are hidden from projects, sorted.
+func (n *node) hidden() []string {
+	n.t.Helper()
+	h, err := n.d.store.HiddenSessions()
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return slices.Sorted(maps.Keys(h))
+}
+
+func (n *node) hide(id string) {
+	n.t.Helper()
+	if _, err := n.d.hideSession(bg, ProjectSessionReq{Session: id}); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+// TestHiddenConversationStaysHidden: a conversation the user hid goes on in
+// the session of another process, and one a hidden session left is resumed.
+func TestHiddenConversationStaysHidden(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	first := n.hook(claudeStart(5301, "c-e", "startup"))
+	n.hide(first.ID)
+	n.hook(claudeEnd(5301, "c-e", "other"))
+
+	taken := n.hook(claudeStart(5302, "c-l", "startup"))
+	if slices.Contains(n.hidden(), taken.ID) {
+		t.Fatal("a new conversation starts hidden")
+	}
+	n.hook(claudeEnd(5302, "c-l", "resume"))
+	if got := n.hook(claudeStart(5302, "c-e", "resume")); got.ID != taken.ID || !slices.Contains(n.hidden(), got.ID) {
+		t.Fatalf("session %s goes on with the hidden conversation, hidden are %v", got.ID, n.hidden())
+	}
+
+	n.hook(claudeEnd(5302, "c-e", "clear"))
+	n.hook(claudeStart(5302, "c-m", "clear"))
+	n.hook(claudeEnd(5302, "c-m", "other"))
+	again := n.hook(claudeStart(5303, "c-e", "resume"))
+	if !slices.Contains(n.hidden(), again.ID) {
+		t.Fatal("the conversation came back after its session had gone on with another")
+	}
+
+	if _, err := n.d.showSession(bg, ProjectSessionReq{Session: again.ID}); err != nil {
+		t.Fatal(err)
+	}
+	n.hook(claudeEnd(5303, "c-e", "other"))
+	if shown := n.hook(claudeStart(5304, "c-e", "resume")); slices.Contains(n.hidden(), shown.ID) {
+		t.Fatal("the conversation is hidden again after the user undid it")
+	}
+}
+
+// TestHiddenConversationOutlivesItsSession: the hidden session went on with
+// another conversation, so none has the first one when it is resumed.
+func TestHiddenConversationOutlivesItsSession(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	s := n.hook(claudeStart(5311, "c-1", "startup"))
+	n.hide(s.ID)
+	n.hook(claudeEnd(5311, "c-1", "clear"))
+	n.hook(claudeStart(5311, "c-2", "clear"))
+	n.hook(claudeEnd(5311, "c-2", "other"))
+	got := n.hook(claudeStart(5312, "c-1", "resume"))
+	if got.ID == s.ID || !slices.Contains(n.hidden(), got.ID) {
+		t.Fatalf("session %s has the hidden conversation, hidden are %v", got.ID, n.hidden())
+	}
+}
+
+// TestHideCoversOpenCopies: the conversation is open in two processes at once.
+func TestHideCoversOpenCopies(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	a := n.hook(claudeStart(5321, "c-e", "startup"))
+	b := n.hook(claudeStart(5322, "c-e", "resume"))
+	if a.ID == b.ID {
+		t.Fatal("both processes have one session")
+	}
+	want := []string{a.ID, b.ID}
+	slices.Sort(want)
+	n.hide(a.ID)
+	if h := n.hidden(); !slices.Equal(h, want) {
+		t.Fatalf("hidden are %v, want %v", h, want)
+	}
+	if _, err := n.d.showSession(bg, ProjectSessionReq{Session: b.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if h := n.hidden(); len(h) != 0 {
+		t.Fatalf("hidden are %v after the user undid it", h)
+	}
+}
+
+// TestHideTakesTheSessionShown: another session has the ID of the one the
+// user names as its name.
+func TestHideTakesTheSessionShown(t *testing.T) {
+	n := newNet(t, "alpha").nodes[0]
+	ids := []string{n.register(t.TempDir()).ID, n.register(t.TempDir()).ID}
+	slices.Sort(ids)
+	liar, meant := n.stored(ids[0]), ids[1]
+	liar.Name = n.d.deviceName() + "/" + meant
+	if err := n.d.store.UpsertSession(liar); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.d.adminHideSession(bg, ProjectSessionReq{Session: meant}); err != nil {
+		t.Fatal(err)
+	}
+	if h := n.hidden(); !slices.Equal(h, []string{meant}) {
+		t.Fatalf("hidden are %v, want %s", h, meant)
+	}
+	n.hide(liar.ID)
+	if _, err := n.d.showSession(bg, ProjectSessionReq{Session: meant}); err != nil {
+		t.Fatal(err)
+	}
+	if h := n.hidden(); !slices.Equal(h, []string{liar.ID}) {
+		t.Fatalf("hidden are %v, want %s", h, liar.ID)
+	}
+	if _, err := n.d.rename(bg, RenameReq{Session: liar.ID, Name: meant}); userText(err) == "" {
+		t.Fatal("a session took the ID of another as its name")
+	}
+}
+
+// TestFolderThatBecameSymlink: the folder a session runs in is replaced by a
+// link into the project.
+func TestFolderThatBecameSymlink(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha"}, []string{"beta"})
+	nb := pn.b.nodes[0]
+	dir := mkdirIn(t, t.TempDir(), "elsewhere")
+	nb.register(dir)
+	in := pn.session(nb, "in")
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pn.dir(nb), dir); err != nil {
+		t.Fatal(err)
+	}
+	if own := pn.info(nb).OwnSessions; len(own) != 1 || own[0].ID != in.ID {
+		t.Fatalf("%+v", own)
 	}
 }
 

@@ -83,7 +83,8 @@ func (d *daemon) readProjectSnapshot() (projectSnapshot, error) {
 		return snap, err
 	}
 	for _, s := range live {
-		if s.Dir == "" {
+		// A folder that became a symlink since leads somewhere the session is not.
+		if s.Dir == "" || resolveDir(s.Dir) != s.Dir {
 			continue
 		}
 		if place, err := projdir.Find(s.Dir); err == nil && place.Refused() == nil {
@@ -671,16 +672,19 @@ func (d *daemon) setHidden(s store.Session, hide bool) (LocalSession, error) {
 	return LocalSession{ID: s.ID, Name: s.Name}, nil
 }
 
-// namedSession finds a live session of this machine by its ID, its name or
-// its name without the machine's.
+// namedSession finds a live session of this machine by its ID, else by its
+// name or its name without the machine's.
 func (d *daemon) namedSession(ref string) (store.Session, error) {
 	live, err := d.store.ListSessions()
 	if err != nil {
 		return store.Session{}, err
 	}
-	for _, s := range live {
-		if ref != "" && (s.ID == ref || s.Name == ref || s.Name == d.deviceName()+"/"+ref) {
-			return s, nil
+	for _, is := range []func(s store.Session) bool{
+		func(s store.Session) bool { return s.ID == ref },
+		func(s store.Session) bool { return s.Name == ref || s.Name == d.deviceName()+"/"+ref },
+	} {
+		if i := slices.IndexFunc(live, is); i >= 0 {
+			return live[i], nil
 		}
 	}
 	return store.Session{}, userErr(http.StatusNotFound, "no session %q on this machine", ref)

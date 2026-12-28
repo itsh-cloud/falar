@@ -67,7 +67,7 @@ A project link connects a project of yours with one of another person's account:
 | `only the relay says so far which machine it is` | falar has no proof of it yet, which it normally gets at once. `falar project remove` takes such a machine by the ID shown, not by its name |
 | `which the relay no longer knows` | the same, and it has left the project at the relay, normally because it was revoked while this machine was off. It gets nothing any more, and this machine takes it out of the project within about 10 minutes of being online |
 
-`falar project hide SESSION` takes a session out of all its projects. The other person no longer sees it, and it neither gets nor sends project messages.
+`falar project hide SESSION` takes a session out of all its projects. The other person no longer sees it, and it neither gets nor sends project messages. Hiding follows a conversation you resume. A copy in a new process, made with `/fork`, `--fork-session` or by moving the session to the background in Claude Code, counts as a new session and takes part: hide it again.
 
 `falar project remove MACHINE` takes one of your machines out of a project, which goes on with the others; with your only machine the link ends. Name the project with `--project` when the machine is in several. As long as a machine is in the account, it can join again, so remove a lost one from the account with `falar devices revoke`.
 

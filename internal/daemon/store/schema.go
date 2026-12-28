@@ -509,6 +509,12 @@ CREATE TABLE project_hidden (
 	session_id TEXT PRIMARY KEY
 ) STRICT;
 
+CREATE TABLE project_hidden_conversations (
+	harness            TEXT NOT NULL,
+	harness_session_id TEXT NOT NULL,
+	PRIMARY KEY (harness, harness_session_id)
+) STRICT;
+
 CREATE TABLE project_counters (
 	project_id TEXT NOT NULL,
 	member     TEXT NOT NULL,

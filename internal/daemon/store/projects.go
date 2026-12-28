@@ -566,13 +566,46 @@ func (s *Store) PutProjectSession(id string, ps ProjectSession) error {
 		id, ps.Session, ps.SID, ps.Name, ps.Status, unix(ps.Since))
 }
 
-// HideSession takes the session out of every project, or with hide unset
-// lets it take part again.
+// HideSession takes the session and its conversation, with every session that
+// has it, out of all projects, or with hide unset lets them take part again.
 func (s *Store) HideSession(session string, hide bool) error {
-	if hide {
-		return s.exec("INSERT INTO project_hidden (session_id) VALUES (?) ON CONFLICT DO NOTHING", session)
+	const same = `(SELECT ?1 UNION SELECT o.id FROM sessions o JOIN sessions s
+		ON o.harness = s.harness AND o.harness_session_id = s.harness_session_id WHERE s.id = ?1 AND s.harness_session_id != '')`
+	return s.tx(func(tx *sql.Tx) error {
+		if hide {
+			if _, err := tx.Exec("INSERT INTO project_hidden (session_id) SELECT * FROM "+same+" WHERE true ON CONFLICT DO NOTHING", session); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+			return keepHidden(tx, session)
+		}
+		for _, q := range []string{
+			"DELETE FROM project_hidden WHERE session_id IN " + same,
+			`DELETE FROM project_hidden_conversations WHERE (harness, harness_session_id) IN
+				(SELECT harness, harness_session_id FROM sessions WHERE id = ?1)`,
+		} {
+			if _, err := tx.Exec(q, session); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// keepHidden hides the session when its conversation is hidden, and its
+// conversation when the session is: a conversation can go on in another
+// session, and a session with another conversation.
+func keepHidden(tx *sql.Tx, session string) error {
+	for _, q := range []string{
+		`INSERT INTO project_hidden (session_id) SELECT s.id FROM sessions s JOIN project_hidden_conversations c
+			ON c.harness = s.harness AND c.harness_session_id = s.harness_session_id WHERE s.id = ? ON CONFLICT DO NOTHING`,
+		`INSERT INTO project_hidden_conversations (harness, harness_session_id) SELECT s.harness, s.harness_session_id
+			FROM sessions s JOIN project_hidden h ON h.session_id = s.id WHERE s.id = ? AND s.harness_session_id != '' ON CONFLICT DO NOTHING`,
+	} {
+		if _, err := tx.Exec(q, session); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
 	}
-	return s.exec("DELETE FROM project_hidden WHERE session_id = ?", session)
+	return nil
 }
 
 // HiddenSessions returns the sessions HideSession hides.

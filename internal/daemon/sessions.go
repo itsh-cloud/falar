@@ -802,6 +802,9 @@ func (d *daemon) sessionName(label string) (string, error) {
 // rename gives a live session a new label; the device name stays its
 // prefix.
 func (d *daemon) rename(ctx context.Context, r RenameReq) (LocalSession, error) {
+	if isLinkID(r.Name) {
+		return LocalSession{}, userErr(http.StatusBadRequest, "invalid label: it has the form of a session ID")
+	}
 	name, err := d.sessionName(r.Name)
 	if err != nil {
 		return LocalSession{}, err

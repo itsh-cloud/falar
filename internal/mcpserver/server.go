@@ -15,6 +15,7 @@ import (
 	"falar.dev/falar/internal/proctab"
 	"falar.dev/falar/protocol/api"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sys/unix"
 )
 
 // Version is reported to MCP clients.
@@ -57,7 +58,7 @@ func Run(ctx context.Context, d paths.Dirs) error {
 	}
 	ppid := os.Getppid()
 	comm, _ := processName(ppid) // an unknown harness is reported as other
-	wd, err := os.Getwd()
+	wd, err := unix.Getwd()      // $PWD, which os.Getwd prefers, can spell it differently, on macOS even in case
 	if err != nil {
 		return err
 	}
