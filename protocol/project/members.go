@@ -52,7 +52,75 @@ type Set struct {
 // removes and as many blocks. A caller bounds the list it passes, as the cap
 // of a project's state does.
 func Members(root ed25519.PublicKey, project ID, side Side, recs []Record) Set {
-	return newLedger(root, parse(project, side, recs), verifyParsed).set()
+	return NewLedger(root, project, side, recs, nil).Set()
+}
+
+// Ledger is what the statements of one side say. It answers any number of
+// questions about them with one signature check for each. It never changes, so
+// several goroutines may ask at once.
+type Ledger struct {
+	l   *ledger
+	set Set
+}
+
+// NewLedger reads the statements of one side, as Members does. What known
+// checked already, nil for nothing, is not checked again.
+func NewLedger(root ed25519.PublicKey, project ID, side Side, recs []Record, known *Ledger) *Ledger {
+	sts := parse(project, side, recs)
+	if known != nil {
+		for _, s := range sts {
+			if old := known.l.byID[s.id]; old != nil {
+				s.checked, s.ok, s.key = old.checked, old.ok, old.key
+			}
+		}
+	}
+	l := newLedger(root, sts, verifyParsed)
+	return &Ledger{l, l.set()}
+}
+
+// Set is what Members returns. The caller does not change it.
+func (l *Ledger) Set() Set { return l.set }
+
+// Valid is what the function Valid returns.
+func (l *Ledger) Valid() []Record {
+	var out []Record
+	for _, st := range l.l.kept() {
+		out = append(out, st.rec)
+	}
+	return out
+}
+
+// Ever reports whether member was ever one.
+func (l *Ledger) Ever(member MemberID) bool { return l.l.keys[member] != nil }
+
+// Removed reports whether by signed a remove of member.
+func (l *Ledger) Removed(by, member MemberID) bool {
+	return len(l.l.said[by][subject{KindRemove, member}]) > 0
+}
+
+// PathTo is what the function PathTo returns.
+func (l *Ledger) PathTo(signer MemberID) ([]Record, bool) {
+	if !l.Ever(signer) {
+		return nil, false
+	}
+	var out []Record
+	for m := signer; m != l.l.root; m = l.l.via[m].By {
+		out = append(out, l.l.via[m].rec)
+	}
+	slices.Reverse(out)
+	return out, true
+}
+
+// Removals is what the function Removals returns.
+func (l *Ledger) Removals(by MemberID, members ...MemberID) []Removal {
+	return l.l.removals(by, members)
+}
+
+// KeepIn returns what a remove of member keeps when it may name only adds that
+// other holds: the relay takes no remove that keeps an add it does not have.
+func (l *Ledger) KeepIn(other *Ledger, member MemberID) []StatementID {
+	keeps, _, _ := l.l.removes()
+	return l.l.keepOf(member, keeps, l.l.reach(keeps), func(id StatementID) bool { return other.l.byID[id] != nil })
 }
 
 // Valid returns the statements of one side that a key that was ever a member
@@ -68,12 +136,7 @@ func Members(root ed25519.PublicKey, project ID, side Side, recs []Record) Set {
 // removes, which nothing here compares with the adds that exist. What Admit
 // takes is far less.
 func Valid(root ed25519.PublicKey, project ID, side Side, recs []Record) []Record {
-	l := newLedger(root, parse(project, side, recs), verifyParsed)
-	var out []Record
-	for _, st := range l.kept() {
-		out = append(out, st.rec)
-	}
-	return out
+	return NewLedger(root, project, side, recs, nil).Valid()
 }
 
 // kept returns the statements worth storing, ordered by ID.
@@ -208,12 +271,13 @@ type Removal struct {
 // out when another remove would keep the same or would be one more than
 // MaxRepeats, and so is one that never was a member.
 func Removals(root ed25519.PublicKey, project ID, side Side, recs []Record, by MemberID, members ...MemberID) []Removal {
-	return newLedger(root, parse(project, side, recs), verifyParsed).removals(by, members)
+	return NewLedger(root, project, side, recs, nil).Removals(by, members...)
 }
 
 func (l *ledger) removals(by MemberID, members []MemberID) []Removal {
 	keeps, _, _ := l.removes()
 	reached, own := l.reach(keeps), l.said[by]
+	all := func(StatementID) bool { return true }
 	var out []Removal
 	seen := map[MemberID]bool{}
 	for _, m := range members {
@@ -221,14 +285,14 @@ func (l *ledger) removals(by MemberID, members []MemberID) []Removal {
 			continue
 		}
 		seen[m] = true
-		keep, signed := l.keepOf(m, keeps, reached), own[subject{KindRemove, m}]
+		keep, signed := l.keepOf(m, keeps, reached, all), own[subject{KindRemove, m}]
 		if len(signed) < MaxRepeats && !slices.ContainsFunc(signed, func(s *statement) bool { return slices.Equal(s.Keep, keep) }) {
 			out = append(out, Removal{m, keep})
 		}
 	}
 	for _, m := range slices.SortedFunc(maps.Keys(keeps), func(a, b MemberID) int { return bytes.Compare(a[:], b[:]) }) {
 		if !seen[m] && m != by && l.keys[m] != nil && len(own[subject{KindRemove, m}]) == 0 {
-			out = append(out, Removal{m, l.keepOf(m, keeps, reached)})
+			out = append(out, Removal{m, l.keepOf(m, keeps, reached, all)})
 		}
 	}
 	return out
@@ -237,15 +301,16 @@ func (l *ledger) removals(by MemberID, members []MemberID) []Removal {
 // keepOf returns what a remove of member must keep: the counting adds it
 // signed, also those of machines removed since, because machines those added
 // in turn depend on them. A member that signed several adds for one key gets
-// one of them kept, so the list never outgrows a statement.
-func (l *ledger) keepOf(member MemberID, keeps map[MemberID]map[StatementID]bool, reached map[MemberID]bool) []StatementID {
+// one of them kept, so the list never outgrows a statement. may says which
+// adds it can name.
+func (l *ledger) keepOf(member MemberID, keeps map[MemberID]map[StatementID]bool, reached map[MemberID]bool, may func(StatementID) bool) []StatementID {
 	if !reached[member] {
 		return nil
 	}
 	var out []StatementID
 	seen := map[MemberID]bool{l.root: true}
 	for _, s := range l.by[member] {
-		if !seen[s.Member] && l.counts(s, keeps) {
+		if !seen[s.Member] && may(s.id) && l.counts(s, keeps) {
 			seen[s.Member] = true
 			out = append(out, s.id)
 		}
@@ -257,16 +322,7 @@ func (l *ledger) keepOf(member MemberID, keeps map[MemberID]map[StatementID]bool
 // prove a statement of signer to a machine that never heard of it. It
 // reports false when signer was never a member.
 func PathTo(root ed25519.PublicKey, project ID, side Side, recs []Record, signer MemberID) ([]Record, bool) {
-	l := newLedger(root, parse(project, side, recs), verifyParsed)
-	if _, ok := l.keys[signer]; !ok {
-		return nil, false
-	}
-	var out []Record
-	for m := signer; m != l.root; m = l.via[m].By {
-		out = append(out, l.via[m].rec)
-	}
-	slices.Reverse(out)
-	return out, true
+	return NewLedger(root, project, side, recs, nil).PathTo(signer)
 }
 
 // View is the digest a message carries of the statements its sender knows:
@@ -318,6 +374,7 @@ type statement struct {
 	id          StatementID
 	rec         Record
 	checked, ok bool
+	key         ed25519.PublicKey // that it was checked under
 }
 
 // parse returns the well-formed statements of one side, each once and in the
@@ -353,6 +410,7 @@ func verifyParsed(s *statement, key ed25519.PublicKey) bool {
 type ledger struct {
 	root    MemberID
 	by      map[MemberID][]*statement
+	byID    map[StatementID]*statement
 	keys    map[MemberID]ed25519.PublicKey // of everyone in ever
 	ever    []MemberID                     // breadth first from root
 	via     map[MemberID]*statement        // the add that led to a member
@@ -363,13 +421,13 @@ type ledger struct {
 
 // newLedger takes statements ordered by ID.
 func newLedger(root ed25519.PublicKey, sts []*statement, verify func(*statement, ed25519.PublicKey) bool) *ledger {
-	l := &ledger{root: MemberIDOf(root), by: map[MemberID][]*statement{}, keys: map[MemberID]ed25519.PublicKey{},
+	l := &ledger{root: MemberIDOf(root), by: map[MemberID][]*statement{}, byID: map[StatementID]*statement{}, keys: map[MemberID]ed25519.PublicKey{},
 		via: map[MemberID]*statement{}, said: map[MemberID]map[subject][]*statement{}, verify: verify}
 	if !devicekey.ValidSignKey(root) {
 		return l
 	}
 	for _, s := range sts {
-		l.by[s.By] = append(l.by[s.By], s)
+		l.by[s.By], l.byID[s.id] = append(l.by[s.By], s), s
 	}
 	l.keys[l.root] = bytes.Clone(root)
 	l.ever = []MemberID{l.root}
@@ -400,10 +458,11 @@ func (l *ledger) giveUp() *ledger {
 	return l
 }
 
-// valid checks a statement of someone in ever, once.
+// valid checks a statement of someone in ever, once. The key is compared
+// since another ledger may have found another one under the signer's ID.
 func (l *ledger) valid(s *statement) bool {
-	if !s.checked {
-		s.checked, s.ok = true, l.verify(s, l.keys[s.By])
+	if key := l.keys[s.By]; !s.checked || !bytes.Equal(s.key, key) {
+		s.checked, s.ok, s.key = true, l.verify(s, key), key
 	}
 	return s.ok
 }

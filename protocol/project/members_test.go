@@ -1105,3 +1105,55 @@ func TestValidIsBounded(t *testing.T) {
 		t.Errorf("at most %d bytes, the comment says %d", n, wantBytes)
 	}
 }
+
+// TestLedgerChecksOnce: no signature is checked twice, neither for one question
+// after the other nor by a ledger that is built on another.
+func TestLedgerChecksOnce(t *testing.T) {
+	g := newTeam(t, SideInviter, 12)
+	var recs []Record
+	for k := 1; k < 12; k++ {
+		recs = append(recs, g.add(k-1, k))
+	}
+	for i := range 2000 - len(recs) {
+		recs = append(recs, g.sign(i%12, Statement{Kind: KindBlock, Member: fakeMembers[i/48], Time: t0.Add(time.Duration(i/12%4) * time.Second)}))
+	}
+	checks := 0
+	count := func(s *statement, key ed25519.PublicKey) bool { checks++; return verifyParsed(s, key) }
+	inner := newLedger(g.root(), parse(projectA, g.side, recs), count)
+	l := &Ledger{inner, inner.set()}
+	for k := range 12 {
+		if path, ok := l.PathTo(g.id(k)); !ok || len(path) != k {
+			t.Fatalf("path to %d: %d, %v", k, len(path), ok)
+		}
+		l.Removals(g.id(0), g.id(k))
+		l.KeepIn(l, g.id(k))
+	}
+	if n := len(l.Valid()); n != len(recs) || checks > n {
+		t.Fatalf("%d checks of %d statements, %d valid", checks, len(recs), n)
+	}
+	// What the first ledger found counts for the second: here, that nothing
+	// verifies.
+	for _, s := range inner.byID {
+		s.ok = false
+	}
+	if n := len(NewLedger(g.root(), projectA, g.side, recs, l).Valid()); n != 0 {
+		t.Fatalf("%d statements were checked again", n)
+	}
+	if n := len(NewLedger(g.root(), projectA, g.side, recs, nil).Valid()); n != len(recs) {
+		t.Fatalf("%d of %d statements", n, len(recs))
+	}
+}
+
+// TestKeepIn: a remove for a relay that lacks an add keeps the others.
+func TestKeepIn(t *testing.T) {
+	g := newTeam(t, SideInviter, 4)
+	a1, a2, a3 := g.add(0, 1), g.add(1, 2), g.add(1, 3)
+	all := NewLedger(g.root(), projectA, g.side, []Record{a1, a2, a3}, nil)
+	there := NewLedger(g.root(), projectA, g.side, []Record{a1, a3}, all)
+	if keep := all.KeepIn(there, g.id(1)); !slices.Equal(keep, []StatementID{StatementIDOf(a3)}) {
+		t.Fatalf("keeps %v", keep)
+	}
+	if keep := all.KeepIn(all, g.id(1)); len(keep) != 2 {
+		t.Fatalf("keeps %d", len(keep))
+	}
+}
