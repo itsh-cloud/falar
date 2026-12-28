@@ -1,7 +1,10 @@
 package daemon
 
 import (
+	"bytes"
+	"database/sql"
 	"fmt"
+	mathrand "math/rand/v2"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -342,25 +345,31 @@ func TestNoticesComeToRest(t *testing.T) {
 		t.Fatal("the views are equal")
 	}
 	before := pn.envelopes()
-	pn.send(na, from, "to", "hello")
-	pn.gets(nb, to, "hello")
-	pn.settledOf(na, nb)
-	last := -1
-	eventually(t, "the envelopes to stop", func() bool {
-		n := pn.envelopes()
-		still := n == last
-		last = n
-		time.Sleep(500 * time.Millisecond)
-		return still
-	})
-	// The text, one envelope with the rest, and the acknowledgements that beta
-	// has it and that its session read it.
-	if n := last - before; n < 3 || n > 4 {
-		t.Fatalf("%d envelopes", n)
+	for _, text := range []string{"hello", "again"} {
+		pn.send(na, from, "to", text)
+		pn.gets(nb, to, text)
+		pn.sameViews(na, nb) // so that the next acknowledgement has alpha's view
 	}
-	rows := pn.members(na)
-	if tell := projectNotices(pn.stored(na), pn.statements(na), rows[pn.self(nb)], na.d.now()); len(tell.first) != 0 {
-		t.Fatalf("still tells %d", len(tell.first))
+	dbs := []*sql.DB{openRaw(t, na), openRaw(t, nb)}
+	waiting := func(db *sql.DB) (sum int) {
+		if err := db.QueryRow("SELECT (SELECT count(*) FROM project_outbox) + (SELECT count(*) FROM project_ack_out)").Scan(&sum); err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	eventually(t, "nothing to be left to tell or send", func() bool {
+		tell := projectNotices(pn.stored(na), pn.statements(na), pn.members(na)[pn.self(nb)], na.d.now(), randomPick)
+		return len(tell.first)+len(tell.rest) == 0 && waiting(dbs[0])+waiting(dbs[1]) == 0
+	})
+	// Two texts, for each the acknowledgements that beta has it and that its
+	// session read it, and from each side one envelope with what did not fit.
+	sent := pn.envelopes() - before
+	if sent > 8 {
+		t.Fatalf("%d envelopes", sent)
+	}
+	time.Sleep(2 * time.Second)
+	if n := pn.envelopes() - before; n != sent {
+		t.Fatalf("%d envelopes after %d", n, sent)
 	}
 }
 
@@ -378,26 +387,26 @@ func TestNoticePacing(t *testing.T) {
 	now := na.d.now()
 	p, st := pn.stored(na), pn.statements(na)
 	row := store.ProjectMember{}
-	tell := projectNotices(p, st, row, now)
+	tell := projectNotices(p, st, row, now, func(int) int { return 0 })
 	if len(tell.first) == 0 || len(tell.rest) != 1 || !tell.all {
 		t.Fatalf("%d first, %d envelopes, all %v", len(tell.first), len(tell.rest), tell.all)
 	}
 	row.ToldSeq, row.ToldAt = st.top, now
-	if again := projectNotices(p, st, row, now.Add(tellAgain-time.Second)); len(again.first) != len(tell.first) || len(again.rest) != 0 {
+	if again := projectNotices(p, st, row, now.Add(tellAgain-time.Second), func(int) int { return 0 }); len(again.first) != len(tell.first) || len(again.rest) != 0 {
 		t.Fatalf("%d first, %d envelopes", len(again.first), len(again.rest))
 	}
 	pn.learn(na, block(51))
 	st = pn.statements(na)
-	if news := projectNotices(p, st, row, now.Add(time.Minute)); len(news.rest) != 1 || news.all || !sameRecord(&news.rest[0][len(news.rest[0])-1], st.stored[len(st.stored)-1].Record) {
+	if news := projectNotices(p, st, row, now.Add(time.Minute), func(int) int { return 0 }); len(news.rest) != 1 || news.all || !sameRecord(&news.rest[0][len(news.rest[0])-1], st.stored[len(st.stored)-1].Record) {
 		t.Fatalf("%d envelopes, all %v", len(news.rest), news.all)
 	}
 	for _, later := range []time.Duration{tellAgain, -time.Hour} {
-		if again := projectNotices(p, st, row, now.Add(later)); len(again.rest) != 1 || !again.all {
+		if again := projectNotices(p, st, row, now.Add(later), func(int) int { return 0 }); len(again.rest) != 1 || !again.all {
 			t.Fatalf("after %v: %d envelopes, all %v", later, len(again.rest), again.all)
 		}
 	}
 	row.EqualSeq = st.top
-	if none := projectNotices(p, st, row, now.Add(time.Hour)); len(none.first)+len(none.rest) != 0 {
+	if none := projectNotices(p, st, row, now.Add(time.Hour), func(int) int { return 0 }); len(none.first)+len(none.rest) != 0 {
 		t.Fatal("tells after an equal view")
 	}
 }
@@ -551,7 +560,7 @@ func TestManyStatementsAreCheckedOnce(t *testing.T) {
 		t.Fatalf("%d statements", n)
 	}
 	began := time.Now()
-	tell := projectNotices(pn.stored(nb), st, store.ProjectMember{}, nb.d.now())
+	tell := projectNotices(pn.stored(nb), st, store.ProjectMember{}, nb.d.now(), randomPick)
 	if took := time.Since(began); took > 5*time.Second {
 		t.Fatalf("took %v", took)
 	}
@@ -699,6 +708,458 @@ func TestEndByRemovedMachine(t *testing.T) {
 		}
 		if p := pn.state(na, store.ProjectEnded); p.EndReason != want || len(na.warnings(warnProjectEndedRelay)) != warned {
 			t.Fatalf("removed %v: ended as %q", removed, p.EndReason)
+		}
+	}
+}
+
+// loseControl has the relay take every control envelope and lose it.
+func (pn *projNet) loseControl() {
+	pn.ps.set(func() { pn.ps.drop = func(h project.Header) bool { return h.Kind == project.KindControl } })
+}
+
+// picker is a choice that a test sets: a text begins at place.
+type picker struct{ place atomic.Int64 }
+
+func (c *picker) with(cfg *config) {
+	cfg.noticePick = func(n int) int { return int(c.place.Load()) % n }
+}
+
+// knows reports whether n holds every one of recs.
+func (pn *projNet) knows(n *node, recs []project.Record) bool {
+	pn.t.Helper()
+	st := pn.statements(n)
+	return !slices.ContainsFunc(recs, func(r project.Record) bool {
+		return !slices.ContainsFunc(slices.Concat(st.recs[0], st.recs[1]), func(o project.Record) bool { return sameRecord(&o, r) })
+	})
+}
+
+// TestOwnRemovesTakeTurns: a stolen machine adds and removes so many keys that
+// the removes which cover them do not fit one text. The one that ends it, and
+// every other, gets into the next texts all the same.
+func TestOwnRemovesTakeTurns(t *testing.T) {
+	var choice picker
+	pn := projectOf(t, choice.with, []string{"alpha", "gamma"}, []string{"beta"})
+	na, ng, nb := pn.a.nodes[0], pn.a.nodes[1], pn.b.nodes[0]
+	from, to := pn.session(na, "from"), pn.session(nb, "to")
+	pn.sees(na, "to")
+	gamma, gone, self := pn.signer(ng), pn.self(ng), pn.self(na)
+	pn.hide(nb, func(s project.Statement) bool {
+		return s.Member == gone && s.Kind == project.KindRemove || s.By == self
+	})
+	pn.loseControl()
+	var planted []project.Record
+	for range 40 {
+		x := newSigner(t)
+		planted = append(planted, pn.sign(gamma, project.Statement{Kind: project.KindAdd, Sign: x.PublicKey()}),
+			pn.sign(gamma, project.Statement{Kind: project.KindRemove, Member: project.MemberIDOf(x.PublicKey())}))
+	}
+	pn.learn(na, planted...)
+	if err := na.d.syncProject(bg, pn.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := na.d.removeFromProject(bg, "to b", ProjectRemoveReq{Machine: "gamma"}); err != nil {
+		t.Fatal(err)
+	}
+	var own []project.Record
+	for _, r := range pn.statements(na).recs[0] {
+		if s, _ := project.PeekStatement(r); s.By == self && s.Kind == project.KindRemove {
+			own = append(own, r)
+		}
+	}
+	if len(own) <= project.MaxNotices {
+		t.Fatalf("%d removes fit one text", len(own))
+	}
+	for i := range 3 {
+		choice.place.Store(int64(max(i-1, 0) * ownNotices)) // the first tells the newest anyway
+		text := fmt.Sprintf("text %d", i)
+		pn.send(na, from, "to", text)
+		pn.gets(nb, to, text)
+	}
+	if pn.statements(nb).accepts(1, gone) {
+		t.Fatal("beta still takes gamma")
+	}
+	if !pn.knows(nb, own) {
+		t.Fatal("beta was not told every remove")
+	}
+	// A new one goes first in the next text.
+	x := newSigner(t)
+	pn.learn(na, pn.sign(gamma, project.Statement{Kind: project.KindAdd, Sign: x.PublicKey()}))
+	na.d.projMu.Lock()
+	err := na.d.signRemovals(pn.stored(na), project.MemberIDOf(x.PublicKey()))
+	na.d.projMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := pn.statements(na)
+	tell := projectNotices(pn.stored(na), st, pn.members(na)[pn.self(nb)], na.d.now(), randomPick)
+	if !sameRecord(&tell.first[0], st.stored[len(st.stored)-1].Record) {
+		t.Fatal("the new remove is not the first")
+	}
+	mine := 0
+	for _, r := range tell.first {
+		if s, _ := project.PeekStatement(r); s.By == self && s.Kind == project.KindRemove {
+			mine++
+		}
+	}
+	if mine != 16 || len(tell.first) != project.MaxNotices {
+		t.Fatalf("%d own removes of %d statements", mine, len(tell.first))
+	}
+}
+
+// TestOtherStatementsTakeTurns: texts alone tell every statement of others, and
+// adds before those that only add up to a crowd.
+func TestOtherStatementsTakeTurns(t *testing.T) {
+	var choice picker
+	pn := projectOf(t, choice.with, []string{"alpha", "gamma"}, []string{"beta"})
+	na, ng, nb := pn.a.nodes[0], pn.a.nodes[1], pn.b.nodes[0]
+	from, to := pn.session(nb, "from"), pn.session(na, "to")
+	pn.sees(nb, "to")
+	pn.loseControl()
+	gamma := pn.signer(ng)
+	var all []project.Record
+	for range 50 {
+		nobody := project.MemberIDOf(newSigner(t).PublicKey())
+		for i := range project.MaxRepeats {
+			all = append(all, pn.sign(gamma, project.Statement{Kind: project.KindBlock, Member: nobody, Time: at(i)}))
+		}
+	}
+	for range 40 {
+		all = append(all, pn.sign(gamma, project.Statement{Kind: project.KindAdd, Sign: newSigner(t).PublicKey()}))
+	}
+	hidden := pn.sign(gamma, project.Statement{Kind: project.KindAdd, Sign: newSigner(t).PublicKey()})
+	all = append(all, hidden)
+	pn.learn(nb, all...)
+	for i := range len(all) / groupNotices {
+		choice.place.Store(int64(i * groupNotices))
+		text := fmt.Sprintf("text %d", i)
+		pn.send(nb, from, "to", text)
+		pn.gets(na, to, text)
+		if i == 2 && !pn.knows(na, []project.Record{hidden}) {
+			t.Fatal("alpha was not told the add the relay hides")
+		}
+	}
+	if !pn.knows(na, all) {
+		t.Fatal("alpha was not told everything")
+	}
+}
+
+// TestLostAcknowledgementIsNoText: an own remove stays a new one until a text
+// had room for it.
+func TestLostAcknowledgementIsNoText(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha", "gamma"}, []string{"beta"})
+	na, ng, nb := pn.a.nodes[0], pn.a.nodes[1], pn.b.nodes[0]
+	from, to := pn.session(nb, "from"), pn.session(na, "to")
+	pn.sees(nb, "to")
+	pn.sees(na, "from")
+	pn.hide(nb, func(s project.Statement) bool { return s.Kind == project.KindRemove })
+	pn.loseControl()
+	x := newSigner(t)
+	pn.learn(na, pn.sign(pn.signer(ng), project.Statement{Kind: project.KindAdd, Sign: x.PublicKey()}))
+	na.d.projMu.Lock()
+	err := na.d.signRemovals(pn.stored(na), project.MemberIDOf(x.PublicKey()))
+	na.d.projMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := func() int64 { return pn.members(na)[pn.self(nb)].OwnTold }
+	was, before := told(), pn.envelopes()
+	pn.send(nb, from, "to", "hello")
+	pn.gets(na, to, "hello")
+	eventually(t, "an acknowledgement", func() bool { return pn.envelopes() >= before+2 })
+	if told() != was {
+		t.Fatal("an acknowledgement counts as a text")
+	}
+	pn.send(na, to, "from", "hi")
+	pn.gets(nb, from, "hi")
+	if told() == was {
+		t.Fatal("a text does not count")
+	}
+}
+
+// TestOneBatchOfNoticesWaits: control envelopes that the relay does not take do
+// not pile up in the outbox.
+func TestOneBatchOfNoticesWaits(t *testing.T) {
+	clock := &testClock{}
+	pn := projectOf(t, withClock(clock), []string{"alpha", "gamma"}, []string{"beta"})
+	na, ng, nb := pn.a.nodes[0], pn.a.nodes[1], pn.b.nodes[0]
+	from := pn.session(na, "from")
+	pn.session(nb, "to")
+	pn.sees(na, "to")
+	var recs []project.Record
+	for i := range 100 {
+		recs = append(recs, pn.sign(pn.signer(ng), project.Statement{Kind: project.KindBlock, Member: project.MemberIDOf(newSigner(t).PublicKey()), Time: at(i % 60)}))
+	}
+	pn.learn(na, recs[:60]...)
+	pn.ps.set(func() {
+		pn.ps.hook = func(step string, dev devicekey.ID) *linkAnswer {
+			if dev == na.id && step == api.ProjectStepMessages {
+				return &linkAnswer{code: api.CodeUnavailable}
+			}
+			return nil
+		}
+	})
+	db := openRaw(t, na)
+	queued := func(lane string) (n int) {
+		if err := db.QueryRow("SELECT count(*) FROM project_outbox WHERE lane = ?", lane).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	pn.send(na, from, "to", "one")
+	eventually(t, "the first text to be sealed", func() bool { return queued(store.LaneText) == 1 })
+	batch := queued(store.LaneControl)
+	if batch == 0 {
+		t.Fatal("no batch")
+	}
+	clock.add(tellAgain + time.Minute)
+	pn.send(na, from, "to", "two")
+	eventually(t, "the second text to be sealed", func() bool { return queued(store.LaneText) == 2 })
+	if n := queued(store.LaneControl); n != batch {
+		t.Fatalf("%d control envelopes wait, were %d", n, batch)
+	}
+}
+
+// TestRestGoesOnWhereItStopped: a batch of control envelopes has a limit, and
+// the next ones tell what it left out.
+func TestRestGoesOnWhereItStopped(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha"}, []string{"beta"})
+	nb := pn.b.nodes[0]
+	pn.learn(nb, pn.manyStatements(1900)...)
+	p, st, now := pn.stored(nb), pn.statements(nb), nb.d.now()
+	row := store.ProjectMember{}
+	told := map[string]bool{}
+	batches := 0
+	for ; batches == 0 || row.ToldSeq != st.top; batches++ {
+		tell := projectNotices(p, st, row, now, randomPick)
+		if len(tell.rest) > maxRest || batches > 5 {
+			t.Fatalf("batch %d has %d envelopes", batches, len(tell.rest))
+		}
+		for _, part := range append(tell.rest, tell.first) {
+			for _, r := range part {
+				told[string(r.Sig)] = true
+			}
+		}
+		row.ToldSeq = tell.told
+		if tell.all {
+			row.ToldAt = now
+		}
+	}
+	if batches < 2 || len(told) != len(st.stored) {
+		t.Fatalf("%d batches told %d of %d statements", batches, len(told), len(st.stored))
+	}
+	if tell := projectNotices(p, st, row, now.Add(time.Minute), randomPick); len(tell.rest) != 0 {
+		t.Fatalf("%d envelopes after everything was told", len(tell.rest))
+	}
+}
+
+// TestJoinListedSeveralTimes: the relay lists one join six times, and gets one
+// add for it.
+func TestJoinListedSeveralTimes(t *testing.T) {
+	var moving atomic.Bool
+	var moved atomic.Int64
+	pn := projectOf(t, func(cfg *config) {
+		cfg.now = func() time.Time {
+			if moving.Load() {
+				moved.Add(int64(time.Second))
+			}
+			return time.Now().Add(time.Duration(moved.Load()))
+		}
+	}, []string{"alpha"}, []string{"beta"})
+	na := pn.a.nodes[0]
+	ng := pn.a.addNode("gamma")
+	pn.ps.set(func() {
+		pn.ps.tweak = func(dev devicekey.ID, st *api.ProjectState) {
+			for i := range st.Sides {
+				if js := st.Sides[i].Joins; dev == na.id && len(js) == 1 {
+					st.Sides[i].Joins = slices.Repeat(js, 6)
+				}
+			}
+		}
+	})
+	moving.Store(true)
+	pn.add(ng)
+	id := pn.self(ng)
+	eventually(t, "alpha to add gamma", func() bool { return len(pn.adds(na, 0, id)) > 0 })
+	moving.Store(false)
+	if n := len(pn.adds(na, 0, id)); n != 1 {
+		t.Fatalf("%d adds", n)
+	}
+}
+
+// TestKeyOfOtherSideAddedToOwn: a machine of this side adds the only key of the
+// other one. The project ends, and nobody says that the other person broke a rule.
+func TestKeyOfOtherSideAddedToOwn(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha", "gamma"}, []string{"beta"})
+	na, ng, nb := pn.a.nodes[0], pn.a.nodes[1], pn.b.nodes[0]
+	add := pn.sign(pn.signer(ng), project.Statement{Kind: project.KindAdd, Sign: pn.signer(nb).PublicKey()})
+	na.d.projMu.Lock()
+	goes, err := na.d.takeNotices(pn.stored(na), []project.Record{add})
+	na.d.projMu.Unlock()
+	if err != nil || goes {
+		t.Fatalf("goes on, %v", err)
+	}
+	ws := na.warnings(warnProjectEnded)
+	if p := pn.stored(na); p.State != store.ProjectEnded || p.EndReason != endSharedKey || len(ws) != 1 || !strings.Contains(ws[0].Detail, projectEndTexts[endSharedKey]) {
+		t.Fatalf("%+v %+v", p, ws)
+	}
+	if p := pn.state(nb, store.ProjectEnded); p.EndReason != endPeer {
+		t.Fatalf("beta ended as %q", p.EndReason)
+	}
+}
+
+// TestFloodCannotHoldTheTurn: beta learns an add that the relay hides from
+// alpha, and after each of its texts more statements of a made-up machine with
+// lower IDs than any before. Alpha knows the add after the first texts.
+func TestFloodCannotHoldTheTurn(t *testing.T) {
+	// The worst choice: every text begins behind the two adds.
+	pn := projectOf(t, func(cfg *config) { cfg.noticePick = func(n int) int { return min(2, n-1) } }, []string{"alpha", "gamma"}, []string{"beta"})
+	na, ng, nb := pn.a.nodes[0], pn.a.nodes[1], pn.b.nodes[0]
+	from, to := pn.session(nb, "from"), pn.session(na, "to")
+	pn.sees(nb, "to")
+	pn.loseControl()
+	gamma, x, y := pn.signer(ng), newSigner(t), newSigner(t)
+	// The made-up machine's statements, the ones with the highest IDs first.
+	var flood []project.Record
+	for i := range 6 * 35 {
+		var who project.MemberID
+		copy(who[:], fmt.Sprintf("nobody %d", i/project.MaxRepeats))
+		flood = append(flood, pn.sign(x, project.Statement{Kind: project.KindBlock, Member: who, Time: at(i % project.MaxRepeats)}))
+	}
+	slices.SortFunc(flood, func(a, b project.Record) int {
+		ia, ib := project.StatementIDOf(a), project.StatementIDOf(b)
+		return bytes.Compare(ib[:], ia[:])
+	})
+	hidden := pn.sign(gamma, project.Statement{Kind: project.KindAdd, Sign: y.PublicKey()})
+	pn.learn(nb, append([]project.Record{pn.sign(gamma, project.Statement{Kind: project.KindAdd, Sign: x.PublicKey()}), hidden}, flood[:35]...)...)
+	for i := 1; i < 6; i++ {
+		text := fmt.Sprintf("text %d", i)
+		pn.send(nb, from, "to", text)
+		pn.gets(na, to, text)
+		if pn.statements(na).sets[0].Live[project.MemberIDOf(y.PublicKey())] != nil {
+			if i > 1 {
+				t.Fatalf("alpha knows the machine only after %d texts", i)
+			}
+			return
+		}
+		pn.learn(nb, flood[35*i:35*(i+1)]...)
+	}
+	t.Fatal("alpha never knows the machine")
+}
+
+// crowd returns a state of beta with more to tell alpha than fits, in every
+// group, and n made-up machines of alpha's side that count. Each is added by the
+// one parent names, of those before it, -1 for alpha.
+func (pn *projNet) crowd(n int, parent func(i int) int) (store.Project, *projectStatements, []project.Record) {
+	pn.t.Helper()
+	na, nb := pn.a.nodes[0], pn.b.nodes[0]
+	alpha, beta := pn.signer(na), pn.signer(nb)
+	var signers []*devicekey.Signer
+	var adds []project.Record
+	for i := range n {
+		by := alpha
+		if j := parent(i); j >= 0 {
+			by = signers[j]
+		}
+		x := newSigner(pn.t)
+		signers = append(signers, x)
+		adds = append(adds, pn.sign(by, project.Statement{Kind: project.KindAdd, Sign: x.PublicKey()}))
+	}
+	recs := [2][]project.Record{slices.Clone(adds), nil}
+	for i := range 60 {
+		var who project.MemberID
+		copy(who[:], fmt.Sprintf("nobody %d", i))
+		recs[0] = append(recs[0], pn.sign(alpha, project.Statement{Kind: project.KindBlock, Member: who}))
+		recs[1] = append(recs[1], pn.sign(beta, project.Statement{Side: 1, Kind: project.KindBlock, Member: who}))
+	}
+	p := pn.stored(nb)
+	st := &projectStatements{}
+	for side, rs := range recs {
+		st.recs[side] = rs
+		st.ledgers[side] = project.NewLedger(p.Roots[side], p.PID(), project.Side(side), rs, nil)
+		st.sets[side] = st.ledgers[side].Set()
+		for _, r := range rs {
+			b, err := project.PeekStatement(r)
+			if err != nil {
+				pn.t.Fatal(err)
+			}
+			st.top++
+			st.stored = append(st.stored, store.ProjectStatement{Seq: st.top, ID: project.StatementIDOf(r), Side: project.Side(side), Record: r})
+			st.bodies = append(st.bodies, b)
+		}
+	}
+	if len(st.sets[0].Live) != n+1 {
+		pn.t.Fatalf("%d live", len(st.sets[0].Live))
+	}
+	return p, st, adds
+}
+
+// textsUntil returns how many texts it takes until a receiver that knows only
+// the roots counts all of them in, when it gets nothing else.
+func textsUntil(p store.Project, st *projectStatements, pick func(int) int) int {
+	row := store.ProjectMember{}
+	have := project.NewLedger(p.Roots[0], p.PID(), 0, nil, nil)
+	for texts := 1; ; texts++ {
+		first := textNotices(p, st, row, map[int]bool{}, pick)
+		row.OwnTold = st.top
+		have = project.NewLedger(p.Roots[0], p.PID(), 0, append(have.Valid(), first...), have)
+		if len(have.Set().Live) == len(st.sets[0].Live) || texts == 10000 {
+			return texts
+		}
+	}
+}
+
+// TestLiveMachinesHaveRoom: whatever the random choice, every text has room for
+// 8 of the adds that lead to live machines, no other statement takes it, and
+// each of them is in the texts of some choice.
+func TestLiveMachinesHaveRoom(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha"}, []string{"beta"})
+	star := func(int) int { return -1 }
+	chain := func(i int) int { return i - 1 }
+	for _, tc := range []struct {
+		name   string
+		n      int
+		parent func(int) int
+		most   float64 // texts, on average
+	}{
+		{"few", 8, star, 1}, {"ten machines", 9, star, 3.5}, {"ten in a row", 9, chain, 3.5},
+		{"most", project.MaxAdded, star, 30}, {"most in a row", project.MaxAdded, chain, 100},
+	} {
+		p, st, adds := pn.crowd(tc.n, tc.parent)
+		seen := map[string]bool{}
+		for choice := range 120 { // each of the starts there are, for every group
+			first := textNotices(p, st, store.ProjectMember{}, map[int]bool{}, func(n int) int { return choice % n })
+			size, lead, own := 0, 0, 0
+			for _, r := range first {
+				size += recordSize(r)
+				if slices.ContainsFunc(adds, func(a project.Record) bool { return sameRecord(&a, r) }) {
+					lead, seen[string(r.Sig)] = lead+1, true
+				} else if s, _ := project.PeekStatement(r); s.By == p.Self() {
+					own++
+				}
+			}
+			if lead < min(tc.n, groupNotices) || own < groupNotices || len(first)-lead-own < groupNotices || len(first) > project.MaxNotices || size > noticeLimit {
+				t.Fatalf("%s: %d adds, %d own, %d in all, %d bytes", tc.name, lead, own, len(first), size)
+			}
+		}
+		if len(seen) != tc.n {
+			t.Fatalf("%s: %d of %d adds are ever told", tc.name, len(seen), tc.n)
+		}
+		// What the others leave is there for the own ones.
+		alone := store.ProjectMember{EqualSeq: int64(len(st.recs[0]))}
+		if n := len(textNotices(p, st, alone, map[int]bool{}, randomPick)); n != project.MaxNotices {
+			t.Fatalf("%s: %d own statements alone", tc.name, n)
+		}
+		rnd := mathrand.New(mathrand.NewPCG(1, 2))
+		const runs = 60
+		sum, worst := 0, 0
+		for range runs {
+			n := textsUntil(p, st, rnd.IntN)
+			sum, worst = sum+n, max(worst, n)
+		}
+		mean := float64(sum) / runs
+		t.Logf("%s: %.1f texts on average, %d at most", tc.name, mean, worst)
+		if mean > tc.most {
+			t.Fatalf("%s: %.1f texts on average", tc.name, mean)
 		}
 	}
 }

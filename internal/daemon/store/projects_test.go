@@ -303,13 +303,13 @@ func TestProjectCopies(t *testing.T) {
 	if err := s.PutProjectSent(sent); err != nil {
 		t.Fatal(err)
 	}
-	seal := func(id string, m project.MemberID, lane string, notices bool) uint64 {
+	seal := func(id string, m project.MemberID, lane string) uint64 {
 		var n uint64
 		if err := s.Update(func(tx *Tx) (err error) {
 			if n, err = tx.NextProjectCounter(p.ID, m, lane); err != nil {
 				return err
 			}
-			if err := tx.QueueProjectOut(ProjectOutgoing{ID: id, Project: p.ID, Member: m, Lane: lane, Counter: n, Notices: notices, CreatedAt: projAt, NextTry: projAt}); err != nil {
+			if err := tx.QueueProjectOut(ProjectOutgoing{ID: id, Project: p.ID, Member: m, Lane: lane, Counter: n, CreatedAt: projAt, NextTry: projAt}); err != nil {
 				return err
 			}
 			if lane != LaneText {
@@ -321,11 +321,11 @@ func TestProjectCopies(t *testing.T) {
 		}
 		return n
 	}
-	seal("n1", m1, LaneControl, true)
-	seal("c1", m1, LaneText, false)
+	seal("n1", m1, LaneControl)
+	seal("c1", m1, LaneText)
 	due, err := s.DueProjectOut(projAt)
-	if err != nil || len(due) != 1 || due[0].ID != "n1" {
-		t.Fatalf("text goes before its notices: %+v %v", due, err)
+	if err != nil || len(due) != 2 || due[0].ID != "n1" || due[1].ID != "c1" {
+		t.Fatalf("text waits for the control envelope before it: %+v %v", due, err)
 	}
 	if got, _, _ := s.ProjectSentByID("g"); got.Text != "hello" || len(got.Files) != 1 {
 		t.Fatalf("the text went before the last copy was sealed: %+v", got)
@@ -340,7 +340,7 @@ func TestProjectCopies(t *testing.T) {
 	if err := s.DeleteProjectOut("n1"); err != nil {
 		t.Fatal(err)
 	}
-	if n := seal("n2", m1, LaneControl, false); n != 2 {
+	if n := seal("n2", m1, LaneControl); n != 2 {
 		t.Fatalf("a counter was handed out again: %d", n)
 	}
 	all := func(time.Time) bool { return true }

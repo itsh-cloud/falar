@@ -516,7 +516,10 @@ func (d *daemon) sealCopy(id string, m store.ProjectSent, c store.ProjectCopy, n
 		return false, nil
 	}
 	msg := copyMessage(m, c)
-	tell := projectNotices(p, st, row, now)
+	tell, err := d.noticesFor(p, st, row, now)
+	if err != nil {
+		return false, err
+	}
 	msg.Notices = tell.first
 	err = d.store.Update(func(tx *store.Tx) error {
 		e, n, err := d.sealProject(tx, p, st, row, project.KindText, c.ID, now, msg)
@@ -527,8 +530,11 @@ func (d *daemon) sealCopy(id string, m store.ProjectSent, c store.ProjectCopy, n
 			Envelope: e, CreatedAt: now, NextTry: next}); err != nil {
 			return err
 		}
-		// After the text, which does not wait for these then: how many there are
-		// is up to whoever signs statements.
+		// Only a text makes an own remove an old one. One the relay loses is never shown as
+		// delivered, while nobody notices a lost acknowledgement.
+		if err := tx.TextToldProjectMember(id, c.Member, st.top); err != nil {
+			return err
+		}
 		if err := d.queueRest(tx, p, st, row, tell, now); err != nil {
 			return err
 		}
@@ -590,6 +596,18 @@ func (d *daemon) sealProject(tx *store.Tx, p store.Project, st *projectStatement
 	return e, n, err
 }
 
+// noticesFor returns what the member with row has to be told now. While control
+// envelopes for it wait in the outbox there is no rest, so that a relay that
+// takes none does not let them pile up.
+func (d *daemon) noticesFor(p store.Project, st *projectStatements, row store.ProjectMember, now time.Time) (notices, error) {
+	tell := projectNotices(p, st, row, now, d.cfg.noticePick)
+	waiting, err := d.store.ProjectControlPending(p.ID, row.Member)
+	if waiting {
+		tell.rest = nil
+	}
+	return tell, err
+}
+
 // queueRest queues the control envelopes for what tell could not put into the
 // envelope with a text or an acknowledgement.
 func (d *daemon) queueRest(tx *store.Tx, p store.Project, st *projectStatements, row store.ProjectMember, tell notices, now time.Time) error {
@@ -605,7 +623,7 @@ func (d *daemon) queueRest(tx *store.Tx, p store.Project, st *projectStatements,
 	if tell.all {
 		at = now
 	}
-	return tx.ToldProjectMember(p.ID, row.Member, st.top, at)
+	return tx.ToldProjectMember(p.ID, row.Member, tell.told, at)
 }
 
 func (d *daemon) queueControl(tx *store.Tx, p store.Project, st *projectStatements, row store.ProjectMember, msg project.Message, now time.Time) error {
@@ -618,7 +636,7 @@ func (d *daemon) queueControl(tx *store.Tx, p store.Project, st *projectStatemen
 		return err
 	}
 	return tx.QueueProjectOut(store.ProjectOutgoing{ID: id, Project: p.ID, Member: row.Member, Lane: store.LaneControl, Counter: n, Envelope: e,
-		Notices: len(msg.Notices) > 0, CreatedAt: now, NextTry: now})
+		CreatedAt: now, NextTry: now})
 }
 
 // endWaiting ends the copies of m that are not sealed yet, in m too.
@@ -821,7 +839,10 @@ func (d *daemon) sealProjectAcks(t store.ProjectAckTarget) error {
 		return err
 	}
 	now := d.nowSecond()
-	tell := projectNotices(p, st, row, now)
+	tell, err := d.noticesFor(p, st, row, now)
+	if err != nil {
+		return err
+	}
 	return d.store.Update(func(tx *store.Tx) error {
 		msg := project.Message{Notices: tell.first}
 		size := controlLimit

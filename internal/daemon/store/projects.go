@@ -458,8 +458,9 @@ type ProjectMember struct {
 	Files           bool
 	Seq             uint64
 	EqualSeq        int64     // the newest statement both knew when their views were last equal
-	ToldSeq         int64     // the newest one that control envelopes told it of
-	ToldAt          time.Time // when they last told it of all it may lack
+	ToldSeq         int64     // the statement up to which control envelopes told it
+	ToldAt          time.Time // when they last began to tell it all it may lack
+	OwnTold         int64     // the newest remove or block of this machine that a text told it
 	Sessions        []project.SessionInfo
 	SessionsCounter uint64
 	SessionsHash    []byte
@@ -473,7 +474,7 @@ func (s *Store) ProjectMembers(id string) (map[project.MemberID]ProjectMember, e
 		var member, device string
 		var live, since, told, at sql.NullInt64
 		var sessions []byte
-		if err := rows.Scan(&member, &m.Side, &device, &m.Proven, &live, &m.Online, (*[]byte)(&m.Enc), &since, &m.Files, &m.Seq, &m.EqualSeq, &m.ToldSeq, &told,
+		if err := rows.Scan(&member, &m.Side, &device, &m.Proven, &live, &m.Online, (*[]byte)(&m.Enc), &since, &m.Files, &m.Seq, &m.EqualSeq, &m.ToldSeq, &told, &m.OwnTold,
 			&sessions, &m.SessionsCounter, &m.SessionsHash, &at); err != nil {
 			return ProjectMember{}, fmt.Errorf("store: %w", err)
 		}
@@ -489,7 +490,7 @@ func (s *Store) ProjectMembers(id string) (map[project.MemberID]ProjectMember, e
 		}
 		m.LiveSince, m.KeySince, m.ToldAt, m.SessionsAt = fromNullUnix(live), fromNullUnix(since), fromNullUnix(told), fromNullUnix(at)
 		return m, nil
-	}, `SELECT member, side, device, proven, live_since, online, enc, key_since, files, seq, equal_seq, told_seq, told_at, sessions, sessions_counter, sessions_hash, sessions_at
+	}, `SELECT member, side, device, proven, live_since, online, enc, key_since, files, seq, equal_seq, told_seq, told_at, own_told, sessions, sessions_counter, sessions_hash, sessions_at
 		FROM project_members WHERE project_id = ?`, id)
 	if err != nil {
 		return nil, err
@@ -515,13 +516,14 @@ func (s *Store) PutProjectMember(id string, m ProjectMember) error {
 			return fmt.Errorf("store: %w", err)
 		}
 	}
-	return s.exec(`INSERT INTO project_members (project_id, member, side, device, proven, live_since, online, enc, key_since, files, seq, equal_seq, told_seq, told_at,
-			sessions, sessions_counter, sessions_hash, sessions_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return s.exec(`INSERT INTO project_members (project_id, member, side, device, proven, live_since, online, enc, key_since, files, seq, equal_seq, told_seq, told_at, own_told,
+			sessions, sessions_counter, sessions_hash, sessions_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (project_id, member) DO UPDATE SET side = excluded.side, device = excluded.device, proven = excluded.proven, live_since = excluded.live_since, online = excluded.online, enc = excluded.enc,
 			key_since = excluded.key_since, files = excluded.files, seq = excluded.seq, equal_seq = excluded.equal_seq, told_seq = excluded.told_seq, told_at = excluded.told_at,
+			own_told = excluded.own_told,
 			sessions = excluded.sessions, sessions_counter = excluded.sessions_counter, sessions_hash = excluded.sessions_hash,
 			sessions_at = excluded.sessions_at`,
-		id, m.Member.String(), int(m.Side), device, m.Proven, nullTime(m.LiveSince), m.Online, nullBytes(m.Enc), nullTime(m.KeySince), m.Files, m.Seq, m.EqualSeq, m.ToldSeq, nullTime(m.ToldAt),
+		id, m.Member.String(), int(m.Side), device, m.Proven, nullTime(m.LiveSince), m.Online, nullBytes(m.Enc), nullTime(m.KeySince), m.Files, m.Seq, m.EqualSeq, m.ToldSeq, nullTime(m.ToldAt), m.OwnTold,
 		nullBytes(sessions), m.SessionsCounter, nullBytes(m.SessionsHash), nullTime(m.SessionsAt))
 }
 
@@ -707,8 +709,7 @@ func (s *Store) ProjectRowSIDs(row int64) ([]string, error) {
 	return queryAll(s.db, scanValue[string], "SELECT sid FROM inbox_readers WHERE row = ?", row)
 }
 
-// ProjectOutgoing is a sealed project envelope waiting to be posted. Notices
-// marks a control envelope that text to the same member waits for.
+// ProjectOutgoing is a sealed project envelope waiting to be posted.
 type ProjectOutgoing struct {
 	ID        string
 	Project   string
@@ -716,7 +717,6 @@ type ProjectOutgoing struct {
 	Lane      string
 	Counter   uint64
 	Envelope  project.Envelope
-	Notices   bool
 	CreatedAt time.Time
 	Attempts  int
 	NextTry   time.Time
@@ -740,19 +740,28 @@ func (t *Tx) QueueProjectOut(o ProjectOutgoing) error {
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
-	_, err = t.tx.Exec(`INSERT INTO project_outbox (id, project_id, member, lane, counter, envelope, notices, created_at, next_try)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, o.ID, o.Project, o.Member.String(), o.Lane, o.Counter, env, o.Notices, unix(o.CreatedAt), unix(o.NextTry))
+	_, err = t.tx.Exec(`INSERT INTO project_outbox (id, project_id, member, lane, counter, envelope, created_at, next_try)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, o.ID, o.Project, o.Member.String(), o.Lane, o.Counter, env, unix(o.CreatedAt), unix(o.NextTry))
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 	return nil
 }
 
+// TextToldProjectMember records that a text to member had room first for the
+// removes and blocks of this machine up to seq.
+func (t *Tx) TextToldProjectMember(id string, member project.MemberID, seq int64) error {
+	if _, err := t.tx.Exec("UPDATE project_members SET own_told = max(own_told, ?) WHERE project_id = ? AND member = ?", seq, id, member.String()); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
+}
+
 // ToldProjectMember records that queued control envelopes tell member of the
-// statements up to seq, and with a time in at that they told it at that time of
+// statements up to seq, and with a time in at that they began then to tell it
 // all it may lack.
 func (t *Tx) ToldProjectMember(id string, member project.MemberID, seq int64, at time.Time) error {
-	if _, err := t.tx.Exec("UPDATE project_members SET told_seq = max(told_seq, ?), told_at = coalesce(?, told_at) WHERE project_id = ? AND member = ?",
+	if _, err := t.tx.Exec("UPDATE project_members SET told_seq = ?, told_at = coalesce(?, told_at) WHERE project_id = ? AND member = ?",
 		seq, nullTime(at), id, member.String()); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
@@ -767,14 +776,14 @@ func (s *Store) ProjectControlPending(id string, member project.MemberID) (bool,
 }
 
 // DueProjectOut returns, for each member and lane, the oldest queued
-// envelope if it is due at now. Text waits for the notices queued before it.
+// envelope if it is due at now.
 func (s *Store) DueProjectOut(now time.Time) ([]ProjectOutgoing, error) {
 	return queryAll(s.db, func(rows *sql.Rows) (ProjectOutgoing, error) {
 		var o ProjectOutgoing
 		var member string
 		var env []byte
 		var created, next int64
-		if err := rows.Scan(&o.ID, &o.Project, &member, &o.Lane, &o.Counter, &env, &o.Notices, &created, &o.Attempts, &next); err != nil {
+		if err := rows.Scan(&o.ID, &o.Project, &member, &o.Lane, &o.Counter, &env, &created, &o.Attempts, &next); err != nil {
 			return ProjectOutgoing{}, fmt.Errorf("store: %w", err)
 		}
 		err := canonjson.DecodeStrict(env, &o.Envelope)
@@ -786,10 +795,9 @@ func (s *Store) DueProjectOut(now time.Time) ([]ProjectOutgoing, error) {
 		}
 		o.CreatedAt, o.NextTry = fromUnix(created), fromUnix(next)
 		return o, nil
-	}, `SELECT id, project_id, member, lane, counter, envelope, notices, created_at, attempts, next_try FROM project_outbox o
+	}, `SELECT id, project_id, member, lane, counter, envelope, created_at, attempts, next_try FROM project_outbox o
 		WHERE counter = (SELECT min(counter) FROM project_outbox WHERE project_id = o.project_id AND member = o.member AND lane = o.lane)
-			AND next_try <= ? AND (lane != 'text' OR NOT EXISTS (SELECT 1 FROM project_outbox n
-				WHERE n.project_id = o.project_id AND n.member = o.member AND n.notices = 1 AND n.rowid < o.rowid))
+			AND next_try <= ?
 		ORDER BY rowid`, unix(now))
 }
 
