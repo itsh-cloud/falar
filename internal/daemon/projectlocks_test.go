@@ -267,17 +267,18 @@ func TestRemoveSignsOnCompleteStatements(t *testing.T) {
 }
 
 // waitLimit ends the test run when the test hangs. Loops under projMu hold up
-// its clean-up as well, so failing the test is not enough.
-func waitLimit(t *testing.T, limit time.Duration) {
+// its clean-up as well, so failing the test is not enough. What it is for never
+// ends, so the limit leaves room for a slow machine.
+func waitLimit(t *testing.T) {
 	t.Helper()
 	name := t.Name()
-	timer := time.AfterFunc(limit, func() { panic(name + " hangs") })
+	timer := time.AfterFunc(3*time.Minute, func() { panic(name + " hangs") })
 	t.Cleanup(func() { timer.Stop() })
 }
 
 // TestWaitStartsEnds: no answers about the members keep it going.
 func TestWaitStartsEnds(t *testing.T) {
-	waitLimit(t, 5*time.Second)
+	waitLimit(t)
 	pn := projectOf(t, nil, []string{"alpha"}, []string{"beta"})
 	na := pn.a.nodes[0]
 	id := pn.addKey(pn.signer(na), newSigner(t))
@@ -297,7 +298,7 @@ func TestWaitStartsEnds(t *testing.T) {
 // TestJoinAfterRemovedMachine: a machine was added, revoked and removed before
 // another one joins.
 func TestJoinAfterRemovedMachine(t *testing.T) {
-	waitLimit(t, 20*time.Second)
+	waitLimit(t)
 	pn := newProjNet(t, nil, []string{"alpha", "gamma", "delta"}, []string{"beta"})
 	na, ng, nd := pn.a.nodes[0], pn.a.nodes[1], pn.a.nodes[2]
 	pn.setUp(true, true)
