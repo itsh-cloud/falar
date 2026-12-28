@@ -1022,11 +1022,17 @@ func (c *CLI) projectRemove(ctx context.Context, arg, named string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := a.ProjectRemove(ctx, p.ID, m.Member, ends); err != nil {
+	info, err := a.ProjectRemove(ctx, p.ID, m.Member, ends)
+	if err != nil {
 		return err
 	}
 	if ends {
 		printProjectEnded(term, p)
+		return nil
+	}
+	if info.RemovePending {
+		term.Printf("%s\n", st.warn(fmt.Sprintf("The relay has not confirmed yet that %s is out of project %s. "+
+			"falar keeps trying while this machine is connected, and falar status warns you if it cannot be done from here.", name, projectName(p))))
 		return nil
 	}
 	term.Printf("%s\n", st.ok(fmt.Sprintf("%s was removed from project %s.", name, projectName(p))))

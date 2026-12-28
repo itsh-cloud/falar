@@ -157,22 +157,32 @@ func (pn *projNet) members(n *node) map[project.MemberID]store.ProjectMember {
 	return rows
 }
 
-// settled waits until every machine in the project knows the same statements
-// and can seal to every one of the other side.
+// settled waits until every machine in the project knows what the relay has,
+// owes it nothing and can seal to every one of the other side. Two machines of
+// a side that both added a third one know more than that until they are told.
 func (pn *projNet) settled() {
 	pn.t.Helper()
 	eventually(pn.t, "the machines to agree", func() bool {
-		var view string
+		var there [2][]project.Record
+		pn.ps.set(func() {
+			for side, recs := range pn.ps.all[pn.id].recs {
+				there[side] = slices.Clone(recs)
+			}
+		})
 		for _, n := range pn.nodes() {
 			p := pn.stored(n)
 			if p.State != store.ProjectActive {
 				continue
 			}
 			st := pn.statements(n)
-			if view == "" {
-				view = string(st.view)
+			for side, recs := range there {
+				if slices.ContainsFunc(recs, func(r project.Record) bool {
+					return !slices.ContainsFunc(st.recs[side], func(o project.Record) bool { return sameRecord(&o, r) })
+				}) {
+					return false
+				}
 			}
-			if string(st.view) != view || !n.d.knownNow(pn.id) || p.Pending != nil {
+			if slices.ContainsFunc(st.stored, func(s store.ProjectStatement) bool { return s.Unposted }) || !n.d.knownNow(pn.id) || p.Pending != nil {
 				return false
 			}
 			rows := pn.members(n)
@@ -509,53 +519,49 @@ func TestCardFollowsDeviceKey(t *testing.T) {
 	pn.join(ng)
 }
 
-// TestTwoMembersSignOneJoin: both sign, the relay keeps one, and both end up
-// with it.
+// TestTwoMembersSignOneJoin: two machines add the same key. Both adds stay,
+// and once messages went back and forth every machine knows both.
 func TestTwoMembersSignOneJoin(t *testing.T) {
 	pn := projectOf(t, nil, []string{"alpha", "gamma", "delta"}, []string{"beta"})
-	na, ng := pn.a.nodes[0], pn.a.node("gamma")
+	na, ng, nb := pn.a.nodes[0], pn.a.node("gamma"), pn.b.nodes[0]
 	n := pn.a.addNode("epsilon")
 	pn.join(n)
 	pn.settled()
+	id := pn.self(n)
+	// Whoever was not first adds the key as well, if it did not by itself.
 	for _, m := range []*node{na, ng} {
-		eventually(t, m.name+" to hold no statement the relay lacks", func() bool {
-			return !slices.ContainsFunc(pn.statements(m).stored, func(s store.ProjectStatement) bool { return s.Unposted })
-		})
-	}
-	var kept project.Record
-	for _, s := range pn.statements(ng).stored {
-		if b, _ := project.PeekStatement(s.Record); b.Member == pn.self(n) {
-			kept = s.Record
-			if b.By == pn.self(ng) {
-				ng = na // it was not first then
-			}
+		if slices.ContainsFunc(pn.adds(m, 0, id), func(r project.Record) bool { b, _ := project.PeekStatement(r); return b.By == pn.self(m) }) {
+			continue
+		}
+		p := pn.stored(m)
+		add, err := project.SignStatement(pn.signer(m), project.Statement{Project: p.PID(), Side: 0, Kind: project.KindAdd,
+			Sign: pn.statements(m).signers[0][id], Time: m.d.nowSecond()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.d.projMu.Lock()
+		err = m.d.changeStatements(pn.id, 0, store.StatementChange{Add: []project.Record{add}, Unposted: true})
+		m.d.projMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.d.syncProject(bg, pn.id); err != nil {
+			t.Fatal(err)
 		}
 	}
-	// The same by force: the machine that was not first signs one of its own.
-	p := pn.stored(ng)
-	st := pn.statements(ng)
-	target := st.sets[0].Live[pn.self(n)]
-	signer, err := ng.d.projectSigner(pn.id)
-	if err != nil {
-		t.Fatal(err)
+	pn.talk()
+	pn.settledOf(pn.nodes()...)
+	for _, m := range pn.nodes() {
+		if n := len(pn.adds(m, 0, id)); n < 2 {
+			t.Fatalf("%s knows %d adds", m.name, n)
+		}
+		if w := m.warnings(warnProjectFlood); len(w) != 0 || !slices.ContainsFunc(pn.statements(m).order[0], func(o project.MemberID) bool { return o == id }) {
+			t.Fatalf("%s: %+v", m.name, w)
+		}
 	}
-	add, err := project.SignStatement(signer, project.Statement{Project: p.PID(), Side: 0, Kind: project.KindAdd, Sign: target, Time: ng.d.nowSecond()})
-	if err != nil {
-		t.Fatal(err)
+	if pn.statements(nb).sets[0].Live[id] == nil {
+		t.Fatal("beta does not take the machine")
 	}
-	if err := ng.d.changeStatements(pn.id, 0, []project.Record{add}, true, []project.StatementID{project.StatementIDOf(kept)}); err != nil {
-		t.Fatal(err)
-	}
-	release, err := ng.d.holdRequests(bg, p.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = ng.d.postStatements(bg, p.ID)
-	release()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pn.settled()
 }
 
 // TestNoSealWithoutAnnouncement: a relay that shows another key for a member

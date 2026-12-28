@@ -229,6 +229,9 @@ type ProjectInfo struct {
 	// that take no part. Sessions are the other side's.
 	OwnSessions []ProjectOwnSession `json:"own_sessions"`
 	Sessions    []ProjectSession    `json:"sessions"`
+	// RemovePending is set in the answer to a remove alone: the relay may still
+	// count the machine in, and this one goes on trying.
+	RemovePending bool `json:"remove_pending,omitempty"`
 	// Unread counts the project's unread messages on this machine.
 	Unread int `json:"unread,omitempty"`
 }

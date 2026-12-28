@@ -452,6 +452,17 @@ func TestProjectRemove(t *testing.T) {
 	}
 }
 
+// TestProjectRemovePending: a remove the relay has not taken is not called done.
+func TestProjectRemovePending(t *testing.T) {
+	h := projectHarness(t)
+	h.admin.projectInfo.RemovePending = true
+	h.term.answer("y")
+	code, _ := h.run(nil, "project", "remove", "desk", "--project", "mara")
+	if out := h.term.output(); code != 0 || strings.Contains(out, "was removed") || !strings.Contains(out, "The relay has not confirmed yet that \"desk\" is out of project \"mara\".") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
 func TestProjectHideUnhide(t *testing.T) {
 	h := projectHarness(t)
 	if code, _ := h.run(nil, "project", "hide", "dev/proj"); code != 0 || h.term.output() !=
