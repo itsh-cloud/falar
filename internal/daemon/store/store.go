@@ -686,7 +686,8 @@ func nullTime(t time.Time) sql.NullInt64 {
 
 // UpsertSession creates or replaces the session with se.ID.
 func (s *Store) UpsertSession(se Session) error {
-	return s.exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return s.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET harness_pid = excluded.harness_pid, harness = excluded.harness,
 		workdir = excluded.workdir, name = excluded.name, status = excluded.status,
 		last_active = excluded.last_active, ended_at = excluded.ended_at,
@@ -694,9 +695,13 @@ func (s *Store) UpsertSession(se Session) error {
 		codex_home = excluded.codex_home, permission_mode = excluded.permission_mode, dir = excluded.dir,
 		harness_start = excluded.harness_start, mcp_pid = excluded.mcp_pid, mcp_start = excluded.mcp_start,
 		user_ended = excluded.user_ended, projects = excluded.projects`,
-		se.ID, se.HarnessPID, se.Harness, se.Workdir, se.Name, se.Status, unix(se.LastActive), nullTime(se.EndedAt),
-		se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode, se.Dir,
-		se.HarnessStart, se.MCPPID, se.MCPStart, se.UserEnded, se.Projects)
+			se.ID, se.HarnessPID, se.Harness, se.Workdir, se.Name, se.Status, unix(se.LastActive), nullTime(se.EndedAt),
+			se.HarnessSessionID, nullTime(se.HookSeenAt), se.CodexHome, se.PermissionMode, se.Dir,
+			se.HarnessStart, se.MCPPID, se.MCPStart, se.UserEnded, se.Projects); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		return keepHidden(tx, se.ID)
+	})
 }
 
 // TouchSession sets the status and last activity of the session id and
