@@ -1,10 +1,12 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +184,9 @@ func TestProjectRowsNeedTheirKey(t *testing.T) {
 		SigHash: envelope.SigHash{1}, From: project.Session{ID: "f", Name: "peer"}, How: project.HowAll, SIDs: []string{"x", "y"}, Others: 1, Text: "hello",
 		Refs: []filecrypt.Ref{{Name: "a.txt", Size: 1, BlobID: "b"}}}
 	for _, sid := range in.SIDs {
+		if err := s.UpsertSession(Session{ID: "s-" + sid, LastActive: projAt}); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.PutProjectSession(p.ID, ProjectSession{Session: "s-" + sid, SID: sid, Name: sid, Status: "idle", Since: projAt}); err != nil {
 			t.Fatal(err)
 		}
@@ -207,14 +212,20 @@ func TestProjectRowsNeedTheirKey(t *testing.T) {
 	if err != nil || len(ms) != 1 || ms[0].FromName != "peer" || ms[0].Others != 1 || ms[0].How != "all" || ms[0].Files[0].Path != "/in/a.txt" {
 		t.Fatalf("with its key: %+v %v", ms, err)
 	}
-	if n, err := s.UnreadCount("s1", x, y); err != nil || n != 2 {
+	if n, err := s.UnreadCount("s1", x, y); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 	if rows, err := s.WakeableUnreadRows("s1", x); err != nil || len(rows) != 0 {
 		t.Fatalf("a message to all wakes: %v %v", rows, err)
 	}
-	if err := s.TakeRead([]int64{ms[0].Row}, projAt); err != nil {
+	if err := s.TakeRead([]int64{ms[0].Row}, projAt, x); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := s.UnreadCount("s1", x); err != nil || n != 0 {
+		t.Fatalf("%d messages for x after it read: %v", n, err)
+	}
+	if ms, err := s.Unread("s1", 10, y); err != nil || len(ms) != 1 || ms[0].Text != "hello" || ms[0].Files[0].Path != "/in/a.txt" {
+		t.Fatalf("for y after x read: %+v %v", ms, err)
 	}
 	var acks []project.Ack
 	if err := s.Update(func(tx *Tx) (err error) { acks, err = tx.TakeProjectAcks(p.ID, other, 10); return err }); err != nil {
@@ -253,7 +264,7 @@ func TestProjectRowsOnlyForOwnSessions(t *testing.T) {
 		}
 		var rows, files, acks int
 		var sid string
-		if err := s.db.QueryRow("SELECT count(*), max(project_sid) FROM inbox WHERE id = ?", id).Scan(&rows, &sid); err != nil {
+		if err := s.db.QueryRow("SELECT count(*), max(r.sid) FROM inbox i JOIN inbox_readers r ON r.row = i.row WHERE i.id = ?", id).Scan(&rows, &sid); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.db.QueryRow("SELECT count(*) FROM project_ack_out WHERE id = ? AND kind = 'delivered'", id).Scan(&acks); err != nil {
@@ -312,7 +323,7 @@ func TestProjectCopies(t *testing.T) {
 	if got, _, _ := s.ProjectSentByID("g"); got.Text != "hello" || len(got.Files) != 1 {
 		t.Fatalf("the text went before the last copy was sealed: %+v", got)
 	}
-	if err := s.DropProjectOutTo(p.ID, m2, "removed"); err != nil {
+	if err := s.DropProjectMember(p.ID, m2, "removed"); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err := s.ProjectSentByID("g")
@@ -407,5 +418,186 @@ func TestProjectWaitingIsBounded(t *testing.T) {
 		if want := i == MaxProjectWaiting; errors.Is(err, ErrProjectWaitingFull) != want || !want && err != nil {
 			t.Fatalf("message %d: %v", i, err)
 		}
+	}
+}
+
+// projText is text number n of member in p, to sids.
+func projText(p Project, member project.MemberID, n int, text string, sids ...string) ProjectIncoming {
+	return ProjectIncoming{Project: p.ID, Member: member, ID: fmt.Sprintf("m%d-%s", n, member), Lane: LaneText, Counter: uint64(n), SentAt: projAt, ReceivedAt: projAt,
+		SigHash: envelope.SigHash{byte(n)}, From: project.Session{ID: "f", Name: "peer"}, How: project.HowAll, SIDs: sids, Text: text}
+}
+
+func accept(t *testing.T, s *Store, m ProjectIncoming, want LinkVerdict) {
+	t.Helper()
+	if v, _, err := s.AcceptProjectEnvelope(m); err != nil || v != want {
+		t.Fatalf("%s: verdict %d %v, want %d", m.ID, v, err, want)
+	}
+}
+
+func count(t *testing.T, s *Store, query string, args ...any) int {
+	t.Helper()
+	n, err := countRows(s.db, query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestProjectTextStoredOnce: a text to all is stored once however many
+// sessions it names, only for the open ones, and goes with the last reader.
+func TestProjectTextStoredOnce(t *testing.T) {
+	for _, live := range []int{1, 64} {
+		s, _ := open(t)
+		p, m := putProject(t, s, "work"), project.MemberID{1}
+		sids := make([]string, 64)
+		for i := range sids {
+			sids[i] = fmt.Sprintf("sid%d", i)
+			se := Session{ID: fmt.Sprintf("s%d", i), LastActive: projAt}
+			if i < 64-live {
+				se.EndedAt = projAt
+			}
+			if err := s.UpsertSession(se); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutProjectSession(p.ID, ProjectSession{Session: se.ID, SID: sids[i], Name: "n", Status: "idle", Since: projAt}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		accept(t, s, projText(p, m, 1, "hello", sids...), LinkStored)
+		if n := count(t, s, "SELECT count(*) FROM inbox"); n != 1 {
+			t.Fatalf("%d texts for %d open sessions", n, live)
+		}
+		if n := count(t, s, "SELECT count(*) FROM inbox_readers"); n != live {
+			t.Fatalf("%d readers, want %d", n, live)
+		}
+		// Only the open session is named as one that has it, unless all are.
+		named := map[int]string{1: "sid63", 64: ""}[live]
+		if n := count(t, s, "SELECT count(*) FROM project_ack_out"); n != 1 || count(t, s, "SELECT count(*) FROM project_ack_out WHERE sid = ?", named) != 1 {
+			t.Fatalf("%d acknowledgements", n)
+		}
+		for i := 64 - live; i < 64; i++ {
+			key := ProjectKey(p.ID, sids[i])
+			rows, err := s.ReadableUnreadRows("any", key)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("session %d: %v %v", i, rows, err)
+			}
+			if err := s.TakeRead(rows, projAt, key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := count(t, s, "SELECT count(*) FROM inbox"); n != 0 {
+			t.Fatal("the text outlives its readers")
+		}
+	}
+}
+
+// TestProjectUnreadIsBounded: a project with too many unread texts, or too much
+// of them, refuses more, which is not acknowledged and whose files go. Own
+// messages and other projects are not touched.
+func TestProjectUnreadIsBounded(t *testing.T) {
+	for name, c := range map[string]struct {
+		n    int
+		text string
+	}{"texts": {MaxProjectUnread, "x"}, "bytes": {MaxProjectUnreadBytes >> 20, strings.Repeat("x", 1<<20)}} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := open(t)
+			p, other, m := putProject(t, s, "work"), putProject(t, s, "other"), project.MemberID{1}
+			for i := range c.n {
+				accept(t, s, projText(p, m, i+1, c.text, "sid"), LinkStored)
+			}
+			over := projText(p, m, c.n+1, c.text, "sid")
+			over.Refs = []filecrypt.Ref{{Name: "a", Size: 1, BlobID: "blob"}}
+			accept(t, s, over, LinkFull)
+			accept(t, s, over, LinkDuplicate)
+			if n := count(t, s, "SELECT count(*) FROM project_ack_out WHERE id = ?", over.ID); n != 0 {
+				t.Fatal("a refused text is acknowledged")
+			}
+			if drops, err := s.DueBlobDrops(projAt); err != nil || len(drops) != 1 || drops[0].Blob != "blob" {
+				t.Fatalf("files to delete: %+v %v", drops, err)
+			}
+			accept(t, s, projText(other, m, 1, c.text, "sid"), LinkStored)
+			if ok, err := s.StoreIn(Incoming{ID: "own", ToSession: "s1", FromSession: "s2", FromDevice: projSigner(t).ID(), SentAt: projAt, ReceivedAt: projAt, Text: "own"}); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			if ms, err := s.Unread("s1", 10); err != nil || len(ms) != 1 {
+				t.Fatalf("own messages: %+v %v", ms, err)
+			}
+			key := ProjectKey(p.ID, "sid")
+			rows, err := s.ReadableUnreadRows("any", key)
+			if err != nil || len(rows) != c.n {
+				t.Fatal(len(rows), err)
+			}
+			if err := s.TakeRead(rows[:1], projAt, key); err != nil {
+				t.Fatal(err)
+			}
+			accept(t, s, projText(p, m, c.n+2, c.text, "sid"), LinkStored)
+		})
+	}
+}
+
+// TestDropProjectMember: the unread texts of a member that is gone go with
+// their files, and those of the others stay.
+func TestDropProjectMember(t *testing.T) {
+	s, _ := open(t)
+	p, m1, m2 := putProject(t, s, "work"), project.MemberID{1}, project.MemberID{2}
+	for _, m := range []project.MemberID{m1, m2} {
+		in := projText(p, m, 1, "hello", "sid")
+		in.Refs = []filecrypt.Ref{{Name: "a", Size: 1, BlobID: "blob"}}
+		accept(t, s, in, LinkStored)
+	}
+	if err := s.DropProjectMember(p.ID, m2, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := s.PendingFiles(projAt)
+	if err != nil || len(fs) != 1 || fs[0].Member != m1 {
+		t.Fatalf("files %+v %v", fs, err)
+	}
+	if n := count(t, s, "SELECT count(*) FROM inbox"); n != 1 {
+		t.Fatalf("%d texts are left", n)
+	}
+}
+
+// TestInboxQueriesUseIndexes: hooks have 3 seconds, and the inbox can hold many
+// messages of others.
+func TestInboxQueriesUseIndexes(t *testing.T) {
+	s, _ := open(t)
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{readableInbox("i.row"), []any{"s", projectKeys([]string{"p:x"})}},
+		{projectWaitings, []any{"p"}},
+		{"SELECT count(*) FROM inbox WHERE " + ofProject, []any{"p"}},
+	} {
+		plan, err := queryAll(s.db, func(rows *sql.Rows) (string, error) {
+			var id, parent, unused int
+			var detail string
+			err := rows.Scan(&id, &parent, &unused, &detail)
+			return detail, err
+		}, "EXPLAIN QUERY PLAN "+q.sql, q.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range plan {
+			if words := strings.Fields(step); words[0] == "SCAN" && slices.Contains([]string{"i", "p", "r", "inbox", "inbox_readers"}, words[1]) {
+				t.Errorf("%s\nreads a whole table: %s", q.sql, strings.Join(plan, "; "))
+			}
+		}
+	}
+}
+
+// TestBlobDropsAreBounded: the files of refused messages wait to be deleted up
+// to a number, the newest of them.
+func TestBlobDropsAreBounded(t *testing.T) {
+	s, _ := open(t)
+	p, m := putProject(t, s, "work"), project.MemberID{1}
+	for i := range MaxBlobDrops + 20 {
+		in := projText(p, m, i+1, "x", "sid")
+		in.RefuseFiles, in.Refs = true, []filecrypt.Ref{{Name: "a", Size: 1, BlobID: fmt.Sprintf("b%d", i)}}
+		accept(t, s, in, LinkStored)
+	}
+	drops, err := s.DueBlobDrops(projAt)
+	if err != nil || len(drops) != MaxBlobDrops || drops[0].Blob != "b20" {
+		t.Fatalf("%d drops %v", len(drops), err)
 	}
 }

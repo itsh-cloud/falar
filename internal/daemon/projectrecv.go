@@ -22,7 +22,15 @@ const (
 	warnProjectGap         = "project_gap"
 	warnProjectUnknownKey  = "project_unknown_key"
 	warnProjectAckConflict = "project_ack_conflict"
+	warnProjectFull        = "project_full"
 )
+
+// projectFullEvery is how often the user hears that a project takes no texts.
+const projectFullEvery = 24 * time.Hour
+
+// requestBlobs is the key in projAsked for downloads and deletes of project
+// files. All projects share it: what the relay limits is this machine's requests.
+const requestBlobs = "blobs"
 
 // blockForKey blocks a machine that sealed to a key this one never had.
 func (d *daemon) blockForKey(p store.Project, from project.MemberID) {
@@ -123,7 +131,7 @@ func (d *daemon) receiveProject(ctx context.Context, id string, e project.Envelo
 		return false
 	case v == store.LinkDuplicate:
 		return true
-	case v != store.LinkStored:
+	case v != store.LinkStored && v != store.LinkFull:
 		d.blockForRules(p, h.From)
 		return true
 	}
@@ -139,6 +147,11 @@ func (d *daemon) receiveProject(ctx context.Context, id string, e project.Envelo
 			d.log.Error("cannot record a machine's view", "err", err)
 		}
 	}
+	if v == store.LinkFull {
+		d.warnFull(p)
+		wakeUp(d.projDropWake)
+		return true
+	}
 	if lane == store.LaneControl {
 		return d.projectAcks(p, h.From, m.Acks)
 	}
@@ -153,6 +166,29 @@ func (d *daemon) receiveProject(ctx context.Context, id string, e project.Envelo
 	if m.To.How != project.HowAll {
 		d.projectReaders(id, m.To.Sessions)
 	}
+	return true
+}
+
+// warnFull tells the user that p refused a text for want of room. The caller
+// holds projMu.
+func (d *daemon) warnFull(p store.Project) {
+	now := d.now()
+	if last, ok := d.projFull[p.ID]; ok && now.Sub(last) < projectFullEvery {
+		return
+	}
+	d.projFull[p.ID] = now
+	d.warnProject(p, warnProjectFull, fmt.Sprintf("a message of the other person was refused, and more will be: this machine holds %d unread messages or %d MiB of them; have your sessions read them, or end the project link",
+		store.MaxProjectUnread, store.MaxProjectUnreadBytes>>20))
+}
+
+// heedBlobs reports whether err refuses a request for a project file as one too
+// many, and notes the wait, during which none goes out: each would only be
+// refused, and count.
+func (d *daemon) heedBlobs(err error) bool {
+	if relay.ErrorCode(err) != api.CodeRateLimited {
+		return false
+	}
+	d.heedRelay(requestBlobs, err)
 	return true
 }
 
@@ -301,7 +337,7 @@ func (d *daemon) projectAcks(p store.Project, from project.MemberID, acks []proj
 // projectDropLoop deletes the files of messages this machine refused.
 func (d *daemon) projectDropLoop(ctx context.Context) {
 	tickOrWake(ctx, d.cfg.tick, d.projDropWake, nil, nil, func() {
-		if d.blocked() != nil {
+		if d.blocked() != nil || d.relayWait(requestBlobs) > 0 {
 			return
 		}
 		drops, err := d.store.DueBlobDrops(d.now())
@@ -313,7 +349,7 @@ func (d *daemon) projectDropLoop(ctx context.Context) {
 			dctx, cancel := context.WithTimeout(ctx, postTimeout)
 			err := d.relay.DeleteProjectBlob(dctx, b.Project, b.Blob)
 			cancel()
-			if ctx.Err() != nil || refusedPaused(err) {
+			if ctx.Err() != nil || refusedPaused(err) || d.heedBlobs(err) {
 				return
 			}
 			if err == nil || settledRefusal(err) {
@@ -329,10 +365,17 @@ func (d *daemon) projectDropLoop(ctx context.Context) {
 	})
 }
 
+// dropProjectBlob deletes a file nobody needs any more, unless the relay asked
+// to wait: it deletes the file by itself in time.
 func (d *daemon) dropProjectBlob(ctx context.Context, id, blob string) {
+	if d.relayWait(requestBlobs) > 0 {
+		return
+	}
 	dctx, cancel := context.WithTimeout(ctx, postTimeout)
 	defer cancel()
-	if err := d.relay.DeleteProjectBlob(dctx, id, blob); err != nil && relay.ErrorCode(err) != api.CodeNotFound && ctx.Err() == nil {
+	err := d.relay.DeleteProjectBlob(dctx, id, blob)
+	d.heedBlobs(err)
+	if err != nil && relay.ErrorCode(err) != api.CodeNotFound && ctx.Err() == nil {
 		d.logThrottled("cannot delete a project blob", errors.New(cutForLog(err.Error())))
 	}
 }
@@ -348,12 +391,12 @@ func (d *daemon) dropFile(ctx context.Context, p store.PendingFile) {
 
 // projectFileReaders wakes the readers of a message whose file landed.
 func (d *daemon) projectFileReaders(p store.PendingFile) {
-	sid, err := d.store.ProjectRowSID(p.Row)
+	sids, err := d.store.ProjectRowSIDs(p.Row)
 	if err != nil {
 		d.log.Error("cannot read a project message", "err", err)
 		return
 	}
-	d.projectReaders(p.Project, []string{sid})
+	d.projectReaders(p.Project, sids)
 }
 
 // inProjectMessage describes a read project message. The name is the one its

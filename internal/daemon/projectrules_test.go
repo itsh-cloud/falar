@@ -344,3 +344,167 @@ func TestWarningNamesUnprovenMachineByID(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+// TestGoneMachineLeavesNothingUnread: what a machine sent before it was blocked
+// or removed is neither read nor downloaded any more; another's is.
+func TestGoneMachineLeavesNothingUnread(t *testing.T) {
+	for name, gone := range map[string]func(pn *projNet, na *node){
+		"blocked": func(pn *projNet, na *node) {
+			na.d.projMu.Lock()
+			defer na.d.projMu.Unlock()
+			na.d.blockForRules(pn.stored(na), pn.self(pn.b.nodes[1]))
+		},
+		"removed": func(pn *projNet, _ *node) {
+			if _, err := pn.b.nodes[0].d.removeFromProject(bg, "to a", ProjectRemoveReq{Machine: "delta"}); err != nil {
+				pn.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pn := projectOf(t, func(c *config) { c.freeSpace = func(string) (uint64, error) { return 0, nil } }, []string{"alpha"}, []string{"beta", "delta"})
+			na, nb, nd := pn.a.nodes[0], pn.b.nodes[0], pn.b.nodes[1]
+			s, beta := pn.session(na, "from"), pn.self(nb)
+			for _, n := range []*node{nb, nd} {
+				pn.sees(n, "from")
+				pn.send(n, pn.session(n, n.name), "from", "from "+n.name)
+				pn.forge(n, na, project.KindText, pn.textTo(na, s, "with a file", pn.blob(na)))
+			}
+			var files []store.PendingFile
+			pending := func() int {
+				var err error
+				if files, err = na.d.store.PendingFiles(time.Now().Add(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				return len(files)
+			}
+			eventually(t, "both texts and files", func() bool { return pn.unread(na, s) == 2 && pending() == 2 })
+			old := files[slices.IndexFunc(files, func(f store.PendingFile) bool { return f.Member != beta })]
+			gone(pn, na)
+			eventually(t, "delta's to go", func() bool { return pn.unread(na, s) == 1 && pending() == 1 })
+			if files[0].Member != beta {
+				t.Fatal("beta's file went")
+			}
+			if ms := pn.read(na, s.ID); len(ms) != 1 || ms[0].Text != "from beta" {
+				t.Fatalf("%+v", ms)
+			}
+			var gets int
+			pn.failing(na, stepBlob, linkAnswer{code: api.CodeInternal}, func() bool { gets++; return true })
+			na.d.fetchFile(bg, old) // on its way when its sender went
+			pn.ps.set(func() {
+				if gets != 0 {
+					t.Fatal("a file of a machine that is gone is downloaded")
+				}
+			})
+		})
+	}
+}
+
+// TestFullProjectRefusesTexts: past the cap a text is refused with one warning a
+// day, its sender never sees it delivered, and own messages still come.
+func TestFullProjectRefusesTexts(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha", "gamma"}, []string{"beta"})
+	na, ng, nb := pn.a.nodes[0], pn.a.nodes[1], pn.b.nodes[0]
+	s, own, to := pn.session(na, "from"), ng.register(t.TempDir()), pn.session(nb, "to")
+	pn.sees(nb, "from")
+	dbExec(t, na, `PRAGMA busy_timeout = 5000; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+		INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, project_id, project_member)
+		SELECT 'flood' || i, '', '', '', unixepoch(), unixepoch(), 'x', (SELECT id FROM projects), '`+pn.self(nb).String()+`' FROM n`)
+	taken := func(res SendRes) {
+		t.Helper()
+		eventually(t, "the envelope to be taken in", func() bool {
+			var n int
+			dbQuery(t, na, "SELECT count(*) FROM project_accepted WHERE lane = 'text'", &n)
+			return n == len(pn.sentBy(nb, to))
+		})
+		if m := pn.record(nb, to, res.ID); m.Delivered != 0 || m.Status == string(store.SignedDelivered) {
+			t.Fatalf("a refused text is reported as %+v", m)
+		}
+	}
+	warned := func(want int) {
+		t.Helper()
+		if ws := na.warnings(warnProjectFull); len(ws) != 1 || ws[0].Count != want {
+			t.Fatalf("warnings %+v, want one counted %d times", ws, want)
+		}
+	}
+	taken(pn.send(nb, to, "from", "one"))
+	taken(pn.send(nb, to, "from", "two"))
+	warned(1)
+	na.d.projMu.Lock()
+	na.d.projFull[pn.id] = na.d.projFull[pn.id].Add(-projectFullEvery)
+	na.d.projMu.Unlock()
+	taken(pn.send(nb, to, "from", "three"))
+	warned(2)
+	if _, err := ng.d.send(bg, SendReq{FromSession: own.ID, To: s.ID, Text: "own"}); err != nil {
+		t.Fatal(err)
+	}
+	pn.gets(na, s, "own")
+	// Nothing went back for the refused ones, also not later.
+	dbExec(t, na, "PRAGMA busy_timeout = 5000; DELETE FROM inbox")
+	last := pn.send(nb, to, "from", "four")
+	pn.gets(na, s, "four")
+	eventually(t, "the last one to be read", func() bool { return pn.record(nb, to, last.ID).Read == 1 })
+	delivered := 0
+	for _, m := range pn.sentBy(nb, to) {
+		delivered += m.Delivered
+	}
+	if delivered != 1 {
+		t.Fatalf("%d of 4 are reported as delivered", delivered)
+	}
+}
+
+const (
+	stepBlob     = "GET GET " + api.PathProjects + "/{id}/blobs/{blob}"
+	stepBlobDrop = "DELETE DELETE " + api.PathProjects + "/{id}/blobs/{blob}"
+)
+
+// TestBlobRequestsHeedTheRelay: after a rate_limited no download and no delete
+// of a project's files goes out for as long as the relay said, and the rest
+// follow then.
+func TestBlobRequestsHeedTheRelay(t *testing.T) {
+	for name, c := range map[string]struct {
+		step  string
+		files bool
+	}{"deletes": {stepBlobDrop, false}, "downloads": {stepBlob, true}} {
+		t.Run(name, func(t *testing.T) {
+			pn := projectOf(t, nil, []string{"alpha"}, []string{"beta"})
+			na, nb := pn.a.nodes[0], pn.b.nodes[0]
+			s := pn.session(na, "from")
+			if _, err := na.d.scopeProject(bg, pn.id, ProjectScope{Files: c.files, Wake: true}); err != nil {
+				t.Fatal(err)
+			}
+			const wait = 2 * time.Second
+			var asked []time.Time // under the lock of the hook's counter
+			pn.ps.set(func() {
+				pn.ps.hook = func(step string, dev devicekey.ID) (ans *linkAnswer) {
+					if dev != na.id || step != stepBlob && step != stepBlobDrop {
+						return nil
+					}
+					pn.ps.set(func() {
+						if asked = append(asked, time.Now()); len(asked) == 1 {
+							ans = &linkAnswer{code: api.CodeRateLimited, retryAfter: int(wait / time.Second)}
+						}
+					})
+					return ans
+				}
+			})
+			var refs []filecrypt.Ref
+			for range envelope.MaxFiles {
+				refs = append(refs, pn.blob(na))
+			}
+			pn.forge(nb, na, project.KindText, pn.textTo(na, s, "with files", refs...))
+			// The refused download itself waits out its own backoff on top.
+			eventually(t, "the files to go", func() (gone bool) {
+				pn.ps.set(func() { gone = len(pn.ps.blobs) == 0 || c.files && len(pn.ps.blobs) == 1 })
+				return gone
+			})
+			pn.ps.set(func() {
+				if len(asked) < envelope.MaxFiles {
+					t.Fatalf("%d requests", len(asked))
+				}
+				if gap := asked[1].Sub(asked[0]); gap < wait-50*time.Millisecond {
+					t.Fatalf("the next request came %v after the refusal", gap)
+				}
+			})
+		})
+	}
+}

@@ -243,9 +243,21 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 			d.failFile(ctx, p, store.FilesRefused, true)
 			return
 		}
+		st, err := d.projectState(pr)
+		if err != nil {
+			d.logThrottled("cannot read a project's statements", err)
+			return
+		}
+		if !st.accepts(pr.Side, p.Member) {
+			d.failFile(ctx, p, "the machine that sent the file is no longer in the project", false)
+			return
+		}
 	}
 	if now.Sub(d.waitingSince(p.ReceivedAt)) >= fileDeadline {
 		d.failFile(ctx, p, "the file could not be downloaded within 2 hours", true)
+		return
+	}
+	if p.Project != "" && d.relayWait(requestBlobs) > 0 {
 		return
 	}
 	var ct []byte
@@ -259,8 +271,11 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 	default:
 		ct, err = d.relay.GetBlob(ctx, p.Ref.BlobID, p.Ref.Size+filecrypt.Overhead)
 	}
-	if p.Project != "" && p.Attempts == 0 {
-		d.syncRefused(p.Project, err)
+	if p.Project != "" {
+		d.heedBlobs(err)
+		if p.Attempts == 0 {
+			d.syncRefused(p.Project, err)
+		}
 	}
 	switch {
 	case err == nil:

@@ -435,6 +435,7 @@ const (
 	LinkDuplicate                          // the same envelope again
 	LinkIDConflict                         // another envelope under a used ID
 	LinkCounterConflict                    // another ID under a used counter
+	LinkFull                               // recorded, but the text was refused: the project has too many unread
 )
 
 // LinkIncoming is a verified, opened link envelope. Refs are the files of

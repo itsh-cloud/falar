@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"falar.dev/falar/internal/canonjson"
@@ -36,6 +37,18 @@ const (
 	MaxProjectWaiting      = 256
 	MaxProjectWaitingBytes = 16 << 20
 )
+
+// MaxProjectUnread and MaxProjectUnreadBytes bound the unread texts of one
+// project, which the other person can send faster than anybody reads them.
+const (
+	MaxProjectUnread      = 1000
+	MaxProjectUnreadBytes = 64 << 20
+)
+
+// MaxBlobDrops is how many files of refused messages wait to be deleted for
+// one project. Whoever signs a text can name as many as it likes, and the relay
+// deletes them all in time.
+const MaxBlobDrops = 100
 
 var (
 	ErrNoProject          = errors.New("store: no such project")
@@ -190,7 +203,7 @@ func (s *Store) EndProject(id, reason string, at time.Time) (err, checkpointErr 
 			"DELETE FROM project_files WHERE sent_id IN (SELECT id FROM project_sent WHERE project_id = ?1)",
 			"DELETE FROM project_outbox WHERE project_id = ?1",
 			"DELETE FROM project_ack_out WHERE project_id = ?1",
-			"DELETE FROM inbox WHERE project_id = ?1",
+			"DELETE FROM inbox WHERE project_id = ?1 AND project_id != ''",
 			"DELETE FROM project_blob_drops WHERE project_id = ?1",
 		} {
 			if _, err := tx.Exec(q, id); err != nil {
@@ -213,7 +226,8 @@ func (s *Store) DeleteProject(id string) error {
 func deleteProjectRows(tx *sql.Tx, id string) error {
 	for _, t := range []string{"inbox", "project_keys", "project_statements", "project_members", "project_cards", "project_own_sessions",
 		"project_blob_drops", "project_counters", "project_outbox", "project_accepted", "project_ack_out", "project_sent"} {
-		if _, err := tx.Exec("DELETE FROM "+t+" WHERE project_id = ?", id); err != nil {
+		// The second condition is what the index of inbox asks for.
+		if _, err := tx.Exec("DELETE FROM "+t+" WHERE project_id = ? AND project_id != ''", id); err != nil {
 			return fmt.Errorf("store: %w", err)
 		}
 	}
@@ -237,7 +251,7 @@ func (s *Store) DueBlobDrops(now time.Time) ([]BlobDrop, error) {
 			return b, fmt.Errorf("store: %w", err)
 		}
 		return b, nil
-	}, "SELECT project_id, blob_id FROM project_blob_drops WHERE next_try <= ?", unix(now))
+	}, "SELECT project_id, blob_id FROM project_blob_drops WHERE next_try <= ? ORDER BY created_at, rowid", unix(now))
 }
 
 // BlobDropped forgets b, which the relay no longer has.
@@ -641,20 +655,35 @@ func (s *Store) HiddenSessions() (map[string]bool, error) {
 // reads of an inbox.
 func ProjectKey(id, sid string) string { return id + ":" + sid }
 
-// projectRows is the condition that inbox row t is under one of the
-// ProjectKeys in ?2.
+// projectRows is the condition that inbox row t is for one of the ProjectKeys
+// in ?2. The join starts at the keys, so the index of inbox_readers serves it.
 func projectRows(t string) string {
-	return t + ".project_id != '' AND " + t + ".project_id || ':' || " + t + ".project_sid IN (SELECT value FROM json_each(?2))"
+	return t + `.row IN (SELECT r.row FROM json_each(?2) k CROSS JOIN inbox_readers r ON r.project_id = k.value ->> 0 AND r.sid = k.value ->> 1)`
 }
 
+// readerIn is the condition that the inbox_readers row r is for one of the
+// ProjectKeys in ?2.
+const readerIn = "(r.project_id, r.sid) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?2))"
+
+// projectKeys lists keys, each as a pair of project and session.
 func projectKeys(keys []string) string {
-	b, _ := json.Marshal(append([]string{}, keys...)) // strings only
+	pairs := make([][2]string, len(keys))
+	for i, k := range keys {
+		pairs[i][0], pairs[i][1], _ = strings.Cut(k, ":")
+	}
+	b, _ := json.Marshal(pairs) // strings only
 	return string(b)
 }
 
 // ProjectWaiting is a session that unread messages of a project are for.
 // Name is set for messages to a session by name.
 type ProjectWaiting struct{ SID, Name string }
+
+// ofProject is the condition that an inbox row is of a project. The second half
+// is what its index needs.
+const ofProject = "project_id = ? AND project_id != ''"
+
+const projectWaitings = "SELECT DISTINCT r.sid, i.to_name FROM inbox i JOIN inbox_readers r ON r.row = i.row WHERE i.project_id = ? AND i.project_id != ''"
 
 // ProjectWaitings returns whom the unread messages of project id are for.
 func (s *Store) ProjectWaitings(id string) ([]ProjectWaiting, error) {
@@ -664,22 +693,18 @@ func (s *Store) ProjectWaitings(id string) ([]ProjectWaiting, error) {
 			return ProjectWaiting{}, fmt.Errorf("store: %w", err)
 		}
 		return w, nil
-	}, "SELECT DISTINCT project_sid, to_name FROM inbox WHERE project_id = ?", id)
+	}, projectWaitings, id)
 }
 
 // ProjectUnread counts the unread messages of project id on this machine.
 func (s *Store) ProjectUnread(id string) (int, error) {
-	return countRows(s.db, "SELECT count(*) FROM inbox WHERE project_id = ?", id)
+	return countRows(s.db, "SELECT count(*) FROM inbox WHERE "+ofProject, id)
 }
 
-// ProjectRowSID returns the session a stored project message is for.
-func (s *Store) ProjectRowSID(row int64) (string, error) {
-	var sid string
-	err := s.db.QueryRow("SELECT project_sid FROM inbox WHERE row = ?", row).Scan(&sid)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("store: %w", err)
-	}
-	return sid, nil
+// ProjectRowSIDs returns the sessions a stored project message is for that have
+// not read it.
+func (s *Store) ProjectRowSIDs(row int64) ([]string, error) {
+	return queryAll(s.db, scanValue[string], "SELECT sid FROM inbox_readers WHERE row = ?", row)
 }
 
 // ProjectOutgoing is a sealed project envelope waiting to be posted. Notices
@@ -773,10 +798,12 @@ func (s *Store) DeleteProjectOut(id string) error {
 	return s.exec("DELETE FROM project_outbox WHERE id = ?", id)
 }
 
-// DropProjectOutTo removes what waits for member, sealed or not, whose
-// messages then fail for reason.
-func (s *Store) DropProjectOutTo(id string, member project.MemberID, reason string) error {
-	return s.tx(func(tx *sql.Tx) error {
+// DropProjectMember removes what waits for member, sealed or not, whose
+// messages then fail for reason, and its unread texts with their files. It
+// checkpoints when it removed a text, so that leaves the WAL too.
+func (s *Store) DropProjectMember(id string, member project.MemberID, reason string) error {
+	var texts int64
+	err := s.tx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`UPDATE project_copies SET status = 'failed', error = ? WHERE status IN ('waiting', 'queued') AND member = ?
 				AND sent_id IN (SELECT id FROM project_sent WHERE project_id = ?)`, reason, member.String(), id); err != nil {
 			return fmt.Errorf("store: %w", err)
@@ -786,8 +813,19 @@ func (s *Store) DropProjectOutTo(id string, member project.MemberID, reason stri
 				return fmt.Errorf("store: %w", err)
 			}
 		}
+		r, err := tx.Exec("DELETE FROM inbox WHERE "+ofProject+" AND project_member = ?", id, member.String())
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		if texts, err = r.RowsAffected(); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
 		return clearSealed(tx)
 	})
+	if err != nil || texts == 0 {
+		return err
+	}
+	return s.checkpoint()
 }
 
 // ReleaseProjectOut makes the outbox row id due at at when it was held longer.
@@ -1075,26 +1113,63 @@ type ProjectIncoming struct {
 	RefuseFiles bool
 }
 
-// ownSIDs returns those of sids that name a session of this machine in project
-// id, each once.
-func ownSIDs(tx *sql.Tx, id string, sids []string) ([]string, error) {
-	var own []string
+// textReaders returns the sessions of sids a text in project id is stored for:
+// those of this machine that are open. With none open it is one, a session here
+// that ended or else the first of sids, for a successor with its name.
+func textReaders(tx *sql.Tx, id string, sids []string) ([]string, error) {
+	var open, ended []string
 	for _, sid := range sids {
-		n, err := countRows(tx, "SELECT count(*) FROM project_own_sessions WHERE project_id = ? AND sid = ?", id, sid)
-		if err != nil {
-			return nil, err
-		}
-		if n > 0 && !slices.Contains(own, sid) {
-			own = append(own, sid)
+		var live bool
+		err := tx.QueryRow(`SELECT s.id IS NOT NULL AND s.ended_at IS NULL FROM project_own_sessions o LEFT JOIN sessions s ON s.id = o.session_id
+			WHERE o.project_id = ? AND o.sid = ?`, id, sid).Scan(&live)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return nil, fmt.Errorf("store: %w", err)
+		case !live:
+			ended = append(ended, sid)
+		case !slices.Contains(open, sid):
+			open = append(open, sid)
 		}
 	}
-	return own, nil
+	if len(open) > 0 {
+		return open, nil
+	}
+	rest := append(ended, sids...)
+	return rest[:min(len(rest), 1)], nil
 }
 
-// AcceptProjectEnvelope is AcceptLinkEnvelope for a project: the text gets a
-// row for each session it is for that this machine has, and one delivered
-// acknowledgement. When it has none of them, one row stays, for a session that
-// ended a moment ago; the sender could name as many as it likes otherwise.
+// projectFull reports whether project id has no room for one more unread text.
+func projectFull(tx *sql.Tx, id, text string) (bool, error) {
+	var n, size int
+	if err := tx.QueryRow("SELECT count(*), coalesce(sum(octet_length(text)), 0) FROM inbox WHERE "+ofProject, id).Scan(&n, &size); err != nil {
+		return false, fmt.Errorf("store: %w", err)
+	}
+	return n >= MaxProjectUnread || size+len(text) > MaxProjectUnreadBytes, nil
+}
+
+// dropBlobs has the files refs of a refused message deleted at the relay.
+func dropBlobs(tx *sql.Tx, id string, refs []filecrypt.Ref, at time.Time) error {
+	for _, r := range refs {
+		if r.BlobID == "" {
+			continue
+		}
+		if _, err := tx.Exec("INSERT INTO project_blob_drops (project_id, blob_id, created_at, next_try) VALUES (?1, ?2, ?3, ?3) ON CONFLICT DO NOTHING",
+			id, r.BlobID, unix(at)); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM project_blob_drops WHERE project_id = ?1 AND rowid NOT IN
+			(SELECT rowid FROM project_blob_drops WHERE project_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2)`, id, MaxBlobDrops); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return nil
+}
+
+// AcceptProjectEnvelope is AcceptLinkEnvelope for a project. The text is stored
+// once, for the sessions textReaders names, and acknowledged as delivered, to
+// each of them by itself when it named others too. One the project has no room
+// for (LinkFull) is not, so its sender never sees it delivered.
 func (s *Store) AcceptProjectEnvelope(m ProjectIncoming) (LinkVerdict, uint64, error) {
 	verdict, gap := LinkStored, uint64(0)
 	member := m.Member.String()
@@ -1139,43 +1214,51 @@ func (s *Store) AcceptProjectEnvelope(m ProjectIncoming) (LinkVerdict, uint64, e
 		if m.Lane != LaneText {
 			return nil
 		}
-		sids := m.SIDs[:min(len(m.SIDs), 1)]
-		if own, err := ownSIDs(tx, m.Project, m.SIDs); err != nil {
+		full, err := projectFull(tx, m.Project, m.Text)
+		if err != nil {
 			return err
-		} else if len(own) > 0 {
-			sids = own
 		}
-		for _, sid := range sids {
-			r, err := tx.Exec(`INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, sig_hash,
-					project_id, project_member, project_sid, to_name, from_name, how, others)
-				VALUES (?, '', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, m.ID, m.From.ID, unix(m.SentAt), unix(m.ReceivedAt), m.Text, m.SigHash[:],
-				m.Project, member, sid, m.Name, m.From.Name, m.How, m.Others)
-			if err != nil {
-				return fmt.Errorf("store: %w", err)
-			}
-			if len(m.Refs) == 0 {
-				continue
-			}
-			row, err := r.LastInsertId()
-			if err != nil {
-				return fmt.Errorf("store: %w", err)
-			}
-			if err := storeLinkFiles(tx, row, m.Refs, m.RefuseFiles, m.ReceivedAt); err != nil {
+		if full {
+			verdict = LinkFull
+			return dropBlobs(tx, m.Project, m.Refs, m.ReceivedAt)
+		}
+		sids, err := textReaders(tx, m.Project, m.SIDs)
+		if err != nil {
+			return err
+		}
+		r, err := tx.Exec(`INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, sig_hash,
+				project_id, project_member, to_name, from_name, how, others)
+			VALUES (?, '', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, m.ID, m.From.ID, unix(m.SentAt), unix(m.ReceivedAt), m.Text, m.SigHash[:],
+			m.Project, member, m.Name, m.From.Name, m.How, m.Others)
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		row, err := r.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+		if err := storeLinkFiles(tx, row, m.Refs, m.RefuseFiles, m.ReceivedAt); err != nil {
+			return err
+		}
+		if m.RefuseFiles {
+			if err := dropBlobs(tx, m.Project, m.Refs, m.ReceivedAt); err != nil {
 				return err
 			}
 		}
-		for _, r := range m.Refs {
-			if !m.RefuseFiles || r.BlobID == "" {
-				continue
-			}
-			if _, err := tx.Exec("INSERT INTO project_blob_drops (project_id, blob_id, created_at, next_try) VALUES (?1, ?2, ?3, ?3) ON CONFLICT DO NOTHING",
-				m.Project, r.BlobID, unix(m.ReceivedAt)); err != nil {
+		for _, sid := range sids {
+			if _, err := tx.Exec("INSERT INTO inbox_readers (row, project_id, sid) VALUES (?, ?, ?)", row, m.Project, sid); err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
 		}
-		if _, err := tx.Exec(`INSERT INTO project_ack_out (project_id, member, id, sid, kind, sent_at, sig_hash, queued_at)
-			VALUES (?, ?, ?, '', 'delivered', ?, ?, ?) ON CONFLICT DO NOTHING`, m.Project, member, m.ID, unix(m.SentAt), m.SigHash[:], unix(m.ReceivedAt)); err != nil {
-			return fmt.Errorf("store: %w", err)
+		acked := sids
+		if len(sids) == len(m.SIDs) {
+			acked = []string{""}
+		}
+		for _, sid := range acked {
+			if _, err := tx.Exec(`INSERT INTO project_ack_out (project_id, member, id, sid, kind, sent_at, sig_hash, queued_at)
+				VALUES (?, ?, ?, ?, 'delivered', ?, ?, ?) ON CONFLICT DO NOTHING`, m.Project, member, m.ID, sid, unix(m.SentAt), m.SigHash[:], unix(m.ReceivedAt)); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
 		}
 		return nil
 	})
