@@ -62,10 +62,10 @@ var projectEndTexts = map[string]string{
 	endExpiredHere:      "the invite expired before it was accepted",
 	endLeft:             "this machine left it",
 	endRemoved:          "this machine was removed from it",
-	endTooMany:          "one of the two accounts added or removed more machines than a project can have",
+	endTooMany:          "one of the two accounts added or removed machines more often than a project allows",
 	endProjectLimit:     "this account already had as many project links as its plan allows",
 	endNoMachine:        "one of the two people has no machine left in it",
-	endSharedKey:        "a machine of the other person has a key that was also added to your side, so falar cannot tell the sides apart",
+	endSharedKey:        "the key of one machine was added for both people, so falar cannot tell whose machine it is",
 }
 
 // signedProjectEnds is signedEnds for projects.

@@ -530,8 +530,8 @@ func (d *daemon) sealCopy(id string, m store.ProjectSent, c store.ProjectCopy, n
 			Envelope: e, CreatedAt: now, NextTry: next}); err != nil {
 			return err
 		}
-		// Only a text makes an own remove an old one. One the relay loses is never shown as
-		// delivered, while nobody notices a lost acknowledgement.
+		// Only a text makes an own remove an old one: one the relay loses is never
+		// shown as delivered, while nobody notices a lost acknowledgement.
 		if err := tx.TextToldProjectMember(id, c.Member, st.top); err != nil {
 			return err
 		}

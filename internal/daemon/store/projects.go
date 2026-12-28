@@ -808,8 +808,8 @@ func (s *Store) DeleteProjectOut(id string) error {
 
 // DropProjectMember removes what waits for member, sealed or not, whose
 // messages then fail for reason, and its unread texts with their files. When
-// it removed a text it checkpoints, so that leaves the WAL too; checkpointErr is
-// from that, after everything is removed.
+// it removed a text it checkpoints, so that the text leaves the WAL too;
+// checkpointErr is from that, after everything is removed.
 func (s *Store) DropProjectMember(id string, member project.MemberID, reason string) (err, checkpointErr error) {
 	var texts int64
 	err = s.tx(func(tx *sql.Tx) error {
