@@ -451,7 +451,7 @@ func (d *daemon) handleEvent(ctx context.Context, s *relay.Stream, ev api.Event)
 	case api.EventProject:
 		d.projectEvent(ev.ProjectID)
 	case api.EventProjectSessions:
-		d.projLists.add(ev.ProjectID + "/" + ev.Member.String())
+		d.projectListEvent(ev.ProjectID, ev.Member)
 	case api.EventReady:
 		d.syncProjectsOnConn(true)
 		// The relay's queue head is below the stored cursor, as after a
