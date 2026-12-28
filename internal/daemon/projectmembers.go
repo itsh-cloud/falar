@@ -147,6 +147,7 @@ func (d *daemon) forgetProject(id string) {
 	delete(d.projStates, id)
 	delete(d.projRead, id)
 	delete(d.projHolds, id)
+	delete(d.projDue, id)
 }
 
 // changeStatements changes the stored statements of a project and what is
@@ -255,6 +256,16 @@ func (d *daemon) takeStatements(p store.Project, in [2][]project.Record, served 
 		}
 		if err != nil {
 			return false, err
+		}
+		if len(added) > 0 && project.Side(side) == p.Side {
+			if fetched {
+				// The read that brought them counts once all it leads to is signed.
+				d.projStateMu.Lock()
+				d.staleRead(p.ID)
+				d.projStateMu.Unlock()
+			} else {
+				d.readAgain(p.ID)
+			}
 		}
 		if err := d.alarmBlocks(p, project.Side(side), added); err != nil {
 			return false, err
@@ -415,8 +426,8 @@ func (d *daemon) goneMachines(p store.Project, st *projectStatements) ([]project
 		if live[id] == nil {
 			continue
 		}
-		if wait := starts[id].Add(proofWait).Sub(now); wait > 0 {
-			d.syncWhenDue(p.ID, wait)
+		if due := starts[id].Add(proofWait); now.Before(due) {
+			d.syncWhenDue(p.ID, due)
 			continue
 		}
 		out = append(out, id)
@@ -497,19 +508,26 @@ func everRevoked(links []chain.Link) bool {
 	})
 }
 
-// syncWhenDue asks for a sync of project id after wait, once at a time.
-func (d *daemon) syncWhenDue(id string, wait time.Duration) {
+// syncWhenDue has project id read again at due, by the clock of now, or before
+// when an earlier wait runs out. From then on nothing is sealed for it until
+// that is done, also when the timer is late, as after a sleep.
+func (d *daemon) syncWhenDue(id string, due time.Time) {
 	d.projStateMu.Lock()
 	defer d.projStateMu.Unlock()
-	if d.projDue[id] {
+	if old, ok := d.projDue[id]; ok && !due.Before(old) {
 		return
 	}
-	d.projDue[id] = true
-	d.cfg.afterFunc(wait, func() {
+	d.projDue[id] = due
+	d.cfg.afterFunc(due.Sub(d.now()), func() {
 		d.projStateMu.Lock()
-		delete(d.projDue, id)
+		mine := d.projDue[id].Equal(due)
+		if mine {
+			delete(d.projDue, id)
+		}
 		d.projStateMu.Unlock()
-		d.projSyncs.add(id)
+		if mine {
+			d.readAgain(id)
+		}
 	})
 }
 
@@ -723,6 +741,15 @@ func (d *daemon) takeProjectMembers(p store.Project, read projectRead, complete 
 		}
 		p.ExpiresAt = o.ExpiresAt
 	}
+	if complete {
+		// This read judges the wait that was over when it began.
+		d.projStateMu.Lock()
+		if due, ok := d.projDue[p.ID]; ok && !read.at.Before(due) {
+			delete(d.projDue, p.ID)
+			d.staleRead(p.ID)
+		}
+		d.projStateMu.Unlock()
+	}
 	goes, err := d.takeStatements(p, in, membersOf(ps, p.Side), complete)
 	if err != nil || !goes {
 		return false, err
@@ -753,7 +780,7 @@ func (d *daemon) takeProjectMembers(p store.Project, read projectRead, complete 
 	}
 	d.projStateMu.Lock()
 	first := complete && d.projRead[p.ID].conn != read.known.conn
-	if complete {
+	if complete && read.n > d.projUnread[p.ID] {
 		d.projRead[p.ID] = read.known
 	}
 	d.projStateMu.Unlock()
@@ -1170,6 +1197,9 @@ func (d *daemon) keepBothAdds(p store.Project, own store.ProjectStatement, kept 
 		return err
 	}
 	added, err := d.mergeStatements(p, p.Side, []project.Record{kept})
+	if len(added) > 0 {
+		d.readAgain(p.ID)
+	}
 	if errors.Is(err, errTooManyStatements) || err == nil && len(added) == 0 {
 		// The adder may be unknown here yet; the next state read shows it.
 		d.projSyncs.add(p.ID)
@@ -1255,8 +1285,12 @@ func (d *daemon) signAgain(ctx context.Context, p store.Project, refused []store
 		if s.Side == p.Side {
 			served = append(served, s.Statements...)
 		}
-		if _, err := d.mergeStatements(p, s.Side, s.Statements); err != nil {
+		added, err := d.mergeStatements(p, s.Side, s.Statements)
+		if err != nil {
 			return err
+		}
+		if len(added) > 0 && s.Side == p.Side {
+			d.readAgain(p.ID) // this read serves the refused removes alone
 		}
 	}
 	if now, err = d.projectState(p); err != nil {

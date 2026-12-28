@@ -207,7 +207,8 @@ type daemon struct {
 	projHolds    map[string]strangerHold  // stops of the stream since then
 	projRequests map[string]chan struct{} // the request lock of each project
 	projFull     map[string]time.Time     // when warnFull last warned, by its key; under projMu
-	projDue      map[string]bool          // projects with a sync set for later
+	projUnread   map[string]uint64        // reads up to this one began before the last news of the own side
+	projDue      map[string]time.Time     // when the next wait for a proof runs out, by the clock of now
 	projProved   map[string]relayConn     // where each project's own proof was last posted
 	projConn     relayConn                // the last connection the projects were synced for
 	projWaited   map[string]time.Time     // when each session's falar mcp last waited for a wake; under turnMu
@@ -365,7 +366,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		projKeys:    cfg.projectKeys, projPicked: map[string]uint64{}, projSyncs: newDirtySet(), projLists: newDirtySet(),
 		projWake: make(chan struct{}, 1), projListWake: make(chan struct{}, 1), projUpWake: make(chan struct{}, 1), projDropWake: make(chan struct{}, 1),
 		projStates: map[string]*projectStatements{}, projRead: map[string]projectKnown{}, projSynced: map[string]time.Time{}, projTried: map[string]time.Time{}, projRetries: map[string]projectRetry{},
-		projAsked: map[string]time.Time{}, projFull: map[string]time.Time{}, projDue: map[string]bool{}, projTaken: map[string]uint64{}, projHolds: map[string]strangerHold{}, projRequests: map[string]chan struct{}{}, projProved: map[string]relayConn{},
+		projAsked: map[string]time.Time{}, projFull: map[string]time.Time{}, projUnread: map[string]uint64{}, projDue: map[string]time.Time{}, projTaken: map[string]uint64{}, projHolds: map[string]strangerHold{}, projRequests: map[string]chan struct{}{}, projProved: map[string]relayConn{},
 		projWaited: map[string]time.Time{},
 	}
 	if err := d.loadPause(); err != nil {
