@@ -2194,7 +2194,10 @@ The relay sends `project` with `project_id` to the members a change concerns: af
 | Joins | 10 per hour per device; 100 open ones per side | relay |
 | Announcements | 10 per hour per member | relay setting |
 | Statement posts | per member a burst of 80, then 10 per minute | relay |
+| New statements | 3,000 per day per account, 1,000 of them per machine; a resend is free | relay setting |
+| Requests that change one project or one session link at the same time | one change or 4 sends; the others wait up to 2 seconds, at most 32 of one machine, and then get `unavailable` | relay |
+| Request bodies above 16 KiB (16,384 bytes) held at once | 64 MiB for the whole relay and 8 MiB per account, then `unavailable` | relay setting |
 | Posting a statement to a project with more than 256 statements, or more than 64 KiB of them, and reading its state | one slot of the relay, which a post overtaken four times by another statement takes too, whatever the size: a second request of the same device gets `rate_limited` at once, and a wait past 10 seconds ends with `unavailable` | relay |
 | Card posts | 60 per hour per member | relay |
-| Session lists | one every 10 seconds per sender and recipient | relay |
-| Project states, lists and session lists read | an hourly budget of bytes per device, as large as that for everything else delivered and apart from it | relay setting |
+| Session lists | one every 10 seconds per sender and recipient, each at most 24 KiB (24,576 bytes) of JSON, and 64 MiB per hour and account | relay, the bytes per hour a relay setting |
+| Project states, lists and session lists read | an hourly budget of bytes per device, as large as that for everything else delivered and apart from it; one project may use a quarter of it | relay setting |
