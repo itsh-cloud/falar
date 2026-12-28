@@ -71,7 +71,7 @@ A project link connects a project of yours with one of another person's account:
 
 `falar project remove MACHINE` takes one of your machines out of a project, which goes on with the others; with your only machine the link ends. Name the project with `--project` when the machine is in several. As long as a machine is in the account, it can join again, so remove a lost one from the account with `falar devices revoke`.
 
-A machine keeps up to 1,000 unread messages of a project, and at most 64 MiB of them. Beyond that it refuses new ones and `falar status` warns about it, at most once a day; the other person sees such a message as sent, never as delivered. When a machine of the other person is removed or blocked, its messages that nobody has read are deleted, and its files that are not here yet are not downloaded.
+A machine keeps up to 1,000 unread messages of a project, and at most 64 MiB of them. Beyond that a new one takes the place of the oldest from the same machine that was for sessions which have all ended since; a message to a session by name is kept, as a later session with that name can read it, and so is one with a file that is here already. When that makes no room, new ones are refused. `falar status` warns about either, at most once a day; the other person sees such a message as sent, never as delivered. When a machine of the other person is removed or blocked, its messages that nobody has read are deleted, and its files that are not here yet are not downloaded.
 
 `falar project keep PROJECT` chooses the project link that stays active first when the plan allows fewer. After it the oldest ones stay. The others are paused and nothing is deleted. The choice can be changed 5 times in 24 hours.
 

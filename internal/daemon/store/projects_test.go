@@ -257,17 +257,17 @@ func TestProjectRowsOnlyForOwnSessions(t *testing.T) {
 		how  string
 		sids []string
 		want string
-	}{{project.HowAll, many, "real"}, {project.HowSession, []string{"gone"}, "gone"}, {project.HowAll, many[:40], "made-up-0"}} {
+	}{{project.HowAll, many, "real"}, {project.HowSession, []string{"gone"}, "gone"}, {project.HowAll, many[:40], ""}} {
 		id := fmt.Sprintf("m%d", i)
 		v, _, err := s.AcceptProjectEnvelope(ProjectIncoming{Project: p.ID, Member: other, ID: id, Lane: LaneText, Counter: uint64(i + 1), SentAt: projAt,
-			ReceivedAt: projAt, SigHash: envelope.SigHash{byte(i)}, From: project.Session{ID: "f", Name: "peer"}, How: c.how, SIDs: c.sids, Text: "hello",
+			ReceivedAt: projAt, SigHash: envelope.SigHash{byte(i)}, From: project.Session{ID: "f", Name: "peer"}, How: c.how, Name: map[string]string{project.HowSession: "a"}[c.how], SIDs: c.sids, Text: "hello",
 			Refs: []filecrypt.Ref{{Name: "a.txt", Size: 1, BlobID: "b" + id}}})
 		if err != nil || v != LinkStored {
 			t.Fatal(v, err)
 		}
 		var rows, files, acks int
 		var sid string
-		if err := s.db.QueryRow("SELECT count(*), max(r.sid) FROM inbox i JOIN inbox_readers r ON r.row = i.row WHERE i.id = ?", id).Scan(&rows, &sid); err != nil {
+		if err := s.db.QueryRow("SELECT count(*), coalesce(max(r.sid), '') FROM inbox i JOIN inbox_readers r ON r.row = i.row WHERE i.id = ?", id).Scan(&rows, &sid); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.db.QueryRow("SELECT count(*) FROM project_ack_out WHERE id = ? AND kind = 'delivered'", id).Scan(&acks); err != nil {
@@ -282,7 +282,11 @@ func TestProjectRowsOnlyForOwnSessions(t *testing.T) {
 				files++
 			}
 		}
-		if rows != 1 || sid != c.want || acks != 1 || files != 1 {
+		want := 1
+		if c.want == "" {
+			want = 0
+		}
+		if rows != want || sid != c.want || acks != 1 || files != want {
 			t.Errorf("%s: %d rows, the last for %q, %d files, %d acknowledgements", id, rows, sid, files, acks)
 		}
 	}
@@ -437,6 +441,26 @@ func accept(t *testing.T, s *Store, m ProjectIncoming, want LinkVerdict) {
 	}
 }
 
+// ownSessions puts sessions of this machine in p whose IDs there are ids.
+func ownSessions(t *testing.T, s *Store, p Project, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if err := s.UpsertSession(Session{ID: id, LastActive: projAt}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutProjectSession(p.ID, ProjectSession{Session: id, SID: id, Name: "n", Status: "idle", Since: projAt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func endSession(t *testing.T, s *Store, id string) {
+	t.Helper()
+	if err := s.UpsertSession(Session{ID: id, LastActive: projAt, EndedAt: projAt}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func count(t *testing.T, s *Store, query string, args ...any) int {
 	t.Helper()
 	n, err := countRows(s.db, query, args...)
@@ -505,6 +529,8 @@ func TestProjectUnreadIsBounded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, _ := open(t)
 			p, other, m := putProject(t, s, "work"), putProject(t, s, "other"), project.MemberID{1}
+			ownSessions(t, s, p, "sid")
+			ownSessions(t, s, other, "sid2")
 			for i := range c.n {
 				accept(t, s, projText(p, m, i+1, c.text, "sid"), LinkStored)
 			}
@@ -518,7 +544,7 @@ func TestProjectUnreadIsBounded(t *testing.T) {
 			if drops, err := s.DueBlobDrops(projAt); err != nil || len(drops) != 1 || drops[0].Blob != "blob" {
 				t.Fatalf("files to delete: %+v %v", drops, err)
 			}
-			accept(t, s, projText(other, m, 1, c.text, "sid"), LinkStored)
+			accept(t, s, projText(other, m, 1, c.text, "sid2"), LinkStored)
 			if ok, err := s.StoreIn(Incoming{ID: "own", ToSession: "s1", FromSession: "s2", FromDevice: projSigner(t).ID(), SentAt: projAt, ReceivedAt: projAt, Text: "own"}); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
@@ -543,6 +569,7 @@ func TestProjectUnreadIsBounded(t *testing.T) {
 func TestDropProjectMember(t *testing.T) {
 	s, _ := open(t)
 	p, m1, m2 := putProject(t, s, "work"), project.MemberID{1}, project.MemberID{2}
+	ownSessions(t, s, p, "sid")
 	for _, m := range []project.MemberID{m1, m2} {
 		in := projText(p, m, 1, "hello", "sid")
 		in.Refs = []filecrypt.Ref{{Name: "a", Size: 1, BlobID: "blob"}}
@@ -570,6 +597,7 @@ func TestInboxQueriesUseIndexes(t *testing.T) {
 	}{
 		{readableInbox("i.row"), []any{"s", projectKeys([]string{"p:x"})}},
 		{projectWaitings, []any{"p"}},
+		{makesRoom, []any{"p", "m"}},
 		{"SELECT count(*) FROM inbox WHERE " + ofProject, []any{"p"}},
 	} {
 		plan, err := queryAll(s.db, func(rows *sql.Rows) (string, error) {
@@ -584,6 +612,10 @@ func TestInboxQueriesUseIndexes(t *testing.T) {
 		for _, step := range plan {
 			if words := strings.Fields(step); words[0] == "SCAN" && slices.Contains([]string{"i", "p", "r", "inbox", "inbox_readers"}, words[1]) {
 				t.Errorf("%s\nreads a whole table: %s", q.sql, strings.Join(plan, "; "))
+			}
+			// It would copy each text once per reader.
+			if q.sql == makesRoom && strings.Contains(step, "TEMP B-TREE FOR GROUP BY") {
+				t.Errorf("%s\ngroups texts: %s", q.sql, strings.Join(plan, "; "))
 			}
 		}
 	}
@@ -648,4 +680,112 @@ func TestHiddenSessionAckedLikeEnded(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestFullProjectMakesRoom: a full project deletes the oldest text nobody known
+// here was named in, then the oldest of the same sender to sessions that ended.
+// What another machine sent, what is for a hidden session or for a name, and
+// what has a file here stays.
+func TestFullProjectMakesRoom(t *testing.T) {
+	m1, m2 := project.MemberID{1}, project.MemberID{2}
+	for size, c := range map[string]struct {
+		n    int
+		text string
+	}{"texts": {MaxProjectUnread, "x"}, "bytes": {MaxProjectUnreadBytes >> 20, strings.Repeat("x", 1<<20)}} {
+		for _, r := range []struct {
+			what, name string
+			from       project.MemberID // of the texts that fill the project; m1 sends the new one
+			sids       []string
+			landed     bool
+			change     func(t *testing.T, s *Store, p Project)
+			want       LinkVerdict
+		}{
+			{what: "ended", from: m1, sids: []string{"a", "b"}, want: LinkMadeRoom},
+			{what: "ended, of another machine", from: m2, sids: []string{"a", "b"}, want: LinkFull},
+			{what: "ended, with a file that landed", from: m1, sids: []string{"a"}, landed: true, want: LinkFull},
+			{what: "ended, by name", name: "n", from: m1, sids: []string{"a"}, want: LinkFull},
+			{what: "one still open", from: m1, sids: []string{"a", "open"}, want: LinkFull},
+			{what: "hidden", from: m1, sids: []string{"hidden"}, want: LinkFull},
+			{what: "hidden and ended", from: m1, sids: []string{"hidden"}, want: LinkFull, change: func(t *testing.T, s *Store, _ Project) { endSession(t, s, "hidden") }},
+			{what: "out of the project", from: m1, sids: []string{"a"}, want: LinkFull, change: func(t *testing.T, s *Store, p Project) {
+				if err := s.PutProjectSession(p.ID, ProjectSession{Session: "a", SID: "a", Name: "n", Since: projAt}); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{what: "forgotten, of another machine", from: m2, sids: []string{"a"}, want: LinkStored, change: func(t *testing.T, s *Store, p Project) {
+				if err := s.exec("DELETE FROM project_own_sessions WHERE sid = 'a'"); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		} {
+			if size == "texts" && r.what != "ended" {
+				continue // the smaller number of texts shows the rest
+			}
+			t.Run(size+" "+r.what, func(t *testing.T) {
+				s, _ := open(t)
+				p := putProject(t, s, "work")
+				ownSessions(t, s, p, "open", "a", "b", "hidden")
+				if err := s.HideSession("hidden", true); err != nil {
+					t.Fatal(err)
+				}
+				accept(t, s, projText(p, m1, 1, c.text, "open"), LinkStored) // the oldest, but readable
+				for i := 1; i < c.n; i++ {
+					in := projText(p, r.from, i+1, c.text, r.sids...)
+					in.Name, in.Refs = r.name, []filecrypt.Ref{{Name: "a", Size: 1, BlobID: fmt.Sprint("b", i)}}
+					accept(t, s, in, LinkStored)
+				}
+				if r.landed {
+					if err := s.exec("UPDATE inbox_files SET state = 'landed', path = '/in/a', key = NULL"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				endSession(t, s, "a")
+				endSession(t, s, "b")
+				if r.change != nil {
+					r.change(t, s, p)
+				}
+				texts := func() (out []string) {
+					t.Helper()
+					out, err := queryAll(s.db, scanValue[string], "SELECT id FROM inbox ORDER BY row")
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out
+				}
+				want := texts()
+				over := projText(p, m1, c.n+1, c.text, "open")
+				accept(t, s, over, r.want)
+				if r.want != LinkFull {
+					want = append(slices.Delete(want, 1, 2), over.ID)
+				}
+				if got := texts(); !slices.Equal(got, want) {
+					t.Fatalf("%d texts are left, not the %d expected", len(got), len(want))
+				}
+				if files := count(t, s, "SELECT count(DISTINCT row) FROM inbox_files"); r.want != LinkFull && files != c.n-2 {
+					t.Fatalf("%d files for %d texts", files, c.n-2)
+				}
+			})
+		}
+	}
+}
+
+// TestFullProjectForgottenFirst: texts nobody can read go before any that a
+// resumed session could.
+func TestFullProjectForgottenFirst(t *testing.T) {
+	s, _ := open(t)
+	p, m := putProject(t, s, "work"), project.MemberID{1}
+	ownSessions(t, s, p, "ended", "forgotten", "open")
+	for i := range MaxProjectUnread {
+		sid := "ended"
+		if i == MaxProjectUnread-1 {
+			sid = "forgotten"
+		}
+		accept(t, s, projText(p, m, i+1, "x", sid), LinkStored)
+	}
+	endSession(t, s, "ended")
+	if err := s.exec("DELETE FROM project_own_sessions WHERE sid = 'forgotten'"); err != nil {
+		t.Fatal(err)
+	}
+	accept(t, s, projText(p, m, MaxProjectUnread+1, "x", "open"), LinkStored)
+	accept(t, s, projText(p, m, MaxProjectUnread+2, "x", "open"), LinkMadeRoom)
 }

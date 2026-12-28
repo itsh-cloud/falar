@@ -319,7 +319,7 @@ type fileRefusal struct {
 func (r *fileRefusal) Error() string { return r.reason }
 
 // projectFileOK returns a fileRefusal when nothing of p's project or sender is
-// taken any more.
+// taken any more, or p's message is gone.
 func (d *daemon) projectFileOK(p store.PendingFile) error {
 	pr, ok, err := d.store.Project(p.Project)
 	switch {
@@ -336,6 +336,12 @@ func (d *daemon) projectFileOK(p store.PendingFile) error {
 	}
 	if !st.accepts(pr.Side, p.Member) {
 		return &fileRefusal{"the machine that sent the file is no longer in the project", false}
+	}
+	// A message whose file waits has not been read, so without readers it is gone.
+	if sids, err := d.store.ProjectRowSIDs(p.Row); err != nil {
+		return err
+	} else if len(sids) == 0 {
+		return &fileRefusal{"the message of the file was deleted", true}
 	}
 	return nil
 }

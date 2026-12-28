@@ -1120,33 +1120,104 @@ type ProjectIncoming struct {
 const takingPart = `FROM project_own_sessions o JOIN sessions s ON s.id = o.session_id WHERE s.ended_at IS NULL AND o.status != ''
 	AND NOT EXISTS (SELECT 1 FROM project_hidden h WHERE h.session_id = o.session_id)`
 
-// textReaders returns the sessions of sids a text in project id is stored for:
-// those takingPart. With none it is the first of sids, whatever that is, for a
-// successor with its name.
-func textReaders(tx *sql.Tx, id string, sids []string) ([]string, error) {
-	var open []string
+// textReaders returns the sessions of sids a text in project id is stored for,
+// those takingPart, and the ones it is acknowledged for: "" for all it names.
+// With none taking part it is stored for one that may come back, and with a name
+// for the first of sids, whatever that is, for a successor with the name. A text
+// to no name that names no session known here is stored for none. The
+// acknowledgement does not tell these cases apart.
+func textReaders(tx *sql.Tx, id, name string, sids []string) (readers, acked []string, err error) {
+	var open, known []string
 	for _, sid := range sids {
 		n, err := countRows(tx, "SELECT count(*) "+takingPart+" AND o.project_id = ? AND o.sid = ?", id, sid)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if n > 0 && !slices.Contains(open, sid) {
 			open = append(open, sid)
 		}
+		if n, err = countRows(tx, "SELECT count(*) FROM project_own_sessions WHERE project_id = ? AND sid = ?", id, sid); err != nil {
+			return nil, nil, err
+		}
+		if n > 0 {
+			known = append(known, sid)
+		}
 	}
+	readers, acked = open, open
 	if len(open) == 0 {
-		return sids[:min(len(sids), 1)], nil
+		acked = sids[:min(len(sids), 1)]
+		if readers = known[:min(len(known), 1)]; len(known) == 0 && name != "" {
+			readers = acked
+		}
 	}
-	return open, nil
+	if len(acked) == len(sids) {
+		acked = []string{""}
+	}
+	return readers, acked, nil
 }
 
-// projectFull reports whether project id has no room for one more unread text.
-func projectFull(tx *sql.Tx, id, text string) (bool, error) {
+// What a full project deletes for a new text of the machine ?2, in this order.
+// First texts whose readers have no row here any more, which nobody can read.
+// Then those of that machine alone whose readers all ended: one of them could be
+// resumed and read it, so no machine can push out what another one sent. A text
+// for a hidden session stays, also once that ended, since the sender could tell
+// from the room it makes. So does one to a name, for a successor, and one with a
+// file that landed, which would be left without its message.
+const makesRoom = `SELECT i.row, octet_length(i.text), EXISTS (SELECT 1 FROM inbox_readers r JOIN project_own_sessions o
+		ON o.project_id = r.project_id AND o.sid = r.sid WHERE r.row = i.row) AS known
+	FROM inbox i
+	WHERE i.project_id = ?1 AND i.project_id != '' AND i.to_name = ''
+		AND (i.project_member = ?2 OR NOT EXISTS (SELECT 1 FROM inbox_readers r JOIN project_own_sessions o
+			ON o.project_id = r.project_id AND o.sid = r.sid WHERE r.row = i.row))
+		AND NOT EXISTS (SELECT 1 FROM inbox_readers r JOIN project_own_sessions o ON o.project_id = r.project_id AND o.sid = r.sid
+			LEFT JOIN sessions s ON s.id = o.session_id
+			WHERE r.row = i.row AND (s.id IS NOT NULL AND s.ended_at IS NULL OR o.status = ''
+				OR EXISTS (SELECT 1 FROM project_hidden h WHERE h.session_id = o.session_id)))
+		AND NOT EXISTS (SELECT 1 FROM inbox_files f WHERE f.row = i.row AND f.state = 'landed')
+	ORDER BY 3, 1`
+
+// makeProjectRoom reports whether project id has room for the unread text of
+// member, and what it deleted for that: anything, and texts to sessions that
+// ended. With no room either way it deletes nothing.
+func makeProjectRoom(tx *sql.Tx, id, member, text string) (room, dropped, ended bool, err error) {
 	var n, size int
 	if err := tx.QueryRow("SELECT count(*), coalesce(sum(octet_length(text)), 0) FROM inbox WHERE "+ofProject, id).Scan(&n, &size); err != nil {
-		return false, fmt.Errorf("store: %w", err)
+		return false, false, false, fmt.Errorf("store: %w", err)
 	}
-	return n >= MaxProjectUnread || size+len(text) > MaxProjectUnreadBytes, nil
+	size += len(text)
+	fits := func() bool { return n < MaxProjectUnread && size <= MaxProjectUnreadBytes }
+	if fits() {
+		return true, false, false, nil
+	}
+	type unread struct {
+		row   int64
+		size  int
+		known bool
+	}
+	spare, err := queryAll(tx, func(rows *sql.Rows) (unread, error) {
+		var u unread
+		if err := rows.Scan(&u.row, &u.size, &u.known); err != nil {
+			return u, fmt.Errorf("store: %w", err)
+		}
+		return u, nil
+	}, makesRoom, id, member)
+	if err != nil {
+		return false, false, false, err
+	}
+	drop := 0
+	for ; drop < len(spare) && !fits(); drop++ {
+		n, size = n-1, size-spare[drop].size
+	}
+	if !fits() {
+		return false, false, false, nil
+	}
+	for _, u := range spare[:drop] {
+		if _, err := tx.Exec("DELETE FROM inbox WHERE row = ?", u.row); err != nil {
+			return false, false, false, fmt.Errorf("store: %w", err)
+		}
+		ended = ended || u.known
+	}
+	return true, true, ended, nil
 }
 
 // dropBlobs has the files refs of a refused message deleted at the relay.
@@ -1167,12 +1238,23 @@ func dropBlobs(tx *sql.Tx, id string, refs []filecrypt.Ref, at time.Time) error 
 	return nil
 }
 
+// queueDelivered acknowledges the text m as delivered to sids.
+func queueDelivered(tx *sql.Tx, m ProjectIncoming, sids []string) error {
+	for _, sid := range sids {
+		if _, err := tx.Exec(`INSERT INTO project_ack_out (project_id, member, id, sid, kind, sent_at, sig_hash, queued_at)
+			VALUES (?, ?, ?, ?, 'delivered', ?, ?, ?) ON CONFLICT DO NOTHING`, m.Project, m.Member.String(), m.ID, sid, unix(m.SentAt), m.SigHash[:], unix(m.ReceivedAt)); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+	}
+	return nil
+}
+
 // AcceptProjectEnvelope is AcceptLinkEnvelope for a project. The text is stored
 // once, for the sessions textReaders names, and acknowledged as delivered, to
 // each of them by itself when it named others too. One the project has no room
 // for (LinkFull) is not, so its sender never sees it delivered.
 func (s *Store) AcceptProjectEnvelope(m ProjectIncoming) (LinkVerdict, uint64, error) {
-	verdict, gap := LinkStored, uint64(0)
+	verdict, gap, dropped := LinkStored, uint64(0), false
 	member := m.Member.String()
 	err := s.tx(func(tx *sql.Tx) error {
 		var h []byte
@@ -1215,17 +1297,25 @@ func (s *Store) AcceptProjectEnvelope(m ProjectIncoming) (LinkVerdict, uint64, e
 		if m.Lane != LaneText {
 			return nil
 		}
-		full, err := projectFull(tx, m.Project, m.Text)
+		sids, acked, err := textReaders(tx, m.Project, m.Name, m.SIDs)
 		if err != nil {
 			return err
 		}
-		if full {
+		if len(sids) == 0 {
+			if err := dropBlobs(tx, m.Project, m.Refs, m.ReceivedAt); err != nil {
+				return err
+			}
+			return queueDelivered(tx, m, acked)
+		}
+		room, some, ended, err := makeProjectRoom(tx, m.Project, member, m.Text)
+		switch dropped = some; {
+		case err != nil:
+			return err
+		case !room:
 			verdict = LinkFull
 			return dropBlobs(tx, m.Project, m.Refs, m.ReceivedAt)
-		}
-		sids, err := textReaders(tx, m.Project, m.SIDs)
-		if err != nil {
-			return err
+		case ended:
+			verdict = LinkMadeRoom
 		}
 		r, err := tx.Exec(`INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, sig_hash,
 				project_id, project_member, to_name, from_name, how, others)
@@ -1251,20 +1341,15 @@ func (s *Store) AcceptProjectEnvelope(m ProjectIncoming) (LinkVerdict, uint64, e
 				return fmt.Errorf("store: %w", err)
 			}
 		}
-		acked := sids
-		if len(sids) == len(m.SIDs) {
-			acked = []string{""}
-		}
-		for _, sid := range acked {
-			if _, err := tx.Exec(`INSERT INTO project_ack_out (project_id, member, id, sid, kind, sent_at, sig_hash, queued_at)
-				VALUES (?, ?, ?, ?, 'delivered', ?, ?, ?) ON CONFLICT DO NOTHING`, m.Project, member, m.ID, sid, unix(m.SentAt), m.SigHash[:], unix(m.ReceivedAt)); err != nil {
-				return fmt.Errorf("store: %w", err)
-			}
-		}
-		return nil
+		return queueDelivered(tx, m, acked)
 	})
 	if err != nil {
 		return 0, 0, err
+	}
+	if dropped {
+		// So the deleted texts leave the WAL too. When it fails the next one does it:
+		// the envelope is taken in, and an error would have it come again.
+		_ = s.checkpoint()
 	}
 	return verdict, gap, nil
 }
