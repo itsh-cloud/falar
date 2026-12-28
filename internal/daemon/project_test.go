@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"crypto/ed25519"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -157,43 +159,53 @@ func (pn *projNet) members(n *node) map[project.MemberID]store.ProjectMember {
 	return rows
 }
 
-// settled waits until every machine in the project knows what the relay has,
-// owes it nothing and can seal to every one of the other side. Two machines of
-// a side that both added a third one know more than that until they are told.
+// settled waits until all machines the project is active on are (settledOf).
 func (pn *projNet) settled() {
 	pn.t.Helper()
-	eventually(pn.t, "the machines to agree", func() bool {
-		var there [2][]project.Record
-		pn.ps.set(func() {
-			for side, recs := range pn.ps.all[pn.id].recs {
-				there[side] = slices.Clone(recs)
-			}
-		})
-		for _, n := range pn.nodes() {
-			p := pn.stored(n)
-			if p.State != store.ProjectActive {
-				continue
-			}
-			st := pn.statements(n)
-			for side, recs := range there {
-				if slices.ContainsFunc(recs, func(r project.Record) bool {
-					return !slices.ContainsFunc(st.recs[side], func(o project.Record) bool { return sameRecord(&o, r) })
-				}) {
-					return false
-				}
-			}
-			if slices.ContainsFunc(st.stored, func(s store.ProjectStatement) bool { return s.Unposted }) || !n.d.knownNow(pn.id) || p.Pending != nil {
+	eventually(pn.t, "the machines to agree", func() bool { return pn.agree(pn.active()) })
+}
+
+// settledOf waits until each of ns knows what the relay has, owes it nothing,
+// counts the same machines in and can seal to every one of the other side. Two
+// machines of a side that both added a third one know more than that until they
+// are told, so their views can differ.
+func (pn *projNet) settledOf(ns ...*node) {
+	pn.t.Helper()
+	eventually(pn.t, "the machines to agree", func() bool { return pn.agree(ns) })
+}
+
+func (pn *projNet) agree(ns []*node) bool {
+	pn.t.Helper()
+	var there [2][]project.Record
+	pn.ps.set(func() {
+		for side, recs := range pn.ps.all[pn.id].recs {
+			there[side] = slices.Clone(recs)
+		}
+	})
+	for _, n := range ns {
+		p, st := pn.stored(n), pn.statements(n)
+		for side, recs := range there {
+			if slices.ContainsFunc(recs, func(r project.Record) bool {
+				return !slices.ContainsFunc(st.recs[side], func(o project.Record) bool { return sameRecord(&o, r) })
+			}) {
 				return false
 			}
-			rows := pn.members(n)
-			for _, id := range st.accepted(p.Side) {
-				if rows[id].Enc == nil {
-					return false
-				}
+			first := pn.statements(ns[0]).sets[side].Live
+			if !maps.EqualFunc(st.sets[side].Live, first, func(a, b ed25519.PublicKey) bool { return a.Equal(b) }) {
+				return false
 			}
 		}
-		return true
-	})
+		if slices.ContainsFunc(st.stored, func(s store.ProjectStatement) bool { return s.Unposted }) || !n.d.knownNow(pn.id) || p.Pending != nil {
+			return false
+		}
+		rows := pn.members(n)
+		for _, id := range st.accepted(p.Side) {
+			if rows[id].Enc == nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (pn *projNet) self(n *node) project.MemberID { return pn.stored(n).Self() }
@@ -550,7 +562,7 @@ func TestTwoMembersSignOneJoin(t *testing.T) {
 		}
 	}
 	pn.talk()
-	pn.settledOf(pn.nodes()...)
+	pn.sameViews(pn.nodes()...)
 	for _, m := range pn.nodes() {
 		if n := len(pn.adds(m, 0, id)); n < 2 {
 			t.Fatalf("%s knows %d adds", m.name, n)

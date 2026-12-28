@@ -431,9 +431,12 @@ func (pn *projNet) stoppedSelf(n *node) project.MemberID {
 	return p.Self()
 }
 
-func (pn *projNet) settledOf(ns ...*node) {
+// sameViews waits until ns know the same statements. Two machines of a side
+// that both added a third one do only once messages went back and forth, so
+// where that can be, settledOf is the one to use.
+func (pn *projNet) sameViews(ns ...*node) {
 	pn.t.Helper()
-	eventually(pn.t, "the machines to agree", func() bool {
+	eventually(pn.t, "the same views", func() bool {
 		for _, n := range ns {
 			if string(pn.statements(n).view) != string(pn.statements(ns[0]).view) {
 				return false
@@ -543,7 +546,7 @@ func TestNoticesApplyBeforeText(t *testing.T) {
 	pn.send(na, from, "to", "thanks")
 	pn.gets(nb, to, "thanks")
 	rows := pn.members(nb)
-	if tell := projectNotices(pn.stored(nb), pn.statements(nb), rows[pn.self(na)], nb.d.now()); len(tell.first) != 0 {
+	if tell := projectNotices(pn.stored(nb), pn.statements(nb), rows[pn.self(na)], nb.d.now(), randomPick); len(tell.first) != 0 {
 		t.Fatalf("still tells %d statements", len(tell.first))
 	}
 }
@@ -680,7 +683,7 @@ func TestNoticePartsProveThemselves(t *testing.T) {
 		st.bodies = append(st.bodies, b)
 	}
 	var have []project.Record
-	tell := projectNotices(p, st, store.ProjectMember{}, now)
+	tell := projectNotices(p, st, store.ProjectMember{}, now, func(int) int { return 0 })
 	parts := append([][]project.Record{tell.first}, tell.rest...)
 	for i, part := range parts {
 		size := 0

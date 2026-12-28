@@ -93,6 +93,40 @@ func (l *Ledger) Valid() []Record {
 // Ever reports whether member was ever one.
 func (l *Ledger) Ever(member MemberID) bool { return l.l.keys[member] != nil }
 
+// Joined returns everyone who was ever a member, breadth first from the root:
+// before each of them comes the signer of an add that leads to it.
+func (l *Ledger) Joined() []MemberID { return slices.Clone(l.l.ever) }
+
+// LiveAdds returns the counting adds that lead from the root to everyone live,
+// one for each machine on the way, and before each the one that leads to its
+// signer. Who holds them and no more removes counts the same machines as live.
+func (l *Ledger) LiveAdds() []StatementID {
+	keeps, _, _ := l.l.removes()
+	via := map[MemberID]*statement{l.l.root: nil}
+	var order []MemberID
+	for queue := []MemberID{l.l.root}; len(queue) > 0; queue = queue[1:] {
+		for _, s := range l.l.by[queue[0]] {
+			if _, ok := via[s.Member]; !ok && l.l.counts(s, keeps) {
+				via[s.Member] = s
+				order, queue = append(order, s.Member), append(queue, s.Member)
+			}
+		}
+	}
+	needed := map[MemberID]bool{}
+	for m := range l.set.Live {
+		for ; !needed[m] && via[m] != nil; m = via[m].By {
+			needed[m] = true
+		}
+	}
+	var out []StatementID
+	for _, m := range order {
+		if needed[m] {
+			out = append(out, via[m].id)
+		}
+	}
+	return out
+}
+
 // Removed reports whether by signed a remove of member.
 func (l *Ledger) Removed(by, member MemberID) bool {
 	return len(l.l.said[by][subject{KindRemove, member}]) > 0

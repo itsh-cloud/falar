@@ -40,6 +40,7 @@ const (
 	endTooMany      = "too_many"
 	endProjectLimit = "project_limit"
 	endNoMachine    = "no_machine"
+	endSharedKey    = "shared_key"
 )
 
 var projectEndTexts = map[string]string{
@@ -64,12 +65,13 @@ var projectEndTexts = map[string]string{
 	endTooMany:          "one of the two accounts added or removed more machines than a project can have",
 	endProjectLimit:     "this account already had as many project links as its plan allows",
 	endNoMachine:        "one of the two people has no machine left in it",
+	endSharedKey:        "a machine of the other person has a key that was also added to your side, so falar cannot tell the sides apart",
 }
 
 // signedProjectEnds is signedEnds for projects.
 var signedProjectEnds = map[string]string{
 	endRevoked: project.ReasonRevoked, endWithdrawn: project.ReasonRevoked, endSecondRedemption: project.ReasonRevoked,
-	endRefused: project.ReasonRevoked, endMisbehaved: project.ReasonMisbehaved, endTooMany: project.ReasonMisbehaved,
+	endRefused: project.ReasonRevoked, endMisbehaved: project.ReasonMisbehaved, endSharedKey: project.ReasonRevoked, endTooMany: project.ReasonMisbehaved,
 	endNotAccepted: project.ReasonNotAccepted, endBadRedemption: project.ReasonNotAccepted, endExpiredHere: project.ReasonRevoked,
 }
 

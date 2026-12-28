@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"time"
 
@@ -299,8 +301,12 @@ func (d *daemon) takeStatements(p store.Project, in [2][]project.Record, served 
 	}
 	if len(st.accepted(p.Side)) == 0 {
 		reason := endNoMachine
-		if len(st.sets[p.Side.Other()].Live) > 0 {
+		for id := range st.sets[p.Side.Other()].Live {
 			reason = endMisbehaved
+			if st.signers[p.Side][id] != nil && !st.sets[p.Side].Blocks[id] {
+				reason = endSharedKey // which side was wrong to add it nobody can tell
+				break
+			}
 		}
 		d.warnProjectEnd(p, warnProjectEnded, reason)
 		d.endProject(p, reason, "no machine of the other side is left")
@@ -964,6 +970,7 @@ func (d *daemon) addMachines(p store.Project, st *projectStatements, joins []api
 	cs := d.chain.State()
 	room := project.MaxMembers - len(st.sets[p.Side].Live)
 	left := project.MaxAdded - (len(st.order[p.Side]) - 1)
+	added := map[project.MemberID]bool{} // the relay can list a join several times
 	for _, j := range joins {
 		if room <= 0 || left <= 0 {
 			return nil
@@ -980,7 +987,7 @@ func (d *daemon) addMachines(p store.Project, st *projectStatements, joins []api
 			continue
 		}
 		id := project.MemberIDOf(join.Sign)
-		if st.signers[p.Side][id] != nil || st.signers[p.Side.Other()][id] != nil {
+		if added[id] || st.signers[p.Side][id] != nil || st.signers[p.Side.Other()][id] != nil {
 			continue // a key joins once
 		}
 		signer, err := d.projectSigner(p.ID)
@@ -997,6 +1004,7 @@ func (d *daemon) addMachines(p store.Project, st *projectStatements, joins []api
 		if err := d.changeStatements(p.ID, p.Side, store.StatementChange{Add: []project.Record{rec}, Unposted: true}); err != nil {
 			return err
 		}
+		added[id] = true
 		d.log.Info("adding a machine to a project", "project", p.ID, "device", j.Device.String())
 		room, left = room-1, left-1
 	}
@@ -1338,60 +1346,180 @@ func (d *daemon) warnNotRemoved(p store.Project, refused []store.ProjectStatemen
 	return nil
 }
 
-// controlLimit bounds what a control envelope says, so that it fits with its
-// header, padding of the encoding included. noticeLimit bounds the notices in
-// one envelope and leaves room for acknowledgements and for the longest text.
 const (
+	// controlLimit bounds what a control envelope says, so that it fits with its
+	// header, padding of the encoding included.
 	controlLimit = 56 << 10
-	noticeLimit  = controlLimit / 2
+	// noticeLimit bounds the notices in one envelope and leaves room for
+	// acknowledgements and for the longest text.
+	noticeLimit = controlLimit / 2
+	// Each group of notices has room for groupNotices statements of
+	// groupNoticeLimit together, which any single one fits, and the own removes
+	// and blocks for ownNotices.
+	groupNotices     = 8
+	groupNoticeLimit = 8 << 10
+	ownNotices       = project.MaxNotices - 2*groupNotices
+	// tellAgain is how long control envelopes that carry nothing but notices
+	// wait before they tell the same again, and maxRest how many there are at a
+	// time.
+	tellAgain = 10 * time.Minute
+	maxRest   = 32
 )
-
-// tellAgain is how long control envelopes that carry nothing but notices wait
-// before they tell the same again.
-const tellAgain = 10 * time.Minute
 
 // notices is what a member has to be told: the statements of both sides that
 // this machine learned since the member last had an equal view. Nothing else
 // ends the telling, since the relay can take an envelope and drop it.
 type notices struct {
-	// first goes with every text and every acknowledgement: this machine's own
-	// removes and blocks before those of others, and adds last, so that no
-	// number of statements others sign keeps the own ones out.
+	// first goes with the text or the acknowledgement (textNotices).
 	first []project.Record
-	// rest goes in control envelopes of its own. all says that it is
-	// everything first left out, not only what no such envelope told yet.
+	// rest goes in control envelopes of its own, which tell up to the statement
+	// told. all says that they begin to tell everything again.
 	rest [][]project.Record
+	told int64
 	all  bool
 }
 
-// projectNotices returns what the member with row has to be told at now. A
-// receiver keeps only what it can prove, so each part has the adds that lead
-// to its signers. Only a path too long for one part starts in the parts before.
-func projectNotices(p store.Project, st *projectStatements, row store.ProjectMember, now time.Time) notices {
-	var ranks [3][]int // by index in st.stored
+// randomPick returns a random number below n that no one can foresee.
+func randomPick(n int) int {
+	i, _ := rand.Int(rand.Reader, big.NewInt(int64(n))) // crypto/rand never fails
+	return int(i.Int64())
+}
+
+// projectNotices returns what the member with row has to be told at now. pick
+// returns a number below n.
+func projectNotices(p store.Project, st *projectStatements, row store.ProjectMember, now time.Time, pick func(n int) int) notices {
+	var out notices
+	in := map[int]bool{}
+	out.first = textNotices(p, st, row, in, pick)
+	since := now.Sub(row.ToldAt)
+	out.all = row.ToldAt.IsZero() || since < 0 || since >= tellAgain
+	var left, again []int // by index in st.stored
 	for i, s := range st.stored {
-		if s.Seq <= row.EqualSeq {
-			continue
+		switch {
+		case s.Seq <= row.EqualSeq || in[i]:
+		case s.Seq > row.ToldSeq:
+			left = append(left, i)
+		case out.all:
+			again = append(again, i)
 		}
-		rank := 1
+	}
+	out.rest, out.told = noticeParts(st, append(left, again...), out.first)
+	if out.told == 0 {
+		out.told = st.top
+	}
+	return out
+}
+
+// textNotices returns what a text or an acknowledgement tells the member with
+// row, and notes it in in by index. There is no fixed or stored order that
+// whoever signs many statements, or the relay that delays them, could use to
+// keep one of them out. There are three groups, each with room of its own, and
+// what one leaves goes to the others:
+//
+//   - the removes and blocks of this machine, those no text told yet first, then
+//     from a random start. They need no proof: who takes the envelope knows the
+//     key;
+//   - the adds that lead to the machines of the receiver's side that count as
+//     live here. They decide whom that side still has to remove, and there are
+//     64 at most, whatever anybody signs;
+//   - all others from a random start, those that prove others before them, since
+//     the receiver keeps what it proved.
+func textNotices(p store.Project, st *projectStatements, row store.ProjectMember, in map[int]bool, pick func(n int) int) (first []project.Record) {
+	var fresh, own, live, adds, others []int
+	place := map[project.StatementID]int{}
+	theirs := p.Side.Other()
+	if l := st.ledgers[theirs]; l != nil {
+		for n, id := range l.LiveAdds() {
+			place[id] = n
+		}
+	}
+	for i, s := range st.stored {
+		_, leads := place[s.ID]
 		switch b := st.bodies[i]; {
+		case s.Seq <= row.EqualSeq:
+		case leads && s.Side == theirs:
+			live = append(live, i)
 		case b.Kind == project.KindAdd:
-			rank = 2
-		case b.By == p.Self():
-			rank = 0
+			adds = append(adds, i)
+		case b.By != p.Self():
+			others = append(others, i)
+		case s.Seq > row.OwnTold:
+			fresh = append(fresh, i)
+		default:
+			own = append(own, i)
 		}
-		ranks[rank] = append(ranks[rank], i)
 	}
-	left := slices.Concat(ranks[0], ranks[1], ranks[2])
-	if len(left) == 0 {
-		return notices{}
+	if len(live)+len(fresh)+len(own)+len(adds)+len(others) == 0 {
+		return nil
 	}
+	slices.Reverse(fresh)
+	slices.SortFunc(live, func(a, b int) int { return place[st.stored[a].ID] - place[st.stored[b].ID] })
+	var depth [2]map[project.MemberID]int
+	for side, l := range st.ledgers {
+		depth[side] = map[project.MemberID]int{}
+		if l != nil {
+			for n, id := range l.Joined() {
+				depth[side][id] = n
+			}
+		}
+	}
+	rank := func(i int) int { return depth[st.stored[i].Side][st.bodies[i].By] }
+	slices.SortStableFunc(adds, func(a, b int) int { return rank(a) - rank(b) })
+
+	// from turns order so that it begins at start.
+	from := func(order []int, start int) []int { return slices.Concat(order[start:], order[:start]) }
+	random := func(order []int) []int {
+		if len(order) == 0 {
+			return nil
+		}
+		return from(order, pick(len(order)))
+	}
+	own = append(fresh, random(own)...)
+	others = random(append(adds, others...))
+	if len(live) > 0 {
+		// More than a side has at a time are made-up keys. They can form a chain,
+		// of which a receiver keeps only what follows on what it has. Fixed
+		// pieces, each of which always has room, take fewer texts for that than
+		// any start.
+		if pieces := (len(live) + groupNotices - 1) / groupNotices; len(live) > project.MaxMembers {
+			live = from(live, pick(pieces)*groupNotices)
+		} else {
+			live = random(live)
+		}
+	}
+
+	size := 0
+	take := func(order []int, records, limit int) {
+		for _, i := range order {
+			r := st.stored[i].Record
+			if !in[i] && len(first) < records && size+recordSize(r) <= limit {
+				first, size, in[i] = append(first, r), size+recordSize(r), true
+			}
+		}
+	}
+	take(own, ownNotices, noticeLimit-2*groupNoticeLimit)
+	take(live, project.MaxNotices-groupNotices, noticeLimit-groupNoticeLimit)
+	for _, order := range [][]int{others, live, own} {
+		take(order, project.MaxNotices, noticeLimit)
+	}
+	return first
+}
+
+// noticeParts puts the statements left, by index in st.stored, into as many
+// control envelopes as may go at a time, and returns the Seq of the last one it
+// told if there are more. A receiver keeps only what it can prove, so each part
+// has the adds that lead to its signers. Only a path too long for one part
+// starts in those before, of which first is one.
+func noticeParts(st *projectStatements, left []int, first []project.Record) (parts [][]project.Record, last int64) {
 	type signer struct {
 		side project.Side
 		id   project.MemberID
 	}
 	paths := map[signer][]project.Record{}
 	told := map[string]bool{}
+	for _, r := range first {
+		told[string(r.Sig)] = true
+	}
 	// next takes the next part off left.
 	next := func() (part []project.Record) {
 		in, size := map[string]bool{}, 0
@@ -1411,6 +1539,7 @@ func projectNotices(p store.Project, st *projectStatements, row store.ProjectMem
 		for ; len(left) > 0; left = left[1:] {
 			s, by := st.stored[left[0]], st.bodies[left[0]].By
 			if in[string(s.Record.Sig)] || st.bodies[left[0]].Kind == project.KindAdd && told[string(s.Record.Sig)] {
+				last = s.Seq
 				continue
 			}
 			path, ok := paths[signer{s.Side, by}]
@@ -1437,20 +1566,19 @@ func projectNotices(p store.Project, st *projectStatements, row store.ProjectMem
 				}
 			}
 			add(rs)
+			last = s.Seq
 		}
 		return part
 	}
-	out := notices{first: next()}
-	since := now.Sub(row.ToldAt)
-	if out.all = row.ToldAt.IsZero() || since < 0 || since >= tellAgain; !out.all {
-		left = slices.DeleteFunc(left, func(i int) bool { return st.stored[i].Seq <= row.ToldSeq })
-	}
-	for len(left) > 0 {
+	for len(left) > 0 && len(parts) < maxRest {
 		if part := next(); len(part) > 0 {
-			out.rest = append(out.rest, part)
+			parts = append(parts, part)
 		}
 	}
-	return out
+	if len(left) == 0 {
+		last = 0
+	}
+	return parts, last
 }
 
 func recordSize(r project.Record) int { return (len(r.Body)+len(r.Sig))*4/3 + 64 }

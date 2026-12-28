@@ -93,6 +93,10 @@ type config struct {
 	projectTick    time.Duration
 	listReadGap    time.Duration
 
+	// noticePick returns a number below n, where a text begins with what it
+	// tells; nil: a random one.
+	noticePick func(n int) int
+
 	// releaseSpread bounds the random delay from a reconnect to the release
 	// of what waits out its own backoff.
 	releaseSpread time.Duration
@@ -311,6 +315,9 @@ func newDaemon(cfg config) (*daemon, error) {
 	}
 	if cfg.watchNet == nil {
 		cfg.watchNet = watchNetwork
+	}
+	if cfg.noticePick == nil {
+		cfg.noticePick = randomPick
 	}
 	if cfg.projectSyncGap == 0 {
 		cfg.projectSyncGap = projectSyncGap
