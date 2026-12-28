@@ -516,32 +516,26 @@ func (d *daemon) sealCopy(id string, m store.ProjectSent, c store.ProjectCopy, n
 		return false, nil
 	}
 	msg := copyMessage(m, c)
-	parts := projectNotices(p, st, row)
-	seal := func(inText bool) error {
-		return d.store.Update(func(tx *store.Tx) error {
-			msg.Notices = nil
-			if inText && len(parts) == 1 {
-				msg.Notices = parts[0]
-			} else if err := d.queueNotices(tx, p, st, row, parts, now); err != nil {
-				return err
-			}
-			e, n, err := d.sealProject(tx, p, st, row, project.KindText, c.ID, now, msg)
-			if err != nil {
-				return err
-			}
-			if err := tx.QueueProjectOut(store.ProjectOutgoing{ID: c.ID, Project: id, Member: c.Member, Lane: store.LaneText, Counter: n,
-				Envelope: e, CreatedAt: now, NextTry: next}); err != nil {
-				return err
-			}
-			return tx.CopySealed(c.ID, project.SigHashOf(e), now)
-		})
-	}
-	err = seal(true)
-	if errors.Is(err, project.ErrTooLarge) && len(parts) == 1 {
-		err = seal(false)
-	}
+	tell := projectNotices(p, st, row, now)
+	msg.Notices = tell.first
+	err = d.store.Update(func(tx *store.Tx) error {
+		e, n, err := d.sealProject(tx, p, st, row, project.KindText, c.ID, now, msg)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueueProjectOut(store.ProjectOutgoing{ID: c.ID, Project: id, Member: c.Member, Lane: store.LaneText, Counter: n,
+			Envelope: e, CreatedAt: now, NextTry: next}); err != nil {
+			return err
+		}
+		// After the text, which does not wait for these then: how many there are
+		// is up to whoever signs statements.
+		if err := d.queueRest(tx, p, st, row, tell, now); err != nil {
+			return err
+		}
+		return tx.CopySealed(c.ID, project.SigHashOf(e), now)
+	})
 	if errors.Is(err, project.ErrTooLarge) {
-		return true, d.endCopy(m, c.ID, store.SignedFailed, "the message is too long to be sent with what it has to carry; shorten it")
+		return true, d.endCopy(m, c.ID, store.SignedFailed, "the message is too long to be sent; shorten it")
 	}
 	if err != nil {
 		return false, err
@@ -596,18 +590,22 @@ func (d *daemon) sealProject(tx *store.Tx, p store.Project, st *projectStatement
 	return e, n, err
 }
 
-// queueNotices queues a control envelope for each of parts, which text to
-// the member waits for.
-func (d *daemon) queueNotices(tx *store.Tx, p store.Project, st *projectStatements, row store.ProjectMember, parts [][]project.Record, now time.Time) error {
-	for _, part := range parts {
+// queueRest queues the control envelopes for what tell could not put into the
+// envelope with a text or an acknowledgement.
+func (d *daemon) queueRest(tx *store.Tx, p store.Project, st *projectStatements, row store.ProjectMember, tell notices, now time.Time) error {
+	if len(tell.rest) == 0 {
+		return nil
+	}
+	for _, part := range tell.rest {
 		if err := d.queueControl(tx, p, st, row, project.Message{Notices: part}, now); err != nil {
 			return err
 		}
 	}
-	if len(parts) == 0 {
-		return nil
+	var at time.Time
+	if tell.all {
+		at = now
 	}
-	return tx.ToldProjectMember(p.ID, row.Member, st.top)
+	return tx.ToldProjectMember(p.ID, row.Member, st.top, at)
 }
 
 func (d *daemon) queueControl(tx *store.Tx, p store.Project, st *projectStatements, row store.ProjectMember, msg project.Message, now time.Time) error {
@@ -822,20 +820,11 @@ func (d *daemon) sealProjectAcks(t store.ProjectAckTarget) error {
 	if err != nil || !ok || p.Paused != "" {
 		return err
 	}
+	now := d.nowSecond()
+	tell := projectNotices(p, st, row, now)
 	return d.store.Update(func(tx *store.Tx) error {
-		now := d.nowSecond()
-		parts := projectNotices(p, st, row)
-		var msg project.Message
-		if len(parts) > 0 {
-			msg.Notices = parts[len(parts)-1]
-			if err := d.queueNotices(tx, p, st, row, parts[:len(parts)-1], now); err != nil {
-				return err
-			}
-			if err := tx.ToldProjectMember(p.ID, row.Member, st.top); err != nil {
-				return err
-			}
-		}
-		size := noticeLimit
+		msg := project.Message{Notices: tell.first}
+		size := controlLimit
 		for _, r := range msg.Notices {
 			size -= recordSize(r)
 		}
@@ -844,7 +833,10 @@ func (d *daemon) sealProjectAcks(t store.ProjectAckTarget) error {
 			return err
 		}
 		msg.Acks = acks
-		return d.queueControl(tx, p, st, row, msg, now)
+		if err := d.queueControl(tx, p, st, row, msg, now); err != nil {
+			return err
+		}
+		return d.queueRest(tx, p, st, row, tell, now)
 	})
 }
 

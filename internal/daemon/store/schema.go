@@ -473,6 +473,7 @@ CREATE TABLE project_members (
 	seq              INTEGER NOT NULL DEFAULT 0,
 	equal_seq        INTEGER NOT NULL DEFAULT 0,
 	told_seq         INTEGER NOT NULL DEFAULT 0,
+	told_at          INTEGER,
 	sessions         BLOB,
 	sessions_counter INTEGER NOT NULL DEFAULT 0,
 	sessions_hash    BLOB,

@@ -1369,13 +1369,15 @@ func (d *daemon) removeFromProject(ctx context.Context, ref string, r ProjectRem
 	// signs on that answer.
 	var ue *userError
 	signed := false
+	var target project.MemberID
 	for range 3 {
-		_, err = d.readProject(ctx, p.ID, func(p store.Project) error {
+		_, err = d.readProject(ctx, p.ID, func(p store.Project) (err error) {
 			if p.State != store.ProjectActive {
 				return notActive
 			}
 			signed = true
-			return d.signRemove(p, r)
+			target, err = d.signRemove(p, r)
+			return err
 		})
 		if !errors.Is(err, errProjectMoved) {
 			break
@@ -1394,37 +1396,61 @@ func (d *daemon) removeFromProject(ctx context.Context, ref string, r ProjectRem
 	if perr != nil {
 		d.log.Warn("a remove waits for the relay", "project", p.ID, "err", cutForLog(perr.Error()))
 	}
-	return d.projectInfoByID(p.ID)
+	info, err := d.projectInfoByID(p.ID)
+	info.RemovePending = err == nil && !r.Ends && (perr != nil || d.countedThere(ctx, p, target))
+	return info, err
+}
+
+// countedThere reports whether the relay may still count the own member id in.
+// It asks, since a statement can be settled here without the relay taking it.
+func (d *daemon) countedThere(ctx context.Context, p store.Project, id project.MemberID) bool {
+	ps, err := d.stateForStep(ctx, p.ID)
+	switch {
+	case relay.ErrorCode(err) == api.CodeNotFound:
+		return id != p.Self()
+	case err != nil:
+		return true
+	case ps.State == api.ProjectEnded || ps.End != nil:
+		return false
+	case ps.Offer == nil: // this machine is out and is shown no statements
+		return id != p.Self()
+	}
+	var recs []project.Record
+	for _, s := range ps.Sides {
+		if s.Side == p.Side {
+			recs = append(recs, s.Statements...)
+		}
+	}
+	return project.Members(p.Roots[p.Side], p.PID(), p.Side, recs).Live[id] != nil
 }
 
 // signRemove signs and stores what removes the machine r names from p. It ends
 // p for both sides when that is the side's only machine, which the person has
 // confirmed, and here alone when it is this one. The caller holds projMu and
 // has just taken in the relay's state of p.
-func (d *daemon) signRemove(p store.Project, r ProjectRemoveReq) error {
+func (d *daemon) signRemove(p store.Project, r ProjectRemoveReq) (target project.MemberID, err error) {
 	st, err := d.projectState(p)
 	if err != nil {
-		return err
+		return target, err
 	}
-	target, err := d.projectMachine(p, st, r.Machine)
-	if err != nil {
-		return err
+	if target, err = d.projectMachine(p, st, r.Machine); err != nil {
+		return target, err
 	}
 	last := len(st.sets[p.Side].Live) == 1
 	if last != r.Ends {
-		return userErr(http.StatusConflict, "%s", TextProjectRemoveChanged)
+		return target, userErr(http.StatusConflict, "%s", TextProjectRemoveChanged)
 	}
 	if last {
 		d.endProject(p, endRevoked, "the user removed the only machine")
-		return nil
+		return target, nil
 	}
 	if err := d.signRemovals(p, target); err != nil {
-		return err
+		return target, err
 	}
 	if target == p.Self() {
 		d.endProject(p, endLeft, "the user removed this machine")
 	}
-	return nil
+	return target, nil
 }
 
 // projectMachine finds the live own member ref names by member ID, device ID

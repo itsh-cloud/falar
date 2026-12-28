@@ -543,8 +543,8 @@ func TestNoticesApplyBeforeText(t *testing.T) {
 	pn.send(na, from, "to", "thanks")
 	pn.gets(nb, to, "thanks")
 	rows := pn.members(nb)
-	if parts := projectNotices(pn.stored(nb), pn.statements(nb), rows[pn.self(na)]); len(parts) != 0 {
-		t.Fatalf("still tells %d parts", len(parts))
+	if tell := projectNotices(pn.stored(nb), pn.statements(nb), rows[pn.self(na)], nb.d.now()); len(tell.first) != 0 {
+		t.Fatalf("still tells %d statements", len(tell.first))
 	}
 }
 
@@ -670,11 +670,18 @@ func TestNoticePartsProveThemselves(t *testing.T) {
 	}
 	p := store.Project{ID: id.String(), Roots: [2]ed25519.PublicKey{other.PublicKey(), root.PublicKey()}}
 	st := &projectStatements{recs: [2][]project.Record{nil, recs}}
+	st.ledgers[1] = project.NewLedger(root.PublicKey(), id, 1, recs, nil)
 	for i, r := range recs {
 		st.stored = append(st.stored, store.ProjectStatement{Seq: int64(i + 1), ID: project.StatementIDOf(r), Side: 1, Record: r})
+		b, err := project.PeekStatement(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.bodies = append(st.bodies, b)
 	}
 	var have []project.Record
-	parts := projectNotices(p, st, store.ProjectMember{})
+	tell := projectNotices(p, st, store.ProjectMember{}, now)
+	parts := append([][]project.Record{tell.first}, tell.rest...)
 	for i, part := range parts {
 		size := 0
 		for _, r := range part {
@@ -683,10 +690,12 @@ func TestNoticePartsProveThemselves(t *testing.T) {
 		if len(part) > project.MaxNotices || size > noticeLimit {
 			t.Fatalf("part %d has %d records, %d bytes", i, len(part), size)
 		}
-		before := len(have)
+		// Each part proves itself, or starts a path the ones before began.
 		have = project.Valid(root.PublicKey(), id, 1, append(slices.Clone(have), part...))
-		if len(have) != before+len(part) {
-			t.Fatalf("part %d of %d: %d of %d records count", i, len(parts), len(have)-before, len(part))
+		for _, r := range part {
+			if !slices.ContainsFunc(have, func(h project.Record) bool { return sameRecord(&h, r) }) {
+				t.Fatalf("part %d of %d holds a statement nobody can check", i, len(parts))
+			}
 		}
 	}
 	if len(parts) < 2 || len(have) != len(recs) {

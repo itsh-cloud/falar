@@ -380,24 +380,36 @@ func (s *Store) ProjectStatements(id string) ([]ProjectStatement, error) {
 	}, "SELECT seq, id, side, record, unposted FROM project_statements WHERE project_id = ? ORDER BY seq", id)
 }
 
-// ChangeProjectStatements adds the statements of side in add, marked as not
-// yet taken by the relay when unposted is set, and drops those in drop, all in
-// one transaction.
-func (s *Store) ChangeProjectStatements(id string, side project.Side, add []project.Record, unposted bool, drop []project.StatementID) error {
+// StatementChange is a change of one side's stored statements.
+type StatementChange struct {
+	Add      []project.Record
+	Unposted bool // the relay does not have those in Add yet
+	Posted   []project.StatementID
+	Drop     []project.StatementID
+}
+
+// ChangeProjectStatements makes the change c to the statements of side in one
+// transaction.
+func (s *Store) ChangeProjectStatements(id string, side project.Side, c StatementChange) error {
 	return s.tx(func(tx *sql.Tx) error {
-		for _, d := range drop {
+		for _, d := range c.Drop {
 			if _, err := tx.Exec("DELETE FROM project_statements WHERE project_id = ? AND id = ?", id, d[:]); err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
 		}
-		for _, r := range add {
+		for _, p := range c.Posted {
+			if _, err := tx.Exec("UPDATE project_statements SET unposted = 0 WHERE project_id = ? AND id = ?", id, p[:]); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+		for _, r := range c.Add {
 			sid := project.StatementIDOf(r)
 			rec, err := json.Marshal(r)
 			if err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
 			if _, err := tx.Exec("INSERT INTO project_statements (project_id, id, side, record, unposted) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-				id, sid[:], int(side), rec, unposted); err != nil {
+				id, sid[:], int(side), rec, c.Unposted); err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
 		}
@@ -409,6 +421,12 @@ func (s *Store) ChangeProjectStatements(id string, side project.Side, add []proj
 // id no more.
 func (s *Store) StatementPosted(id string, sid project.StatementID) error {
 	return s.exec("UPDATE project_statements SET unposted = 0 WHERE project_id = ? AND id = ?", id, sid[:])
+}
+
+// StatementOwed records that the relay needs the statement sid of project id
+// after all.
+func (s *Store) StatementOwed(id string, sid project.StatementID) error {
+	return s.exec("UPDATE project_statements SET unposted = 1 WHERE project_id = ? AND id = ?", id, sid[:])
 }
 
 // ProjectMember is what this machine keeps of a member beside the
@@ -425,8 +443,9 @@ type ProjectMember struct {
 	KeySince        time.Time
 	Files           bool
 	Seq             uint64
-	EqualSeq        int64 // the newest statement both knew when their views were last equal
-	ToldSeq         int64 // the newest one that control envelopes told it of
+	EqualSeq        int64     // the newest statement both knew when their views were last equal
+	ToldSeq         int64     // the newest one that control envelopes told it of
+	ToldAt          time.Time // when they last told it of all it may lack
 	Sessions        []project.SessionInfo
 	SessionsCounter uint64
 	SessionsHash    []byte
@@ -438,9 +457,9 @@ func (s *Store) ProjectMembers(id string) (map[project.MemberID]ProjectMember, e
 	ms, err := queryAll(s.db, func(rows *sql.Rows) (ProjectMember, error) {
 		var m ProjectMember
 		var member, device string
-		var live, since, at sql.NullInt64
+		var live, since, told, at sql.NullInt64
 		var sessions []byte
-		if err := rows.Scan(&member, &m.Side, &device, &m.Proven, &live, &m.Online, (*[]byte)(&m.Enc), &since, &m.Files, &m.Seq, &m.EqualSeq, &m.ToldSeq,
+		if err := rows.Scan(&member, &m.Side, &device, &m.Proven, &live, &m.Online, (*[]byte)(&m.Enc), &since, &m.Files, &m.Seq, &m.EqualSeq, &m.ToldSeq, &told,
 			&sessions, &m.SessionsCounter, &m.SessionsHash, &at); err != nil {
 			return ProjectMember{}, fmt.Errorf("store: %w", err)
 		}
@@ -454,9 +473,9 @@ func (s *Store) ProjectMembers(id string) (map[project.MemberID]ProjectMember, e
 		if err != nil {
 			return ProjectMember{}, fmt.Errorf("store: stored member: %w", err)
 		}
-		m.LiveSince, m.KeySince, m.SessionsAt = fromNullUnix(live), fromNullUnix(since), fromNullUnix(at)
+		m.LiveSince, m.KeySince, m.ToldAt, m.SessionsAt = fromNullUnix(live), fromNullUnix(since), fromNullUnix(told), fromNullUnix(at)
 		return m, nil
-	}, `SELECT member, side, device, proven, live_since, online, enc, key_since, files, seq, equal_seq, told_seq, sessions, sessions_counter, sessions_hash, sessions_at
+	}, `SELECT member, side, device, proven, live_since, online, enc, key_since, files, seq, equal_seq, told_seq, told_at, sessions, sessions_counter, sessions_hash, sessions_at
 		FROM project_members WHERE project_id = ?`, id)
 	if err != nil {
 		return nil, err
@@ -482,13 +501,13 @@ func (s *Store) PutProjectMember(id string, m ProjectMember) error {
 			return fmt.Errorf("store: %w", err)
 		}
 	}
-	return s.exec(`INSERT INTO project_members (project_id, member, side, device, proven, live_since, online, enc, key_since, files, seq, equal_seq, told_seq,
-			sessions, sessions_counter, sessions_hash, sessions_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return s.exec(`INSERT INTO project_members (project_id, member, side, device, proven, live_since, online, enc, key_since, files, seq, equal_seq, told_seq, told_at,
+			sessions, sessions_counter, sessions_hash, sessions_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (project_id, member) DO UPDATE SET side = excluded.side, device = excluded.device, proven = excluded.proven, live_since = excluded.live_since, online = excluded.online, enc = excluded.enc,
-			key_since = excluded.key_since, files = excluded.files, seq = excluded.seq, equal_seq = excluded.equal_seq, told_seq = excluded.told_seq,
+			key_since = excluded.key_since, files = excluded.files, seq = excluded.seq, equal_seq = excluded.equal_seq, told_seq = excluded.told_seq, told_at = excluded.told_at,
 			sessions = excluded.sessions, sessions_counter = excluded.sessions_counter, sessions_hash = excluded.sessions_hash,
 			sessions_at = excluded.sessions_at`,
-		id, m.Member.String(), int(m.Side), device, m.Proven, nullTime(m.LiveSince), m.Online, nullBytes(m.Enc), nullTime(m.KeySince), m.Files, m.Seq, m.EqualSeq, m.ToldSeq,
+		id, m.Member.String(), int(m.Side), device, m.Proven, nullTime(m.LiveSince), m.Online, nullBytes(m.Enc), nullTime(m.KeySince), m.Files, m.Seq, m.EqualSeq, m.ToldSeq, nullTime(m.ToldAt),
 		nullBytes(sessions), m.SessionsCounter, nullBytes(m.SessionsHash), nullTime(m.SessionsAt))
 }
 
@@ -704,10 +723,12 @@ func (t *Tx) QueueProjectOut(o ProjectOutgoing) error {
 	return nil
 }
 
-// ToldProjectMember records that queued control envelopes tell member of
-// every statement up to seq.
-func (t *Tx) ToldProjectMember(id string, member project.MemberID, seq int64) error {
-	if _, err := t.tx.Exec("UPDATE project_members SET told_seq = max(told_seq, ?) WHERE project_id = ? AND member = ?", seq, id, member.String()); err != nil {
+// ToldProjectMember records that queued control envelopes tell member of the
+// statements up to seq, and with a time in at that they told it at that time of
+// all it may lack.
+func (t *Tx) ToldProjectMember(id string, member project.MemberID, seq int64, at time.Time) error {
+	if _, err := t.tx.Exec("UPDATE project_members SET told_seq = max(told_seq, ?), told_at = coalesce(?, told_at) WHERE project_id = ? AND member = ?",
+		seq, nullTime(at), id, member.String()); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 	return nil

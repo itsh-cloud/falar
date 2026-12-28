@@ -68,6 +68,8 @@ type fakeProjects struct {
 	tweak func(dev devicekey.ID, st *api.ProjectState)
 	// quiet drops the project events, as a relay that withholds them.
 	quiet bool
+	// drop has the relay take an envelope and lose it.
+	drop  func(h project.Header) bool
 	posts map[string]int
 	sent  []project.Header // of the envelopes taken, in order
 	ids   map[string]bool
@@ -478,7 +480,7 @@ func (f *fakeRelay) projectPost(ps *fakeProjects, w http.ResponseWriter, r *http
 		if !ps.ids[p.id+h.ID] {
 			ps.ids[p.id+h.ID] = true
 			ps.sent = append(ps.sent, h)
-			if h.Kind != project.KindControl || !ps.forged[h.To] {
+			if (h.Kind != project.KindControl || !ps.forged[h.To]) && (ps.drop == nil || !ps.drop(h)) {
 				to.relay.projectQueue(to.dev, p.id, in.Envelope)
 			}
 		}
