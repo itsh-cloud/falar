@@ -2034,6 +2034,8 @@ The relay checks steps 1 to 4 and 6, and that `from` is the caller's member ID.
 
 **Notices.** A message carries every remove and block the sender learned since the receiver last sent an equal view, each with the adds that lead from the root to its signer, removes first. When they are more than fit, control envelopes with the rest go out before the text. In a control envelope notices go in first, and acknowledgements fill what is left. A receiver takes the notices of a message in before it acts on the message.
 
+**When a machine sends.** A machine seals and posts nothing for a project, session lists included, before it has read the project's whole state on its present connection and under the newest link of its account's chain, and has signed the removes that follow. A read during which it learned a statement from a message does not count. The end of a project, a leave and statements it owes the relay wait for no read.
+
 ### 17.6 Joining
 
 A further machine of an account joins without the other side:

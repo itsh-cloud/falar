@@ -91,14 +91,23 @@ func (d *daemon) syncProjectsOnConn(ready bool) {
 	}
 }
 
-// knownNow reports whether the statements of project id were read on the
-// connection that is up.
+// projectKnown is what a complete read of a project's statements holds for: the
+// connection, since events may have been missed before it, and the head of the
+// account's chain, since a revocation takes machines out of the projects.
+type projectKnown struct {
+	conn relayConn
+	head chain.Hash
+}
+
+// knownNow reports whether every statement of project id was read on the
+// connection that is up and under the newest chain.
 func (d *daemon) knownNow(id string) bool {
 	conn, up := d.projectConn()
+	head := d.chain.Head()
 	d.projStateMu.Lock()
 	at, ok := d.projRead[id]
 	d.projStateMu.Unlock()
-	return up && ok && at == conn
+	return up && ok && at == projectKnown{conn, head}
 }
 
 // askKnown asks for a sync of project id, whose statements a loop or a send
@@ -568,7 +577,7 @@ func (d *daemon) syncProjectHeld(ctx context.Context, id string) error {
 // projectRead is one read of a project's state from the relay.
 type projectRead struct {
 	n     uint64 // reads are numbered as they begin
-	conn  relayConn
+	known projectKnown
 	state api.ProjectState
 	posts bool // this machine is a member and may owe the relay something
 }
@@ -587,7 +596,8 @@ func (d *daemon) readProject(ctx context.Context, id string, then func(p store.P
 		return projectRead{}, err
 	}
 	var read projectRead
-	read.conn, _ = d.projectConn()
+	read.known.conn, _ = d.projectConn()
+	read.known.head = d.chain.Head()
 	d.projStateMu.Lock()
 	d.projReads++
 	read.n = d.projReads
@@ -1133,7 +1143,7 @@ func (d *daemon) applyProjectState(p store.Project, read projectRead, complete b
 	if p.State != store.ProjectActive && p.State != store.ProjectJoining || ps.State != api.ProjectActive {
 		return false, nil
 	}
-	return d.takeProjectMembers(p, ps, read.conn, complete)
+	return d.takeProjectMembers(p, read, complete)
 }
 
 // checkProjectRedemption is checkRedemption for a project.
