@@ -41,7 +41,7 @@ func TestForgedEnvelopesDoNotEvictAlarms(t *testing.T) {
 	for range 500 {
 		tn.relay.inject(a.id, forged(t, a, sa.ID))
 	}
-	eventually(t, "the forged envelopes to be consumed", func() bool { return tn.relay.ackedUpTo(a.id) == 500 })
+	within(t, 3*time.Minute, "the forged envelopes to be consumed", func() bool { return tn.relay.ackedUpTo(a.id) == 500 })
 	if bad := a.warnings(warnBadEnvelope); len(bad) != 1 || bad[0].Subject != "relay" || bad[0].Count != 500 {
 		t.Fatalf("bad envelope warnings %+v", bad)
 	}

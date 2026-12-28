@@ -600,12 +600,15 @@ func TestHookRoute(t *testing.T) {
 }
 
 func TestHookDroppedAnswer(t *testing.T) {
-	tn, rig := wakeNet(t, false, func(c *config) { c.hookBudget = 100 * time.Millisecond }, "alpha", "beta")
+	tn, rig := wakeNet(t, false, nil, "alpha", "beta")
 	a, b := tn.nodes[0], tn.nodes[1]
 	x := newCodex(a, thread1)
 	x.send(HookUserPromptSubmit)
 	a.deliverIn(x.falar, "s-b", b.id, "one")
+	// Only the late answers run out of time, also on a slow machine.
 	late := func(event string) HookAnswer {
+		defer func(was time.Duration) { a.d.cfg.hookBudget = was }(a.d.cfg.hookBudget)
+		a.d.cfg.hookBudget = 100 * time.Millisecond
 		a.d.turnMu.Lock()
 		ch := make(chan HookAnswer, 1)
 		go func() {
