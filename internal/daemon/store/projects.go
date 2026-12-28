@@ -1113,30 +1113,31 @@ type ProjectIncoming struct {
 	RefuseFiles bool
 }
 
+// takingPart selects from the own sessions o that are open and in their project.
+// One that is hidden or left counts like one that ended: what the other side is
+// told must not show whether it still runs. The next list writes its status, so
+// the mark of a hidden one counts by itself.
+const takingPart = `FROM project_own_sessions o JOIN sessions s ON s.id = o.session_id WHERE s.ended_at IS NULL AND o.status != ''
+	AND NOT EXISTS (SELECT 1 FROM project_hidden h WHERE h.session_id = o.session_id)`
+
 // textReaders returns the sessions of sids a text in project id is stored for:
-// those of this machine that are open. With none open it is one, a session here
-// that ended or else the first of sids, for a successor with its name.
+// those takingPart. With none it is the first of sids, whatever that is, for a
+// successor with its name.
 func textReaders(tx *sql.Tx, id string, sids []string) ([]string, error) {
-	var open, ended []string
+	var open []string
 	for _, sid := range sids {
-		var live bool
-		err := tx.QueryRow(`SELECT s.id IS NOT NULL AND s.ended_at IS NULL FROM project_own_sessions o LEFT JOIN sessions s ON s.id = o.session_id
-			WHERE o.project_id = ? AND o.sid = ?`, id, sid).Scan(&live)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return nil, fmt.Errorf("store: %w", err)
-		case !live:
-			ended = append(ended, sid)
-		case !slices.Contains(open, sid):
+		n, err := countRows(tx, "SELECT count(*) "+takingPart+" AND o.project_id = ? AND o.sid = ?", id, sid)
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 && !slices.Contains(open, sid) {
 			open = append(open, sid)
 		}
 	}
-	if len(open) > 0 {
-		return open, nil
+	if len(open) == 0 {
+		return sids[:min(len(sids), 1)], nil
 	}
-	rest := append(ended, sids...)
-	return rest[:min(len(rest), 1)], nil
+	return open, nil
 }
 
 // projectFull reports whether project id has no room for one more unread text.
