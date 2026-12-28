@@ -508,3 +508,27 @@ func TestBlobRequestsHeedTheRelay(t *testing.T) {
 		})
 	}
 }
+
+// TestListEventsOfStrangers: an event about the list of a machine or a project
+// the relay made up costs no request.
+func TestListEventsOfStrangers(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha"}, []string{"beta"})
+	na, nb := pn.a.nodes[0], pn.b.nodes[0]
+	eventually(t, "quiet", func() bool { return pn.quietFor(500 * time.Millisecond) })
+	reads := func() (n int) { pn.ps.set(func() { n = pn.ps.posts[stepList] }); return n }
+	before := reads()
+	known, made := pn.self(nb), project.MemberIDOf(newSigner(t).PublicKey())
+	pid, err := project.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []api.Event{{ProjectID: pn.id, Member: made}, {ProjectID: pid.String(), Member: known}, {ProjectID: pn.id, Member: pn.self(na)}, {ProjectID: pn.id, Member: known}} {
+		ev.Type = api.EventProjectSessions
+		na.d.handleEvent(bg, nil, ev)
+	}
+	eventually(t, "beta's list to be read", func() bool { return reads() > before })
+	eventually(t, "quiet", func() bool { return pn.quietFor(500 * time.Millisecond) })
+	if n := reads() - before; n != 1 {
+		t.Fatalf("%d lists read, want beta's alone", n)
+	}
+}

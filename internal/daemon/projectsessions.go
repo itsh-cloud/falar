@@ -482,6 +482,19 @@ func (d *daemon) fetchSessionLists(p store.Project, st *projectStatements) {
 	}
 }
 
+// projectListEvent asks for the list the relay's event says is new. The relay
+// can make up IDs, which would each cost a request and stay known here; the
+// list of a machine added later is asked for with its add.
+func (d *daemon) projectListEvent(id string, from project.MemberID) {
+	p, ok, err := d.store.Project(id)
+	if err != nil || !ok || p.State == store.ProjectEnded {
+		return
+	}
+	if st, err := d.projectState(p); err == nil && st.accepts(p.Side, from) {
+		d.projLists.add(id + "/" + from.String())
+	}
+}
+
 func (d *daemon) fetchListed(ctx context.Context, key string) {
 	d.beginAsk(key)
 	if wait := d.relayWait(key); wait > 0 {
