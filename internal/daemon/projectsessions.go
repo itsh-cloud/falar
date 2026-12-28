@@ -263,6 +263,12 @@ func (d *daemon) updateOwnSessions(p store.Project, snap projectSnapshot) ([]pro
 		if live[row.Session] || row.Status == sessionOut {
 			continue
 		}
+		if snap.hidden[row.Session] { // since the last list
+			if _, err := put(row, row.Name, sessionOut); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if row, err = put(row, row.Name, api.StatusOffline); err != nil {
 			return nil, err
 		}
