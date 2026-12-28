@@ -131,7 +131,7 @@ func (d *daemon) receiveProject(ctx context.Context, id string, e project.Envelo
 		return false
 	case v == store.LinkDuplicate:
 		return true
-	case v != store.LinkStored && v != store.LinkFull:
+	case v != store.LinkStored && v != store.LinkFull && v != store.LinkMadeRoom:
 		d.blockForRules(p, h.From)
 		return true
 	}
@@ -147,8 +147,11 @@ func (d *daemon) receiveProject(ctx context.Context, id string, e project.Envelo
 			d.log.Error("cannot record a machine's view", "err", err)
 		}
 	}
+	if v == store.LinkMadeRoom {
+		d.warnFull(p, true)
+	}
 	if v == store.LinkFull {
-		d.warnFull(p)
+		d.warnFull(p, false)
 		wakeUp(d.projDropWake)
 		return true
 	}
@@ -169,15 +172,21 @@ func (d *daemon) receiveProject(ctx context.Context, id string, e project.Envelo
 	return true
 }
 
-// warnFull tells the user that p refused a text for want of room. The caller
-// holds projMu.
-func (d *daemon) warnFull(p store.Project) {
-	now := d.now()
-	if last, ok := d.projFull[p.ID]; ok && now.Sub(last) < projectFullEvery {
+// warnFull tells the user that p refused a text for want of room or, with
+// madeRoom, deleted others for it. Each is told once in projectFullEvery, so
+// that the one does not hide the other. The caller holds projMu.
+func (d *daemon) warnFull(p store.Project, madeRoom bool) {
+	now, key := d.now(), p.ID
+	what := "a message of the other person was refused, and more will be"
+	if madeRoom {
+		key += " made room"
+		what = "unread messages of the other person to sessions that have ended were deleted to make room for new ones, which are refused once there are none left to delete"
+	}
+	if last, ok := d.projFull[key]; ok && now.Sub(last) < projectFullEvery {
 		return
 	}
-	d.projFull[p.ID] = now
-	d.warnProject(p, warnProjectFull, fmt.Sprintf("a message of the other person was refused, and more will be: this machine holds %d unread messages or %d MiB of them; have your sessions read them, or end the project link",
+	d.projFull[key] = now
+	d.warnProject(p, warnProjectFull, fmt.Sprintf(what+": this machine holds %d unread messages or %d MiB of them; have your sessions read them, or end the project link",
 		store.MaxProjectUnread, store.MaxProjectUnreadBytes>>20))
 }
 

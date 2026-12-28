@@ -407,8 +407,8 @@ func TestFullProjectRefusesTexts(t *testing.T) {
 	s, own, to := pn.session(na, "from"), ng.register(t.TempDir()), pn.session(nb, "to")
 	pn.sees(nb, "from")
 	dbExec(t, na, `PRAGMA busy_timeout = 5000; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
-		INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, project_id, project_member)
-		SELECT 'flood' || i, '', '', '', unixepoch(), unixepoch(), 'x', (SELECT id FROM projects), '`+pn.self(nb).String()+`' FROM n`)
+		INSERT INTO inbox (id, to_session, from_session, from_device, sent_at, received_at, text, project_id, project_member, to_name)
+		SELECT 'flood' || i, '', '', '', unixepoch(), unixepoch(), 'x', (SELECT id FROM projects), '`+pn.self(nb).String()+`', 'gone' FROM n`)
 	taken := func(res SendRes) {
 		t.Helper()
 		eventually(t, "the envelope to be taken in", func() bool {
@@ -438,6 +438,14 @@ func TestFullProjectRefusesTexts(t *testing.T) {
 		t.Fatal(err)
 	}
 	pn.gets(na, s, "own")
+	na.d.projMu.Lock()
+	for range 2 {
+		na.d.warnFull(pn.stored(na), true)
+	}
+	na.d.projMu.Unlock()
+	if warned(3); !strings.Contains(na.warnings(warnProjectFull)[0].Detail, "were deleted") {
+		t.Fatalf("%+v", na.warnings(warnProjectFull))
+	}
 	// Nothing went back for the refused ones, also not later.
 	dbExec(t, na, "PRAGMA busy_timeout = 5000; DELETE FROM inbox")
 	last := pn.send(nb, to, "from", "four")
@@ -533,8 +541,8 @@ func TestListEventsOfStrangers(t *testing.T) {
 	}
 }
 
-// TestNoFileOfWhoWentDuringDownload: a sender blocked, files turned off or a
-// project ended while a file is downloaded or written leave nothing in the inbox.
+// TestNoFileOfWhoWentDuringDownload: a sender blocked, files turned off, a
+// message deleted or a project ended while a file is downloaded or written leave nothing in the inbox.
 func TestNoFileOfWhoWentDuringDownload(t *testing.T) {
 	for what, change := range map[string]func(pn *projNet, na *node){
 		"blocked": func(pn *projNet, na *node) {
@@ -546,6 +554,9 @@ func TestNoFileOfWhoWentDuringDownload(t *testing.T) {
 			if _, err := na.d.storeProjectScope(pn.id, ProjectScope{Wake: true}); err != nil {
 				pn.t.Error(err)
 			}
+		},
+		"message deleted": func(_ *projNet, na *node) {
+			dbExec(t, na, "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; DELETE FROM inbox")
 		},
 		"ended": func(pn *projNet, na *node) {
 			na.d.projMu.Lock()

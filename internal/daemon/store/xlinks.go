@@ -436,6 +436,7 @@ const (
 	LinkIDConflict                         // another envelope under a used ID
 	LinkCounterConflict                    // another ID under a used counter
 	LinkFull                               // recorded, but the text was refused: the project has too many unread
+	LinkMadeRoom                           // stored, after unread texts to sessions that ended were deleted for it
 )
 
 // LinkIncoming is a verified, opened link envelope. Refs are the files of

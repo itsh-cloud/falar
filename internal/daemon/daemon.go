@@ -202,7 +202,7 @@ type daemon struct {
 	projTaken    map[string]uint64        // the last read taken in of each project
 	projHolds    map[string]strangerHold  // stops of the stream since then
 	projRequests map[string]chan struct{} // the request lock of each project
-	projFull     map[string]time.Time     // when warnFull last warned of each project; under projMu
+	projFull     map[string]time.Time     // when warnFull last warned, by its key; under projMu
 	projDue      map[string]bool          // projects with a sync set for later
 	projProved   map[string]relayConn     // where each project's own proof was last posted
 	projConn     relayConn                // the last connection the projects were synced for
