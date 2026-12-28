@@ -97,17 +97,43 @@ func (d *daemon) syncProjectsOnConn(ready bool) {
 type projectKnown struct {
 	conn relayConn
 	head chain.Hash
+	// stale says that this machine learned something since that can make a
+	// remove due (readAgain).
+	stale bool
 }
 
 // knownNow reports whether every statement of project id was read on the
-// connection that is up and under the newest chain.
+// connection that is up, under the newest chain, after the last news of the own
+// side and after the last wait for a proof ran out. A relay that refuses reads
+// puts off the remove a read would lead to, so this machine sends nothing until
+// then.
 func (d *daemon) knownNow(id string) bool {
 	conn, up := d.projectConn()
 	head := d.chain.Head()
 	d.projStateMu.Lock()
 	at, ok := d.projRead[id]
+	due, waits := d.projDue[id]
 	d.projStateMu.Unlock()
-	return up && ok && at == projectKnown{conn, head}
+	return up && ok && at == projectKnown{conn: conn, head: head} && (!waits || d.now().Before(due))
+}
+
+// readAgain has project id read once more before anything is sealed for it. A read
+// that began already does not count.
+func (d *daemon) readAgain(id string) {
+	d.projStateMu.Lock()
+	d.projUnread[id] = d.projReads
+	d.staleRead(id)
+	d.projStateMu.Unlock()
+	d.projSyncs.add(id)
+}
+
+// staleRead has the last read of project id count no more. The caller holds
+// projStateMu.
+func (d *daemon) staleRead(id string) {
+	if at, ok := d.projRead[id]; ok {
+		at.stale = true
+		d.projRead[id] = at
+	}
 }
 
 // askKnown asks for a sync of project id, whose statements a loop or a send
@@ -577,6 +603,7 @@ func (d *daemon) syncProjectHeld(ctx context.Context, id string) error {
 // projectRead is one read of a project's state from the relay.
 type projectRead struct {
 	n     uint64 // reads are numbered as they begin
+	at    time.Time
 	known projectKnown
 	state api.ProjectState
 	posts bool // this machine is a member and may owe the relay something
@@ -596,6 +623,7 @@ func (d *daemon) readProject(ctx context.Context, id string, then func(p store.P
 		return projectRead{}, err
 	}
 	var read projectRead
+	read.at = d.now()
 	read.known.conn, _ = d.projectConn()
 	read.known.head = d.chain.Head()
 	d.projStateMu.Lock()

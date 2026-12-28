@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
+	"math"
 	mathrand "math/rand/v2"
 	"slices"
 	"strings"
@@ -519,7 +520,7 @@ func TestIncompleteReadIsNotKnown(t *testing.T) {
 	delete(na.d.projRead, pn.id)
 	na.d.projStateMu.Unlock()
 	conn, _ := na.d.projectConn()
-	read := projectRead{known: projectKnown{conn, na.d.chain.Head()}, state: ps}
+	read := projectRead{n: math.MaxUint64, at: na.d.now(), known: projectKnown{conn: conn, head: na.d.chain.Head()}, state: ps}
 	if _, err := na.d.takeProjectMembers(p, read, false); err != nil || na.d.knownNow(pn.id) {
 		t.Fatalf("known after an incomplete read, %v", err)
 	}
