@@ -242,6 +242,9 @@ func TestProjectRowsOnlyForOwnSessions(t *testing.T) {
 	s, _ := open(t)
 	p := putProject(t, s, "work")
 	other := project.MemberIDOf(projSigner(t).PublicKey())
+	if err := s.UpsertSession(Session{ID: "s1", LastActive: projAt}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.PutProjectSession(p.ID, ProjectSession{Session: "s1", SID: "real", Name: "a", Status: "idle", Since: projAt}); err != nil {
 		t.Fatal(err)
 	}
@@ -599,5 +602,50 @@ func TestBlobDropsAreBounded(t *testing.T) {
 	drops, err := s.DueBlobDrops(projAt)
 	if err != nil || len(drops) != MaxBlobDrops || drops[0].Blob != "b20" {
 		t.Fatalf("%d drops %v", len(drops), err)
+	}
+}
+
+// TestHiddenSessionAckedLikeEnded: the acknowledgement of a text does not say
+// whether a hidden session it names still runs.
+func TestHiddenSessionAckedLikeEnded(t *testing.T) {
+	for _, status := range []string{"", "idle"} { // idle: hidden since the last list
+		for _, sids := range [][]string{{"hidden", "listed"}, {"made-up", "hidden"}, {"hidden"}} {
+			s, _ := open(t)
+			p, m := putProject(t, s, "work"), project.MemberID{1}
+			for id, st := range map[string]string{"listed": "idle", "hidden": status} {
+				if err := s.UpsertSession(Session{ID: id, LastActive: projAt}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.PutProjectSession(p.ID, ProjectSession{Session: id, SID: id, Name: id, Status: st, Since: projAt}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.HideSession("hidden", true); err != nil {
+				t.Fatal(err)
+			}
+			acked := func(n int) (out []string) {
+				t.Helper()
+				in := projText(p, m, n, "hello", sids...)
+				accept(t, s, in, LinkStored)
+				out, err := queryAll(s.db, scanValue[string], "SELECT sid FROM project_ack_out WHERE id = ? ORDER BY sid", in.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			before := acked(1)
+			if err := s.UpsertSession(Session{ID: "hidden", LastActive: projAt, EndedAt: projAt}); err != nil {
+				t.Fatal(err)
+			}
+			if ended := acked(2); !slices.Equal(before, ended) {
+				t.Errorf("to %v: %q while the hidden one is open, %q once it ended", sids, before, ended)
+			}
+			if err := s.Purge(projAt.Add(UnreadRetention+time.Second), nil); err != nil {
+				t.Fatal(err)
+			}
+			if purged := acked(3); !slices.Equal(before, purged) {
+				t.Errorf("to %v: %q while the hidden one is open, %q once it is forgotten", sids, before, purged)
+			}
+		}
 	}
 }
