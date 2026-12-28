@@ -45,9 +45,10 @@ type projectStatements struct {
 }
 
 // accepts reports whether side takes envelopes of the member id of the other
-// side and seals to it.
+// side and seals to it. A key that side knows as one of its own stays that,
+// also when the other side adds it.
 func (st *projectStatements) accepts(side project.Side, id project.MemberID) bool {
-	return st.sets[side.Other()].Live[id] != nil && !st.sets[side].Blocks[id]
+	return st.signers[side][id] == nil && st.sets[side.Other()].Live[id] != nil && !st.sets[side].Blocks[id]
 }
 
 // accepted are the members accepts takes, in the order they joined.
@@ -827,8 +828,12 @@ func (d *daemon) noteOwnDevices(p store.Project, st *projectStatements, members 
 	}
 	var keys []ed25519.PublicKey
 	for id, row := range rows {
-		if row.Side != p.Side {
-			continue
+		moved := row.Side != p.Side // the other side added its key too
+		if moved {
+			if _, own := served[id]; !own {
+				continue
+			}
+			row = store.ProjectMember{Member: id, Side: p.Side, LiveSince: row.LiveSince}
 		}
 		m, next := served[id], row
 		next.Online = m.Online
@@ -849,7 +854,7 @@ func (d *daemon) noteOwnDevices(p store.Project, st *projectStatements, members 
 			case proofNone:
 			}
 		}
-		if next.Device != row.Device || next.Proven != row.Proven || next.Online != row.Online {
+		if moved || next.Device != row.Device || next.Proven != row.Proven || next.Online != row.Online {
 			if err := d.store.PutProjectMember(p.ID, next); err != nil {
 				return err
 			}

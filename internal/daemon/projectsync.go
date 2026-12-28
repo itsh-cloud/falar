@@ -1205,8 +1205,10 @@ func (d *daemon) checkProjectAcceptance(p store.Project, rec project.Record) (st
 }
 
 // projectEndedThere ends p, which the relay shows ended. An end that a
-// machine ever on the other side signed is the other side's, one of the own
-// side another own machine's, and anything else the relay's.
+// machine ever on the other side signed is the other side's, one that a live
+// machine of the own side signed the account's own, and anything else the
+// relay's: a removed machine ends nothing here, so its end is only there
+// because the relay took it.
 func (d *daemon) projectEndedThere(p store.Project, ps api.ProjectState) {
 	if ps.EndReason == api.EndExpired && p.State != store.ProjectActive {
 		d.endProject(p, endExpired, "the invite expired")
@@ -1215,8 +1217,10 @@ func (d *daemon) projectEndedThere(p store.Project, ps api.ProjectState) {
 	e, signed := d.verifiedEnd(p, ps.End)
 	reason := endRelay
 	switch {
-	case signed && e.Side == p.Side:
+	case signed && e.Side == p.Side && d.liveHere(p, e.By):
 		reason = endRevoked
+	case signed && e.Side == p.Side:
+		d.warnProjectEnd(p, warnProjectEndedRelay, reason)
 	case signed && e.Reason == project.ReasonMisbehaved:
 		reason = endPeerMisbehaved
 		d.warnProjectEnd(p, warnProjectEnded, reason)
@@ -1228,6 +1232,12 @@ func (d *daemon) projectEndedThere(p store.Project, ps api.ProjectState) {
 	}
 	p.Pending = nil // the relay has the end
 	d.closeProject(p, reason, "the relay shows it ended", d.nowSecond())
+}
+
+// liveHere reports whether id is a live member of the own side.
+func (d *daemon) liveHere(p store.Project, id project.MemberID) bool {
+	st, err := d.projectState(p)
+	return err == nil && st.sets[p.Side].Live[id] != nil
 }
 
 // verifiedEnd returns the end in rec when a machine that was ever in p signed

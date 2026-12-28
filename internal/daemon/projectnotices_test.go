@@ -647,3 +647,58 @@ func TestRemoveTheRelayNeverTakes(t *testing.T) {
 		t.Fatalf("%d removes", n)
 	}
 }
+
+// TestKeyOfOwnSideStaysThere: the other side adds the key of a machine of this
+// side. It stays one of this side.
+func TestKeyOfOwnSideStaysThere(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha", "gamma"}, []string{"beta"})
+	na, ng, nb := pn.a.nodes[0], pn.a.nodes[1], pn.b.nodes[0]
+	id := pn.self(ng)
+	add := pn.sign(pn.signer(nb), project.Statement{Side: 1, Kind: project.KindAdd, Sign: pn.signer(ng).PublicKey()})
+	pn.ps.set(func() { p := pn.ps.all[pn.id]; p.recs[1] = append(p.recs[1], add) })
+	for range 2 {
+		if err := na.d.syncProject(bg, pn.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := pn.statements(na)
+	if st.sets[1].Live[id] == nil {
+		t.Fatal("alpha does not know the add")
+	}
+	if row := pn.members(na)[id]; row.Side != 0 || row.Device != ng.id || !row.Proven {
+		t.Fatalf("%+v", row)
+	}
+	if st.accepts(0, id) || slices.Contains(st.accepted(0), id) {
+		t.Fatal("alpha takes its own machine for one of the other side")
+	}
+}
+
+// TestEndByRemovedMachine: a machine that was removed signs an end, which only
+// the relay can have let through.
+func TestEndByRemovedMachine(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		pn := projectOf(t, nil, []string{"alpha", "gamma"}, []string{"beta"})
+		na, ng := pn.a.nodes[0], pn.a.nodes[1]
+		gamma := pn.signer(ng)
+		p := pn.stored(na)
+		if removed {
+			if _, err := na.d.removeFromProject(bg, "to b", ProjectRemoveReq{Machine: "gamma"}); err != nil {
+				t.Fatal(err)
+			}
+			pn.state(ng, store.ProjectEnded)
+		}
+		end, err := project.SignEnd(gamma, project.End{Project: p.PID(), Side: 0, Reason: project.ReasonRevoked, Time: na.d.nowSecond()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pn.ps.set(func() { fp := pn.ps.all[pn.id]; fp.state, fp.end = api.ProjectEnded, &end })
+		na.d.projSyncs.add(pn.id)
+		want, warned := endRevoked, 0
+		if removed {
+			want, warned = endRelay, 1
+		}
+		if p := pn.state(na, store.ProjectEnded); p.EndReason != want || len(na.warnings(warnProjectEndedRelay)) != warned {
+			t.Fatalf("removed %v: ended as %q", removed, p.EndReason)
+		}
+	}
+}
