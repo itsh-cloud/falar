@@ -646,9 +646,10 @@ func (d *daemon) dropGoneMembers(p store.Project, st *projectStatements) error {
 }
 
 // takeProjectMembers takes the members, statements, announcements and joins
-// of ps, the state of the active project p read on connection conn, which holds
-// every statement known here if complete says so.
-func (d *daemon) takeProjectMembers(p store.Project, ps api.ProjectState, conn relayConn, complete bool) (posts bool, err error) {
+// of read, a state of the active project p, which holds every statement known
+// here if complete says so.
+func (d *daemon) takeProjectMembers(p store.Project, read projectRead, complete bool) (posts bool, err error) {
+	ps := read.state
 	var in [2][]project.Record
 	var joins []api.ProjectOpenJoin
 	for _, s := range ps.Sides {
@@ -700,8 +701,10 @@ func (d *daemon) takeProjectMembers(p store.Project, ps api.ProjectState, conn r
 		return false, err
 	}
 	d.projStateMu.Lock()
-	first := d.projRead[p.ID] != conn
-	d.projRead[p.ID] = conn
+	first := complete && d.projRead[p.ID].conn != read.known.conn
+	if complete {
+		d.projRead[p.ID] = read.known
+	}
 	d.projStateMu.Unlock()
 	if first || resumed {
 		d.fetchSessionLists(p, st) // the events of new ones may have been missed
@@ -812,7 +815,7 @@ func (d *daemon) postProof(ctx context.Context, id string, read projectRead) (bo
 		}
 	}
 	d.projStateMu.Lock()
-	tried := d.projProved[p.ID] == read.conn
+	tried := d.projProved[p.ID] == read.known.conn
 	d.projStateMu.Unlock()
 	if tried {
 		return false, nil // the relay refused it on this connection
@@ -839,7 +842,7 @@ func (d *daemon) postProof(ctx context.Context, id string, read projectRead) (bo
 	}
 	d.log.Warn("the relay refused the proof of this machine", "project", p.ID, "err", cutForLog(err.Error()))
 	d.projStateMu.Lock()
-	d.projProved[p.ID] = read.conn
+	d.projProved[p.ID] = read.known.conn
 	d.projStateMu.Unlock()
 	return false, nil
 }

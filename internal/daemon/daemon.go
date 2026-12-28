@@ -190,7 +190,7 @@ type daemon struct {
 
 	projStateMu  sync.Mutex
 	projStates   map[string]*projectStatements
-	projRead     map[string]relayConn // where each project's statements were last read
+	projRead     map[string]projectKnown // where each project's statements were last read in full
 	projSynced   map[string]time.Time
 	projTried    map[string]time.Time     // when askKnown last asked for each project
 	projChain    chain.Hash               // the chain's head at the last sync of the projects
@@ -356,7 +356,7 @@ func newDaemon(cfg config) (*daemon, error) {
 		wakeWaiters: map[string][]chan WakeAnswer{},
 		projKeys:    cfg.projectKeys, projPicked: map[string]uint64{}, projSyncs: newDirtySet(), projLists: newDirtySet(),
 		projWake: make(chan struct{}, 1), projListWake: make(chan struct{}, 1), projUpWake: make(chan struct{}, 1), projDropWake: make(chan struct{}, 1),
-		projStates: map[string]*projectStatements{}, projRead: map[string]relayConn{}, projSynced: map[string]time.Time{}, projTried: map[string]time.Time{}, projRetries: map[string]projectRetry{},
+		projStates: map[string]*projectStatements{}, projRead: map[string]projectKnown{}, projSynced: map[string]time.Time{}, projTried: map[string]time.Time{}, projRetries: map[string]projectRetry{},
 		projAsked: map[string]time.Time{}, projDue: map[string]bool{}, projTaken: map[string]uint64{}, projHolds: map[string]strangerHold{}, projRequests: map[string]chan struct{}{}, projProved: map[string]relayConn{},
 		projWaited: map[string]time.Time{},
 	}

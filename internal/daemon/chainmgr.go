@@ -285,6 +285,13 @@ func (m *ChainMgr) State() *chain.State {
 	return m.state.Clone()
 }
 
+// Head is the hash of the newest link of the verified chain.
+func (m *ChainMgr) Head() chain.Hash {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state.Head()
+}
+
 // Stops returns the current stop states.
 func (m *ChainMgr) Stops() Stops {
 	m.mu.Lock()
