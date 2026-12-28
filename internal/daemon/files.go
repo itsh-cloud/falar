@@ -43,8 +43,9 @@ const (
 )
 
 var (
-	errNoFreeName = errors.New("daemon: no free name for a received file")
-	errBadSession = errors.New("daemon: a received file names no valid session")
+	errNoFreeName  = errors.New("daemon: no free name for a received file")
+	errNotRecorded = errors.New("daemon: cannot record a landed file")
+	errBadSession  = errors.New("daemon: a received file names no valid session")
 )
 
 // sendFile is a file a send request names, opened for reading.
@@ -230,26 +231,11 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 		}
 	}
 	if p.Project != "" {
-		pr, ok, err := d.store.Project(p.Project)
-		if err != nil {
+		switch err := d.projectFileOK(p); {
+		case d.fileRefused(ctx, p, err):
+			return
+		case err != nil:
 			d.logThrottled("cannot read a project", err)
-			return
-		}
-		switch {
-		case !ok || pr.State != store.ProjectActive:
-			d.failFile(ctx, p, "the project link ended before the file could be downloaded", false)
-			return
-		case !pr.FilesIn:
-			d.failFile(ctx, p, store.FilesRefused, true)
-			return
-		}
-		st, err := d.projectState(pr)
-		if err != nil {
-			d.logThrottled("cannot read a project's statements", err)
-			return
-		}
-		if !st.accepts(pr.Side, p.Member) {
-			d.failFile(ctx, p, "the machine that sent the file is no longer in the project", false)
 			return
 		}
 	}
@@ -299,8 +285,10 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 		d.fileMismatch(ctx, p)
 		return
 	}
-	name, path, err := d.land(p, plain)
+	err, cerr := d.land(p, plain)
 	switch {
+	case d.fileRefused(ctx, p, err):
+		return
 	case errors.Is(err, errNoFreeName):
 		base := localName(p.Ref.Name)
 		d.failFile(ctx, p, fmt.Sprintf("the inbox already holds %s and every numbered name up to %s", base, numbered(base, maxNameTries)), true)
@@ -308,19 +296,58 @@ func (d *daemon) fetchFile(ctx context.Context, p store.PendingFile) {
 	case errors.Is(err, errBadSession):
 		d.failFile(ctx, p, "the message names no valid session", true)
 		return
+	case errors.Is(err, errNotRecorded):
+		d.log.Error("cannot record a landed file", "err", err)
+		return
 	case err != nil:
 		d.retryFile(p, began, err, true)
-		return
-	}
-	err, cerr := d.store.LandFile(p.Row, p.Idx, name, path)
-	if err != nil {
-		d.log.Error("cannot record a landed file", "err", err)
 		return
 	}
 	d.fileCheckpointFailed(cerr)
 	d.dropFile(ctx, p)
 	d.notifyArrival()
 	d.fileReader(p)
+}
+
+// fileRefusal says why a file may not be taken any more, and whether its blob
+// is to be deleted.
+type fileRefusal struct {
+	reason string
+	drop   bool
+}
+
+func (r *fileRefusal) Error() string { return r.reason }
+
+// projectFileOK returns a fileRefusal when nothing of p's project or sender is
+// taken any more.
+func (d *daemon) projectFileOK(p store.PendingFile) error {
+	pr, ok, err := d.store.Project(p.Project)
+	switch {
+	case err != nil:
+		return err
+	case !ok || pr.State != store.ProjectActive:
+		return &fileRefusal{"the project link ended before the file could be downloaded", false}
+	case !pr.FilesIn:
+		return &fileRefusal{store.FilesRefused, true}
+	}
+	st, err := d.projectState(pr)
+	if err != nil {
+		return err
+	}
+	if !st.accepts(pr.Side, p.Member) {
+		return &fileRefusal{"the machine that sent the file is no longer in the project", false}
+	}
+	return nil
+}
+
+// fileRefused fails p when err is a fileRefusal, and reports whether it is.
+func (d *daemon) fileRefused(ctx context.Context, p store.PendingFile, err error) bool {
+	var r *fileRefusal
+	if !errors.As(err, &r) {
+		return false
+	}
+	d.failFile(ctx, p, r.reason, r.drop)
+	return true
 }
 
 // fileReader asks for a wake check of the session that reads p's message.
@@ -391,50 +418,76 @@ func (d *daemon) fileCheckpointFailed(err error) {
 	}
 }
 
-// land writes plain to p's session inbox under the local form of its name
-// and returns the name and path it landed at. The bytes go to a new
+// land writes plain to p's session inbox under the local form of its name and
+// records it as landed; checkpointErr is LandFile's. The bytes go to a new
 // temporary file first, which is synced and then hard-linked to the first
 // free name, so no existing file or symlink is ever written through or
 // replaced, and the final name never holds a partial file. The name is
 // recorded before the link, so a landing after a crash that finds it
-// holding these bytes takes it as landed.
-func (d *daemon) land(p store.PendingFile, plain []byte) (string, string, error) {
+// holding these bytes takes it as landed. A project's file is checked once
+// more under projMu, held until it is recorded: whoever was blocked or removed
+// during the download leaves no file.
+func (d *daemon) land(p store.PendingFile, plain []byte) (err, checkpointErr error) {
 	sub := p.ToSession
 	switch {
 	case p.Project != "":
 		if !isLinkID(p.Project) {
-			return "", "", errBadSession
+			return errBadSession, nil
 		}
 		sub = "project-" + p.Project
 	case p.Link != "":
 		if !isLinkID(p.Link) {
-			return "", "", errBadSession
+			return errBadSession, nil
 		}
 		sub = "link-" + p.Link
 	case !api.ValidID(p.ToSession):
-		return "", "", errBadSession
+		return errBadSession, nil
 	}
 	dir := filepath.Join(d.cfg.dirs.Inbox(), sub)
 	for _, dd := range []string{d.cfg.dirs.Inbox(), dir} {
 		if err := paths.EnsureDir(dd); err != nil {
-			return "", "", err
+			return err, nil
 		}
 	}
-	if p.LocalName != "" && holds(filepath.Join(dir, p.LocalName), plain) {
-		return p.LocalName, filepath.Join(dir, p.LocalName), nil
+	if path := filepath.Join(dir, p.LocalName); p.LocalName != "" && holds(path, plain) {
+		return d.recordLanding(p, func() (string, string, error) { return p.LocalName, path, nil })
 	}
 	var r [8]byte
 	_, _ = rand.Read(r[:]) // crypto/rand.Read never fails
 	tmp := filepath.Join(dir, tempPrefix+hex.EncodeToString(r[:])+tempSuffix)
 	if err := writeNew(tmp, plain); err != nil {
-		return "", "", err
+		return err, nil
 	}
 	defer func() { _ = os.Remove(tmp) }()
 	if d.cfg.afterTemp != nil {
 		if err := d.cfg.afterTemp(tmp); err != nil {
-			return "", "", err
+			return err, nil
 		}
 	}
+	return d.recordLanding(p, func() (string, string, error) { return d.linkFree(p, dir, tmp) })
+}
+
+// recordLanding has place put p's file under its name, and records where.
+func (d *daemon) recordLanding(p store.PendingFile, place func() (name, path string, err error)) (err, checkpointErr error) {
+	if p.Project != "" {
+		d.projMu.Lock()
+		defer d.projMu.Unlock()
+		if err := d.projectFileOK(p); err != nil {
+			return err, nil
+		}
+	}
+	name, path, err := place()
+	if err != nil {
+		return err, nil
+	}
+	if err, checkpointErr = d.store.LandFile(p.Row, p.Idx, name, path); err != nil {
+		return fmt.Errorf("%w: %w", errNotRecorded, err), nil
+	}
+	return nil, checkpointErr
+}
+
+// linkFree links tmp to the first free name in dir for p's file.
+func (d *daemon) linkFree(p store.PendingFile, dir, tmp string) (name, path string, err error) {
 	base := localName(p.Ref.Name)
 	for i := 1; i <= maxNameTries; i++ {
 		local := numbered(base, i)

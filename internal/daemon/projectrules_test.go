@@ -532,3 +532,68 @@ func TestListEventsOfStrangers(t *testing.T) {
 		t.Fatalf("%d lists read, want beta's alone", n)
 	}
 }
+
+// TestNoFileOfWhoWentDuringDownload: a sender blocked, files turned off or a
+// project ended while a file is downloaded or written leave nothing in the inbox.
+func TestNoFileOfWhoWentDuringDownload(t *testing.T) {
+	for what, change := range map[string]func(pn *projNet, na *node){
+		"blocked": func(pn *projNet, na *node) {
+			na.d.projMu.Lock()
+			defer na.d.projMu.Unlock()
+			na.d.blockForRules(pn.stored(na), pn.self(pn.b.nodes[1]))
+		},
+		"files off": func(pn *projNet, na *node) {
+			if _, err := na.d.storeProjectScope(pn.id, ProjectScope{Wake: true}); err != nil {
+				pn.t.Error(err)
+			}
+		},
+		"ended": func(pn *projNet, na *node) {
+			na.d.projMu.Lock()
+			defer na.d.projMu.Unlock()
+			na.d.endProject(pn.stored(na), endRevoked, "test")
+		},
+	} {
+		for _, when := range []string{"downloaded", "written"} {
+			t.Run(what+" while it is "+when, func(t *testing.T) {
+				var onTemp atomic.Pointer[func()]
+				pn := projectOf(t, func(c *config) {
+					c.freeSpace = func(string) (uint64, error) { return 0, nil } // the test fetches
+					c.afterTemp = func(string) error {
+						if fn := onTemp.Load(); fn != nil {
+							(*fn)()
+						}
+						return nil
+					}
+				}, []string{"alpha"}, []string{"beta", "delta"})
+				na := pn.a.nodes[0]
+				pn.forge(pn.b.nodes[1], na, project.KindText, pn.textTo(na, pn.session(na, "from"), "with a file", pn.blob(na)))
+				var files []store.PendingFile
+				eventually(t, "the file to wait", func() bool {
+					var err error
+					files, err = na.d.store.PendingFiles(time.Now().Add(time.Hour))
+					return err == nil && len(files) == 1
+				})
+				var changed atomic.Int32
+				fn := func() { changed.Add(1); change(pn, na) }
+				if when == "written" {
+					onTemp.Store(&fn)
+				} else {
+					pn.ps.set(func() {
+						pn.ps.hang = func(step string, dev devicekey.ID, _ string) {
+							if step == stepBlob && dev == na.id {
+								fn()
+							}
+						}
+					})
+				}
+				na.d.fetchFile(bg, files[0])
+				if changed.Load() != 1 {
+					t.Fatalf("%d changes during the download", changed.Load())
+				}
+				if names := dirNames(t, inboxDir(na, "project-"+pn.id)); len(names) != 0 {
+					t.Fatalf("the inbox holds %v", names)
+				}
+			})
+		}
+	}
+}

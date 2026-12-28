@@ -2154,7 +2154,7 @@ The relay sends `project` with `project_id` to the members a change concerns: af
 - A message to a paused project is refused and not kept, and so is one that still waits when the pause is noticed.
 - A text is kept once, however many sessions it names, for those of them that are open. When none is, it is kept for one, so that a later session with its name gets it. A `delivered` acknowledgement names no session when the text is kept for every session it named, and otherwise there is one for each it is kept for.
 - A machine keeps unread texts of a project up to the limits of section 17.8 and refuses one beyond them: it takes the envelope as received, stores no text, deletes its files, sends no acknowledgement, so the sender never sees the text delivered, and tells its user at most once a day.
-- With a member of the other side that is no longer accepted go its unread texts and its files that have not landed. Before each download the receiver checks that it still accepts the sender.
+- With a member of the other side that is no longer accepted go its unread texts and its files that have not landed. Before each download, and again before the file is put in the inbox, the receiver checks that the project is active, that it takes files and that it accepts the sender.
 - After a `rate_limited` to a download or delete of a project's file a machine makes neither, for any project, until the `retry_after` is over. It keeps the newest deletes of the files of refused messages, up to the limit of section 17.8; the relay deletes the others when they expire.
 - A `project_sessions` event for a project the machine is not in, or a member it does not accept, is ignored.
 
