@@ -608,3 +608,46 @@ func TestNoFileOfWhoWentDuringDownload(t *testing.T) {
 		}
 	}
 }
+
+// TestBlockOutlivesBusyCheckpoint: a reader of the database that holds up the
+// checkpoint keeps neither a block from the relay nor the texts of another
+// machine that is gone.
+func TestBlockOutlivesBusyCheckpoint(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha"}, []string{"beta", "delta", "gamma"})
+	na, nd, ng := pn.a.nodes[0], pn.b.nodes[1], pn.b.nodes[2]
+	s := pn.session(na, "from")
+	for _, n := range []*node{nd, ng} {
+		pn.sees(n, "from")
+		pn.send(n, pn.session(n, n.name), "from", "from "+n.name)
+	}
+	eventually(t, "both texts", func() bool { return pn.unread(na, s) == 2 })
+	reader, err := openRaw(t, na).Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Rollback() }()
+	var n int
+	if err := reader.QueryRow("SELECT count(*) FROM inbox").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	na.d.projMu.Lock()
+	p := pn.stored(na)
+	err = na.d.signBlock(p, pn.self(ng)) // stored, and not cleaned up after
+	if err == nil {
+		na.d.blockForRules(p, pn.self(nd))
+	}
+	na.d.projMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := openRaw(t, na).QueryRow("SELECT count(*) FROM inbox").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d texts of blocked machines are left: %v", n, err)
+	}
+	eventually(t, "both blocks at the relay", func() (all bool) {
+		pn.ps.set(func() {
+			blocks := pn.ps.all[pn.id].set(p.Side).Blocks
+			all = blocks[pn.self(nd)] && blocks[pn.self(ng)]
+		})
+		return all
+	})
+}

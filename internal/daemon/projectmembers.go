@@ -606,14 +606,13 @@ func (d *daemon) blockMember(p store.Project, id project.MemberID, kind, detail 
 			"project %q: %s; your machines no longer take anything from machine %d of the other person, who has to remove it and add it again",
 			p.Label, detail, st.number(p.Side.Other(), id)))
 		if err = d.signBlock(p, id); err == nil {
+			d.projSyncs.add(p.ID) // it tells the relay, whatever comes of the rest
 			_, err = d.takeStatements(p, [2][]project.Record{}, nil, false)
 		}
 	}
 	if err != nil {
 		d.log.Error("cannot block a machine", "project", p.ID, "err", err)
-		return
 	}
-	d.projSyncs.add(p.ID) // it tells the relay
 }
 
 // alarmBlocks tells the user of blocks in added, statements of side that
@@ -674,8 +673,12 @@ func (d *daemon) dropGoneMembers(p store.Project, st *projectStatements) error {
 	}
 	for _, id := range st.order[p.Side.Other()] {
 		if !st.accepts(p.Side, id) {
-			if err := d.store.DropProjectMember(p.ID, id, textMachineGone); err != nil {
+			err, cerr := d.store.DropProjectMember(p.ID, id, textMachineGone)
+			if err != nil {
 				return err
+			}
+			if cerr != nil {
+				d.logThrottled("cannot checkpoint the database after deleting unread messages", cerr)
 			}
 		}
 	}

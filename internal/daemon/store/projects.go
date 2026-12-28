@@ -799,11 +799,12 @@ func (s *Store) DeleteProjectOut(id string) error {
 }
 
 // DropProjectMember removes what waits for member, sealed or not, whose
-// messages then fail for reason, and its unread texts with their files. It
-// checkpoints when it removed a text, so that leaves the WAL too.
-func (s *Store) DropProjectMember(id string, member project.MemberID, reason string) error {
+// messages then fail for reason, and its unread texts with their files. When
+// it removed a text it checkpoints, so that leaves the WAL too; checkpointErr is
+// from that, after everything is removed.
+func (s *Store) DropProjectMember(id string, member project.MemberID, reason string) (err, checkpointErr error) {
 	var texts int64
-	err := s.tx(func(tx *sql.Tx) error {
+	err = s.tx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`UPDATE project_copies SET status = 'failed', error = ? WHERE status IN ('waiting', 'queued') AND member = ?
 				AND sent_id IN (SELECT id FROM project_sent WHERE project_id = ?)`, reason, member.String(), id); err != nil {
 			return fmt.Errorf("store: %w", err)
@@ -823,9 +824,9 @@ func (s *Store) DropProjectMember(id string, member project.MemberID, reason str
 		return clearSealed(tx)
 	})
 	if err != nil || texts == 0 {
-		return err
+		return err, nil
 	}
-	return s.checkpoint()
+	return nil, s.checkpoint()
 }
 
 // ReleaseProjectOut makes the outbox row id due at at when it was held longer.
