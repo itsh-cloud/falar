@@ -330,7 +330,7 @@ func TestProjectCopies(t *testing.T) {
 	if got, _, _ := s.ProjectSentByID("g"); got.Text != "hello" || len(got.Files) != 1 {
 		t.Fatalf("the text went before the last copy was sealed: %+v", got)
 	}
-	if err := s.DropProjectMember(p.ID, m2, "removed"); err != nil {
+	if err, cerr := s.DropProjectMember(p.ID, m2, "removed"); err != nil || cerr != nil {
 		t.Fatal(err)
 	}
 	got, _, err := s.ProjectSentByID("g")
@@ -575,7 +575,7 @@ func TestDropProjectMember(t *testing.T) {
 		in.Refs = []filecrypt.Ref{{Name: "a", Size: 1, BlobID: "blob"}}
 		accept(t, s, in, LinkStored)
 	}
-	if err := s.DropProjectMember(p.ID, m2, "gone"); err != nil {
+	if err, cerr := s.DropProjectMember(p.ID, m2, "gone"); err != nil || cerr != nil {
 		t.Fatal(err)
 	}
 	fs, err := s.PendingFiles(projAt)
