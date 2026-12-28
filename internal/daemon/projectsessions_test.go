@@ -584,3 +584,22 @@ func TestResumedCodexTakesPart(t *testing.T) {
 	}
 	pn.sees(na, "x")
 }
+
+// TestHiddenThenEndedIsNotListed: a session hidden and ended between two lists
+// is not in the next one as away.
+func TestHiddenThenEndedIsNotListed(t *testing.T) {
+	pn := projectOf(t, nil, []string{"alpha"}, []string{"beta"})
+	nb := pn.b.nodes[0]
+	s := pn.session(nb, "to")
+	pn.sees(pn.a.nodes[0], "to")
+	nb.d.projMu.Lock() // holds up the list loop, for which the session is open
+	defer nb.d.projMu.Unlock()
+	p, snap := pn.stored(nb), nb.d.projectSnapshot()
+	snap.hidden, snap.live = map[string]bool{s.ID: true}, nil
+	for range 2 { // the second time without the mark, which goes when the session cannot come back
+		if list, err := nb.d.updateOwnSessions(p, snap); err != nil || len(list) != 0 {
+			t.Fatalf("listed %+v %v", list, err)
+		}
+		snap.hidden = nil
+	}
+}
